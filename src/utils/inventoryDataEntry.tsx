@@ -184,7 +184,7 @@ export function useHybridAutoSave({
         }
         cancelledOverwrite.current.delete(documentId);
       }
-      if (restGet && !confirmedOverwrite.current.has(documentId)) {
+      if (manual && restGet && !confirmedOverwrite.current.has(documentId)) {
         const existing = await restGet(`inventory_data/${documentId}`);
         if (existing && !window.confirm(
           `Saved inventory data already exists for ${snapshot.unit}, ${snapshot.year} (${snapshot.moduleId}). Overwrite it with these changes?`
