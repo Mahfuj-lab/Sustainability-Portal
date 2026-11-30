@@ -795,11 +795,11 @@ interface KpiOption {
 const KPI_GROUPS: KpiOption['group'][] = ['Energy', 'Emissions', 'Water', 'Waste', 'Production'];
 const KPI_OPTIONS: KpiOption[] = [
   { id: 'electricity', label: 'Total Purchased Electricity', unit: 'kWh', icon: Zap, color: '#f59e0b', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
-  { id: 'ghg', label: 'Total GHG Footprint', unit: 'Ton CO₂e', icon: Cloud, color: '#64748b', decimals: 2, group: 'Emissions', standard: 'GRI 305 • SBTi', better: 'down' },
+  { id: 'ghg', label: 'Total GHG Footprint', unit: 'Ton CO₂e', icon: Cloud, color: '#e11d48', decimals: 2, group: 'Emissions', standard: 'GRI 305 • SBTi', better: 'down' },
   { id: 'water', label: 'Total Water Withdrawal', unit: 'm³', icon: Droplets, color: '#0ea5e9', decimals: 2, group: 'Water', standard: 'GRI 303-3 • Higg FEM', better: 'down' },
   { id: 'recycling', label: 'Waste Recycling Rate', unit: '%', icon: Recycle, color: '#10b981', decimals: 2, group: 'Waste', standard: 'GRI 306-4', better: 'up', ring: true },
   { id: 'diesel', label: 'Total Diesel Consumption', unit: 'L', icon: Fuel, color: '#f97316', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
-  { id: 'natural_gas', label: 'Total Natural Gas', unit: 'm³', icon: Flame, color: '#f43f5e', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
+  { id: 'natural_gas', label: 'Total Natural Gas', unit: 'm³', icon: Flame, color: '#2563eb', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
   { id: 'energy_mj', label: 'Total Energy Consumption', unit: 'MJ', icon: BarChart3, color: '#8b5cf6', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
   { id: 'production', label: 'Total Production Quantity', unit: 'pcs', icon: Boxes, color: '#14b8a6', decimals: 2, group: 'Production', standard: 'Higg FEM', better: 'flat' },
   { id: 'renewable_share', label: 'Renewable Energy Share', unit: '%', icon: Sun, color: '#22c55e', decimals: 2, group: 'Energy', standard: 'GRI 302 • SBTi', better: 'up', ring: true },
@@ -931,7 +931,7 @@ const useCountUp = (target: number, duration = 900): number => {
 const dTok = (dark: boolean) => ({
   title: dark ? 'text-slate-100' : 'text-slate-800',
   sub: dark ? 'text-slate-400' : 'text-slate-500',
-  card: dark ? 'bg-slate-900/60 border-white/10' : 'bg-white/75 border-white/70',
+  card: dark ? 'bg-slate-900/70 border-white/10' : 'bg-white border-slate-200/90',
   chip: dark ? 'bg-white/10 text-slate-200 border-white/10' : 'bg-white/80 text-slate-600 border-slate-200',
   hover: dark ? 'hover:bg-white/10' : 'hover:bg-slate-100',
   track: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
@@ -942,7 +942,7 @@ const dTok = (dark: boolean) => ({
 });
 
 const GlassPanel: React.FC<{ dark: boolean; className?: string; children: React.ReactNode }> = ({ dark, className = '', children }) => (
-  <div className={`rounded-2xl border backdrop-blur-xl shadow-[0_8px_30px_-12px_rgba(15,23,42,0.25)] ${dark ? 'bg-slate-900/60 border-white/10' : 'bg-white/75 border-white/70'} ${className}`}>
+  <div className={`rounded-2xl border backdrop-blur-xl ${dark ? 'bg-slate-900/70 border-white/10 shadow-xl shadow-black/30' : 'bg-white/95 border-slate-200/90 shadow-xl shadow-slate-200/70'} ${className}`}>
     {children}
   </div>
 );
@@ -1176,13 +1176,116 @@ const Pills: React.FC<{ items: { id: string; label: string }[]; value: string; o
   </div>
 );
 
-// ---------- Glassmorphic 3D KPI card ----------
+// ---------- Per-KPI visual identity (all 18 cards: accent pair, sparkline style, gauge) ----------
+const KPI_STYLE: Record<string, { c2: string; spark: 'area' | 'bars' | 'step' }> = {
+  electricity: { c2: '#fb923c', spark: 'area' }, ghg: { c2: '#fb7185', spark: 'area' },
+  water: { c2: '#22d3ee', spark: 'area' }, recycling: { c2: '#2dd4bf', spark: 'bars' },
+  diesel: { c2: '#facc15', spark: 'step' }, natural_gas: { c2: '#38bdf8', spark: 'area' },
+  energy_mj: { c2: '#e879f9', spark: 'bars' }, production: { c2: '#34d399', spark: 'bars' },
+  renewable_share: { c2: '#a3e635', spark: 'area' }, ghg_intensity_pcs: { c2: '#a78bfa', spark: 'step' },
+  energy_intensity_pcs: { c2: '#f472b6', spark: 'step' }, water_intensity_pcs: { c2: '#67e8f9', spark: 'area' },
+  solar_generation: { c2: '#fdba74', spark: 'bars' }, wastewater_recycled: { c2: '#818cf8', spark: 'area' },
+  hazardous_waste: { c2: '#fb923c', spark: 'bars' }, non_hazardous_waste: { c2: '#4ade80', spark: 'step' },
+  production_kg: { c2: '#5eead4', spark: 'area' }, scope1_ghg: { c2: '#f9a8d4', spark: 'step' },
+  scope2_ghg: { c2: '#c084fc', spark: 'bars' },
+};
+
+const gaugePct = (opt: KpiOption, value: number, series: number[]): number => {
+  if (opt.ring) return Math.max(0, Math.min(100, value));
+  const nz = series.filter(v => v > 0);
+  if (!nz.length) return 0;
+  const mx = Math.max(...nz);
+  return Math.max(0, Math.min(100, (nz.reduce((a, b) => a + b, 0) / nz.length / mx) * 100));
+};
+
+const KpiSpark: React.FC<{ data: number[]; color: string; c2: string; variant: 'area' | 'bars' | 'step'; decimals: number }> = ({ data, color, c2, variant, decimals }) => {
+  const uid = useRef(Math.random().toString(36).slice(2, 8)).current;
+  const [hi, setHi] = useState<number | null>(null);
+  const [drawn, setDrawn] = useState(false);
+  const sig = data.join(',');
+  useEffect(() => {
+    setDrawn(false);
+    const id = window.setTimeout(() => setDrawn(true), 60);
+    return () => window.clearTimeout(id);
+  }, [sig]);
+  const W = 240, H = 58, P = 4, cnt = data.length;
+  if (!data.some(v => v > 0)) {
+    return <div className="h-14 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
+  }
+  const min = Math.min(...data), max = Math.max(...data), range = max - min || 1;
+  const pts = data.map((v, i) => [
+    P + (i / Math.max(1, cnt - 1)) * (W - 2 * P),
+    max === min ? H / 2 : H - P - 3 - ((v - min) / range) * (H - 2 * P - 6),
+  ]);
+  const smooth = pts.reduce((a, p, i) => i === 0 ? `M${p[0].toFixed(1)},${p[1].toFixed(1)}`
+    : `${a} C${((pts[i - 1][0] + p[0]) / 2).toFixed(1)},${pts[i - 1][1].toFixed(1)} ${((pts[i - 1][0] + p[0]) / 2).toFixed(1)},${p[1].toFixed(1)} ${p[0].toFixed(1)},${p[1].toFixed(1)}`, '');
+  const stepP = pts.reduce((a, p, i) => i === 0 ? `M${p[0].toFixed(1)},${p[1].toFixed(1)}` : `${a} L${p[0].toFixed(1)},${pts[i - 1][1].toFixed(1)} L${p[0].toFixed(1)},${p[1].toFixed(1)}`, '');
+  const line = variant === 'step' ? stepP : smooth;
+  const area = `${line} L${W - P},${H} L${P},${H} Z`;
+  const bw = (W - 2 * P) / cnt;
+  return (
+    <div className="relative"
+      onMouseMove={e => { const r = e.currentTarget.getBoundingClientRect(); setHi(Math.max(0, Math.min(cnt - 1, Math.round(((e.clientX - r.left) / r.width) * (cnt - 1))))); }}
+      onMouseLeave={() => setHi(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block overflow-visible">
+        <defs>
+          <linearGradient id={`ks-a-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity="0.45" /><stop offset="100%" stopColor={c2} stopOpacity="0" /></linearGradient>
+          <linearGradient id={`ks-l-${uid}`} x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor={color} /><stop offset="100%" stopColor={c2} /></linearGradient>
+          <linearGradient id={`ks-b-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={c2} /><stop offset="100%" stopColor={color} /></linearGradient>
+        </defs>
+        {variant === 'bars' ? data.map((v, i) => {
+          const h = Math.max(2, (v / (max || 1)) * (H - 2 * P));
+          return <rect key={i} x={P + i * bw + bw * 0.14} y={H - P - h} width={bw * 0.72} height={h} rx={2.5} fill={`url(#ks-b-${uid})`}
+            style={{ transformBox: 'fill-box', transformOrigin: 'bottom', transform: drawn ? 'scaleY(1)' : 'scaleY(0)', transition: `transform .7s cubic-bezier(.2,.8,.2,1) ${i * 35}ms, opacity .2s`, opacity: hi === null || hi === i ? 1 : 0.4 }} />;
+        }) : (
+          <>
+            <path d={area} fill={`url(#ks-a-${uid})`} style={{ opacity: drawn ? 1 : 0, transition: 'opacity .9s ease .3s' }} />
+            <path d={line} fill="none" stroke={`url(#ks-l-${uid})`} strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round" pathLength={1}
+              style={{ strokeDasharray: 1, strokeDashoffset: drawn ? 0 : 1, transition: 'stroke-dashoffset 1.2s ease', filter: `drop-shadow(0 3px 5px ${color}77)` }} />
+          </>
+        )}
+      </svg>
+      {hi !== null && (
+        <>
+          {variant !== 'bars' && <div className="absolute w-2.5 h-2.5 rounded-full border-2 border-white -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ left: `${(pts[hi][0] / W) * 100}%`, top: `${(pts[hi][1] / H) * 100}%`, background: color, boxShadow: `0 0 12px ${color}` }} />}
+          <div className="absolute -top-8 px-2 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-semibold whitespace-nowrap pointer-events-none shadow-xl z-10"
+            style={{ left: `${Math.min(80, Math.max(20, (pts[hi][0] / W) * 100))}%`, transform: 'translateX(-50%)' }}>
+            {MONTHS[hi]} · {fmtSmart(data[hi], decimals)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+const GaugeRing: React.FC<{ pct: number; color: string; c2: string; dark: boolean; size?: number }> = ({ pct, color, c2, dark, size = 78 }) => {
+  const uid = useRef(Math.random().toString(36).slice(2, 8)).current;
+  const [on, setOn] = useState(false);
+  useEffect(() => { setOn(false); const id = window.setTimeout(() => setOn(true), 80); return () => window.clearTimeout(id); }, [pct]);
+  const shown = useCountUp(pct, 1000);
+  const sw = 8, r = (size - sw - 4) / 2, C = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct));
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0">
+      <defs><linearGradient id={`gr-${uid}`} x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor={color} /><stop offset="100%" stopColor={c2} /></linearGradient></defs>
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={dark ? 'rgba(255,255,255,.10)' : `${color}22`} strokeWidth={sw} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={`url(#gr-${uid})`} strokeWidth={sw} strokeLinecap="round"
+        strokeDasharray={C} strokeDashoffset={C * (1 - (on ? v : 0) / 100)} transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        style={{ transition: 'stroke-dashoffset 1.1s cubic-bezier(.2,.8,.2,1)', filter: `drop-shadow(0 0 5px ${color}aa)` }} />
+      <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fontSize={15} fontWeight={800} fill={dark ? '#f1f5f9' : '#0f172a'} style={{ fontVariantNumeric: 'tabular-nums' }}>{Math.round(shown)}%</text>
+    </svg>
+  );
+};
+
+// ---------- Vibrant KPI card (identical richness for all 18 KPIs) ----------
 const KpiCard: React.FC<{
   opt: KpiOption; value: number; prev: number | null; series: number[]; dark: boolean; index: number; year: number;
 }> = ({ opt, value, prev, series, dark, index, year }) => {
   const t = dTok(dark);
   const Icon = opt.icon;
+  const st = KPI_STYLE[opt.id] || { c2: opt.color, spark: 'area' as const };
   const shown = useCountUp(value);
+  const pct = gaugePct(opt, value, series);
   const ref = useRef<HTMLDivElement>(null);
   const onMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = ref.current;
@@ -1191,99 +1294,316 @@ const KpiCard: React.FC<{
     const x = e.clientX - r.left, y = e.clientY - r.top;
     el.style.setProperty('--mx', `${x}px`);
     el.style.setProperty('--my', `${y}px`);
-    el.style.transform = `perspective(900px) rotateX(${((y / r.height) - 0.5) * -6}deg) rotateY(${((x / r.width) - 0.5) * 6}deg) translateY(-3px)`;
+    el.style.transform = `perspective(900px) rotateX(${((y / r.height) - 0.5) * -5}deg) rotateY(${((x / r.width) - 0.5) * 5}deg) translateY(-4px)`;
   };
   const onLeave = () => { if (ref.current) ref.current.style.transform = ''; };
   const delta = prev !== null && prev !== 0 ? ((value - prev) / Math.abs(prev)) * 100 : null;
   const good = delta === null || opt.better === 'flat' ? null : opt.better === 'down' ? delta < 0 : delta > 0;
   const tone = good === null
-    ? (dark ? 'text-slate-300 bg-white/10' : 'text-slate-500 bg-slate-100')
-    : good ? 'text-emerald-500 bg-emerald-500/10' : 'text-rose-500 bg-rose-500/10';
+    ? (dark ? 'text-slate-200 bg-white/10' : 'text-slate-600 bg-slate-100')
+    : good ? 'text-emerald-600 bg-emerald-500/15' : 'text-rose-600 bg-rose-500/15';
   const DIcon = delta !== null && delta < 0 ? ArrowDownRight : ArrowUpRight;
   return (
     <div ref={ref} onMouseMove={onMove} onMouseLeave={onLeave}
-      className="esg-fade-up group relative rounded-2xl p-px transition-transform duration-200 ease-out will-change-transform"
-      style={{ animationDelay: `${index * 70}ms`, transformStyle: 'preserve-3d' }}>
-      <div className="pointer-events-none absolute -inset-px rounded-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-        style={{ background: `radial-gradient(240px circle at var(--mx,50%) var(--my,50%), ${opt.color}, transparent 70%)` }} />
-      <div className="pointer-events-none absolute inset-0 rounded-2xl" style={{ boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(255,255,255,.09)' : 'rgba(15,23,42,.07)'}` }} />
-      <div className={`relative rounded-[15px] overflow-hidden p-4 backdrop-blur-xl shadow-[0_14px_36px_-18px_rgba(15,23,42,0.45)] group-hover:shadow-[0_26px_50px_-20px_rgba(15,23,42,0.55)] transition-shadow ${dark ? 'bg-slate-900/80' : 'bg-white/85'}`}>
+      className="esg-fade-up group relative rounded-[22px] p-[1.5px] transition-transform duration-200 ease-out will-change-transform"
+      style={{ animationDelay: `${index * 70}ms`, background: `linear-gradient(140deg, ${opt.color}, ${st.c2}66 45%, ${opt.color}30)`, boxShadow: `0 22px 44px -24px ${opt.color}aa, 0 0 0 1px ${opt.color}18` }}>
+      <div className="relative rounded-[21px] overflow-hidden p-5"
+        style={{ background: dark ? `linear-gradient(150deg, ${opt.color}26, #0b1220 58%, ${st.c2}12)` : `linear-gradient(150deg, ${opt.color}1f, #ffffff 46%, ${st.c2}14)` }}>
+        <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full blur-3xl opacity-40 group-hover:opacity-70 transition-opacity" style={{ background: opt.color }} />
+        <div className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full blur-3xl opacity-20" style={{ background: st.c2 }} />
         <div className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-          style={{ background: `radial-gradient(280px circle at var(--mx,50%) var(--my,50%), ${opt.color}1f, transparent 60%)` }} />
-        <div className="pointer-events-none absolute -right-8 -top-8 w-28 h-28 rounded-full blur-2xl opacity-30" style={{ background: opt.color }} />
-        <div className="relative flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-              style={{ background: `linear-gradient(135deg, ${opt.color}40, ${opt.color}12)`, color: opt.color, boxShadow: `0 6px 16px -8px ${opt.color}` }}>
-              <Icon size={18} />
+          style={{ background: `radial-gradient(260px circle at var(--mx,50%) var(--my,50%), ${opt.color}22, transparent 60%)` }} />
+        <div className="relative flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 text-white"
+              style={{ background: `linear-gradient(135deg, ${opt.color}, ${st.c2})`, boxShadow: `0 10px 22px -8px ${opt.color}` }}>
+              <Icon size={20} />
             </div>
-            <div className="min-w-0">
-              <p className={`text-[11px] font-semibold leading-tight ${t.sub}`}>{opt.label}</p>
-              <p className="text-[9px] font-medium tracking-wide uppercase mt-0.5" style={{ color: opt.color }}>{opt.standard}</p>
+            <div className="min-w-0 pt-0.5">
+              <p className={`text-xs font-bold leading-tight ${t.title}`}>{opt.label}</p>
+              <p className="text-[9px] font-bold tracking-wider uppercase mt-1" style={{ color: opt.color }}>{opt.standard}</p>
             </div>
           </div>
-          {opt.ring && <Ring value={shown} color={opt.color} dark={dark} size={58} />}
+          <div className="flex flex-col items-center gap-0.5 shrink-0">
+            <GaugeRing pct={pct} color={opt.color} c2={st.c2} dark={dark} />
+            <span className={`text-[8px] font-semibold uppercase tracking-wider ${t.sub}`}>{opt.ring ? (opt.id === 'renewable_share' ? 'renewable' : 'recycled') : 'avg ÷ peak'}</span>
+          </div>
         </div>
         <div className="relative mt-3 flex items-end justify-between gap-2">
           <div className="min-w-0">
-            <p className={`text-2xl font-bold tracking-tight truncate ${t.title}`} title={`${fmt(value, opt.decimals)} ${opt.unit}`}>{fmtSmart(shown, opt.decimals)}</p>
-            <p className={`text-[10px] font-medium ${t.sub}`}>{opt.unit}</p>
+            <p className={`text-3xl font-extrabold tracking-tight tabular-nums truncate ${t.title}`} title={`${fmt(value, opt.decimals)} ${opt.unit}`}>{fmtSmart(shown, opt.decimals)}</p>
+            <p className={`text-[11px] font-semibold ${t.sub}`}>{opt.unit}</p>
           </div>
           {delta !== null && (
-            <span className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${tone}`} title={`vs FY ${year - 1}`}>
-              <DIcon size={11} />{Math.abs(delta).toFixed(1)}%
+            <span className={`shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-extrabold ${tone}`} title={`vs FY ${year - 1}`}>
+              <DIcon size={12} />{Math.abs(delta).toFixed(1)}%
             </span>
           )}
         </div>
-        <div className="relative mt-2"><Sparkline data={series} color={opt.color} decimals={opt.decimals} /></div>
-        <p className={`relative text-[9px] mt-1 ${t.sub}`}>Monthly trend • FY {year}{delta !== null ? ` • vs FY ${year - 1}` : ''}</p>
+        <div className="relative mt-3"><KpiSpark data={series} color={opt.color} c2={st.c2} variant={st.spark} decimals={opt.decimals} /></div>
+        <p className={`relative text-[9px] font-medium mt-1.5 ${t.sub}`}>Monthly trend • FY {year}{delta !== null ? ` • vs FY ${year - 1}` : ''}</p>
       </div>
     </div>
   );
 };
 
-// ---------- ESG Analytics & Performance Visualization ----------
-const AnalyticsSection: React.FC<{ model: DashModel | null; unit: string; year: number; isGroup: boolean; dark: boolean }> = ({ model, unit, year, isGroup, dark }) => {
+// ---------- ESG Performance & Resource Analytics (dependency-free SVG) ----------
+const useReveal = (sig: string, delay = 60) => {
+  const [on, setOn] = useState(false);
+  useEffect(() => { setOn(false); const id = window.setTimeout(() => setOn(true), delay); return () => window.clearTimeout(id); }, [sig, delay]);
+  return on;
+};
+
+const ChartCard: React.FC<{ dark: boolean; title: string; sub: string; icon: any; color: string; className?: string; right?: React.ReactNode; children: React.ReactNode }> = ({ dark, title, sub, icon: I, color, className = '', right, children }) => {
   const t = dTok(dark);
-  const [metric, setMetric] = useState('energy');
-  const [view, setView] = useState<'monthly' | 'year' | 'unit'>('monthly');
-  const m = METRICS.find(x => x.id === metric) || METRICS[0];
-  const labels = view === 'monthly' ? MONTHS : view === 'year' ? YEARS.map(String) : (model?.perUnit.map(u => u.unit) || []);
-  const series: ChartSeries[] = m.series.map(s => ({
-    name: s.name, color: s.color,
-    values: !model ? labels.map(() => 0)
-      : view === 'monthly' ? model.monthlyKpi[s.key] || labels.map(() => 0)
-      : view === 'year' ? model.yearKpi.map(y => y.kpi[s.key] || 0)
-      : model.perUnit.map(u => u.kpi[s.key] || 0),
-  }));
+  return (
+    <GlassPanel dark={dark} className={`relative overflow-hidden p-5 ${className}`}>
+      <div className="pointer-events-none absolute -right-12 -top-12 w-40 h-40 rounded-full blur-3xl opacity-25" style={{ background: color }} />
+      <div className="relative flex items-start justify-between gap-3 mb-4 flex-wrap">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center text-white" style={{ background: `linear-gradient(135deg, ${color}, ${color}99)`, boxShadow: `0 8px 20px -8px ${color}` }}><I size={18} /></div>
+          <div><h4 className={`text-sm font-extrabold ${t.title}`}>{title}</h4><p className={`text-[11px] font-medium ${t.sub}`}>{sub}</p></div>
+        </div>
+        {right}
+      </div>
+      <div className="relative">{children}</div>
+    </GlassPanel>
+  );
+};
+
+const DonutMix: React.FC<{ slices: { name: string; value: number; color: string; raw: string }[]; dark: boolean }> = ({ slices, dark }) => {
+  const t = dTok(dark);
+  const [hi, setHi] = useState<number | null>(null);
+  const total = slices.reduce((a, s) => a + s.value, 0);
+  const on = useReveal(slices.map(s => s.value).join(','));
+  const cx = 110, cy = 110, r = 78, sw = 26, C = 2 * Math.PI * r;
+  let acc = 0;
+  if (total <= 0) return <div className={`h-56 flex items-center justify-center text-xs font-medium ${t.sub}`}>No energy data saved for this scope yet.</div>;
+  const act = hi !== null ? slices[hi] : null;
+  return (
+    <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-5">
+      <svg viewBox="0 0 220 220" className="w-52 h-52 shrink-0">
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke={t.track} strokeWidth={sw} />
+        {slices.map((s, i) => {
+          const frac = s.value / total, len = Math.max(0, frac * C - (slices.length > 1 ? 2.5 : 0)), off = acc * C;
+          acc += frac;
+          if (s.value <= 0) return null;
+          return (
+            <circle key={s.name} cx={cx} cy={cy} r={r} fill="none" stroke={s.color} strokeWidth={hi === i ? sw + 8 : sw}
+              strokeDasharray={`${on ? len : 0} ${C}`} strokeDashoffset={-off} transform={`rotate(-90 ${cx} ${cy})`} className="cursor-pointer"
+              style={{ transition: `stroke-dasharray 1s cubic-bezier(.2,.8,.2,1) ${i * 120}ms, stroke-width .2s, opacity .2s`, opacity: hi === null || hi === i ? 1 : 0.4, filter: hi === i ? `drop-shadow(0 0 8px ${s.color})` : undefined }}
+              onMouseEnter={() => setHi(i)} onMouseLeave={() => setHi(null)} />
+          );
+        })}
+        <text x={cx} y={cy - 10} textAnchor="middle" fontSize={act ? 11 : 10} fontWeight={700} fill={dark ? '#94a3b8' : '#64748b'}>{act ? act.name : 'Total Energy'}</text>
+        <text x={cx} y={cy + 12} textAnchor="middle" fontSize={act ? 22 : 19} fontWeight={800} fill={dark ? '#f1f5f9' : '#0f172a'}>{act ? `${((act.value / total) * 100).toFixed(1)}%` : fmtSmart(total, 0)}</text>
+        <text x={cx} y={cy + 30} textAnchor="middle" fontSize={10} fontWeight={600} fill={dark ? '#94a3b8' : '#64748b'}>{act ? act.raw : 'MJ'}</text>
+      </svg>
+      <div className="flex-1 w-full space-y-2">
+        {slices.map((s, i) => (
+          <div key={s.name} onMouseEnter={() => setHi(i)} onMouseLeave={() => setHi(null)}
+            className={`rounded-xl border px-3 py-2 transition-all cursor-default ${hi === i ? 'scale-[1.02] shadow-lg' : ''} ${t.chip}`} style={hi === i ? { borderColor: s.color } : undefined}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-[11px] font-bold"><span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color, boxShadow: `0 0 8px ${s.color}` }} />{s.name}</span>
+              <span className="text-[11px] font-extrabold tabular-nums">{((s.value / total) * 100).toFixed(1)}%</span>
+            </div>
+            <div className="mt-1.5 h-1.5 rounded-full overflow-hidden" style={{ background: t.track }}>
+              <div className="h-full rounded-full transition-all duration-1000" style={{ width: on ? `${(s.value / total) * 100}%` : '0%', background: `linear-gradient(90deg, ${s.color}, ${s.color}aa)` }} />
+            </div>
+            <p className={`text-[10px] mt-1 font-medium ${t.sub}`}>{s.raw} • {fmtSmart(s.value, 0)} MJ</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const TrendCombo: React.FC<{ water: number[]; elec: number[]; prod: number[]; dark: boolean }> = ({ water, elec, prod, dark }) => {
+  const t = dTok(dark);
+  const [hi, setHi] = useState<number | null>(null);
+  const uid = useRef(Math.random().toString(36).slice(2, 8)).current;
+  const on = useReveal(`${water.join()}|${elec.join()}|${prod.join()}`);
+  const W = 640, H = 280, PL = 40, PR = 12, PT = 14, PB = 30, iw = W - PL - PR, ih = H - PT - PB, band = iw / 12;
+  const nrm = (a: number[]) => { const m = Math.max(0, ...a); return a.map(v => (m > 0 ? v / m : 0)); };
+  const nw = nrm(water), ne = nrm(elec), np = nrm(prod);
+  const empty = ![...water, ...elec, ...prod].some(v => v > 0);
+  const y = (f: number) => PT + ih - f * ih;
+  const bx = (i: number) => PL + i * band + band / 2;
+  const pts = np.map((f, i) => [bx(i), y(f)]);
+  const line = pts.reduce((a, p, i) => i === 0 ? `M${p[0]},${p[1]}` : `${a} C${(pts[i - 1][0] + p[0]) / 2},${pts[i - 1][1]} ${(pts[i - 1][0] + p[0]) / 2},${p[1]} ${p[0]},${p[1]}`, '');
+  const area = `${line} L${pts[11][0]},${PT + ih} L${pts[0][0]},${PT + ih} Z`;
+  const bwid = band * 0.26;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-2">
+        {[['Water (m³)', '#0ea5e9'], ['Electricity (kWh)', '#f59e0b'], ['Production (pcs)', '#10b981']].map(([n2, c]) => (
+          <span key={n2} className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${t.sub}`}><span className="w-2.5 h-2.5 rounded-full" style={{ background: c, boxShadow: `0 0 8px ${c}88` }} />{n2}</span>
+        ))}
+        <span className={`text-[10px] ml-auto ${t.sub}`}>Each series scaled to its own peak (100%)</span>
+      </div>
+      <div className="relative">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block">
+          <defs>
+            <linearGradient id={`tc-p-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" stopOpacity=".42" /><stop offset="100%" stopColor="#10b981" stopOpacity="0" /></linearGradient>
+            <linearGradient id={`tc-w-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#38bdf8" /><stop offset="100%" stopColor="#0369a1" /></linearGradient>
+            <linearGradient id={`tc-e-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#fbbf24" /><stop offset="100%" stopColor="#d97706" /></linearGradient>
+          </defs>
+          {[0, 0.25, 0.5, 0.75, 1].map(f => (
+            <g key={f}><line x1={PL} x2={W - PR} y1={y(f)} y2={y(f)} stroke={t.grid} strokeDasharray={f === 0 ? undefined : '3 5'} />
+              <text x={PL - 6} y={y(f) + 3} textAnchor="end" fontSize={9} fill={t.axis}>{Math.round(f * 100)}%</text></g>
+          ))}
+          {hi !== null && <rect x={PL + hi * band} y={PT} width={band} height={ih} rx={6} fill={dark ? 'rgba(255,255,255,.06)' : 'rgba(16,185,129,.09)'} />}
+          {nw.map((f, i) => <rect key={`w${i}`} x={bx(i) - bwid - 1} y={y(f)} width={bwid} height={Math.max(0, f * ih)} rx={3} fill={`url(#tc-w-${uid})`}
+            style={{ transformBox: 'fill-box', transformOrigin: 'bottom', transform: on ? 'scaleY(1)' : 'scaleY(0)', transition: `transform .8s cubic-bezier(.2,.8,.2,1) ${i * 40}ms` }} />)}
+          {ne.map((f, i) => <rect key={`e${i}`} x={bx(i) + 1} y={y(f)} width={bwid} height={Math.max(0, f * ih)} rx={3} fill={`url(#tc-e-${uid})`}
+            style={{ transformBox: 'fill-box', transformOrigin: 'bottom', transform: on ? 'scaleY(1)' : 'scaleY(0)', transition: `transform .8s cubic-bezier(.2,.8,.2,1) ${i * 40 + 60}ms` }} />)}
+          <path d={area} fill={`url(#tc-p-${uid})`} style={{ opacity: on ? 1 : 0, transition: 'opacity 1s ease .4s' }} />
+          <path d={line} fill="none" stroke="#10b981" strokeWidth={3} strokeLinecap="round" pathLength={1}
+            style={{ strokeDasharray: 1, strokeDashoffset: on ? 0 : 1, transition: 'stroke-dashoffset 1.4s ease', filter: 'drop-shadow(0 4px 6px rgba(16,185,129,.5))' }} />
+          {pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r={hi === i ? 5 : 3} fill="#10b981" stroke="#fff" strokeWidth={1.5} style={{ opacity: on ? 1 : 0, transition: 'opacity .6s ease 1s' }} />)}
+          {MONTHS.map((m, i) => <text key={m} x={bx(i)} y={H - 10} textAnchor="middle" fontSize={10} fontWeight={hi === i ? 800 : 500} fill={hi === i ? (dark ? '#f1f5f9' : '#0f172a') : t.axis}>{m}</text>)}
+          {MONTHS.map((m, i) => <rect key={`h${m}`} x={PL + i * band} y={PT} width={band} height={ih + PB} fill="transparent" onMouseEnter={() => setHi(i)} onMouseMove={() => setHi(i)} onMouseLeave={() => setHi(null)} />)}
+        </svg>
+        {hi !== null && !empty && (
+          <div className="absolute top-2 pointer-events-none rounded-xl bg-slate-900/95 text-white px-3 py-2 text-[11px] shadow-2xl min-w-[150px] z-10"
+            style={{ left: `${Math.min(78, Math.max(14, (bx(hi) / W) * 100))}%`, transform: 'translateX(-50%)' }}>
+            <p className="font-extrabold mb-1">{MONTHS[hi]}</p>
+            <p className="flex justify-between gap-3"><span className="text-sky-300">Water</span><b className="tabular-nums">{fmtSmart(water[hi], 0)} m³</b></p>
+            <p className="flex justify-between gap-3"><span className="text-amber-300">Electricity</span><b className="tabular-nums">{fmtSmart(elec[hi], 0)} kWh</b></p>
+            <p className="flex justify-between gap-3"><span className="text-emerald-300">Production</span><b className="tabular-nums">{fmtSmart(prod[hi], 0)} pcs</b></p>
+          </div>
+        )}
+        {empty && <div className={`absolute inset-0 flex items-center justify-center text-xs font-medium ${t.sub}`}>No monthly data saved yet.</div>}
+      </div>
+    </div>
+  );
+};
+
+const BENCH_METRICS = [
+  { id: 'ghg', label: 'GHG' }, { id: 'energy_mj', label: 'Energy' }, { id: 'water', label: 'Water' },
+  { id: 'renewable_share', label: 'Renewable %' }, { id: 'recycling', label: 'Recycling %' },
+];
+const SCORE_ROWS = ['ghg', 'energy_mj', 'water', 'renewable_share', 'recycling', 'ghg_intensity_pcs'];
+
+const Scorecards: React.FC<{ model: DashModel | null; isGroup: boolean; dark: boolean; year: number }> = ({ model, isGroup, dark, year }) => {
+  const t = dTok(dark);
+  const [metric, setMetric] = useState('ghg');
+  const [hi, setHi] = useState<string | null>(null);
+  const on = useReveal(`${metric}|${isGroup}|${model?.kpi.ghg}|${model?.kpi.energy_mj}`);
+  if (!model) return <div className={`h-40 flex items-center justify-center text-xs ${t.sub}`}>Loading scorecards…</div>;
+  if (isGroup) {
+    const opt = KPI_OPTIONS.find(o => o.id === metric) || KPI_OPTIONS[0];
+    const st = KPI_STYLE[opt.id] || { c2: opt.color, spark: 'area' as const };
+    const rows = [...model.perUnit].sort((a, b) => (b.kpi[metric] || 0) - (a.kpi[metric] || 0));
+    const mx = opt.ring ? 100 : Math.max(1, ...rows.map(r => r.kpi[metric] || 0));
+    return (
+      <div>
+        <div className="mb-4"><Pills dark={dark} value={metric} onChange={setMetric} items={BENCH_METRICS} /></div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-2.5">
+          {rows.map((r, i) => {
+            const v = r.kpi[metric] || 0;
+            return (
+              <div key={r.unit} onMouseEnter={() => setHi(r.unit)} onMouseLeave={() => setHi(null)}
+                className={`relative flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors ${hi === r.unit ? (dark ? 'bg-white/10' : 'bg-slate-100') : ''} ${r.has ? '' : 'opacity-50'}`}>
+                <span className="w-5 text-[10px] font-extrabold tabular-nums text-slate-400">{i + 1}</span>
+                <span className={`w-20 shrink-0 text-xs font-bold ${t.title}`}>{r.unit}</span>
+                <div className="flex-1 h-3 rounded-full overflow-hidden" style={{ background: t.track }}>
+                  <div className="h-full rounded-full" style={{ width: on ? `${Math.max(r.has ? 2 : 0, (v / mx) * 100)}%` : '0%', background: `linear-gradient(90deg, ${opt.color}, ${st.c2})`, boxShadow: hi === r.unit ? `0 0 12px ${opt.color}` : undefined, transition: `width 1s cubic-bezier(.2,.8,.2,1) ${i * 50}ms` }} />
+                </div>
+                <span className={`w-24 text-right text-[11px] font-extrabold tabular-nums ${t.title}`}>{r.has ? fmtSmart(v, opt.decimals > 2 ? 2 : opt.decimals) : 'No data'}</span>
+                {hi === r.unit && r.has && (
+                  <div className="absolute -top-8 right-2 px-2 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-semibold whitespace-nowrap shadow-xl z-10 pointer-events-none">
+                    {UNIT_DIRECTORY[r.unit] || r.unit} · {fmt(v, opt.decimals)} {opt.unit}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <p className={`text-[10px] mt-3 ${t.sub}`}>{opt.label} ({opt.unit}) • ranked highest → lowest • FY {year}</p>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="space-y-4">
+        {SCORE_ROWS.map((id, i) => {
+          const opt = KPI_OPTIONS.find(o => o.id === id)!;
+          const st = KPI_STYLE[id] || { c2: opt.color, spark: 'area' as const };
+          const actual = model.kpi[id] || 0;
+          const base = model.prevHas ? model.prevKpi[id] ?? 0 : 0;
+          const hasBase = model.prevHas && base > 0;
+          const target = hasBase ? (opt.better === 'up' ? Math.min(100, base * 1.05) : base * 0.95) : 0;
+          const scale = opt.ring ? 100 : Math.max(actual, target, 1e-9) * 1.18;
+          const onTrack = hasBase && (opt.better === 'up' ? actual >= target : actual <= target);
+          const Icon = opt.icon;
+          return (
+            <div key={id} onMouseEnter={() => setHi(id)} onMouseLeave={() => setHi(null)} className="relative">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className={`flex items-center gap-2 text-xs font-bold ${t.title}`}>
+                  <span className="w-6 h-6 rounded-lg flex items-center justify-center text-white" style={{ background: `linear-gradient(135deg, ${opt.color}, ${st.c2})` }}><Icon size={13} /></span>{opt.label}
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className={`text-[11px] font-extrabold tabular-nums ${t.title}`}>{fmtSmart(actual, opt.decimals)} <span className={`font-medium ${t.sub}`}>{opt.unit}</span></span>
+                  {hasBase
+                    ? <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${onTrack ? 'bg-emerald-500/15 text-emerald-600' : 'bg-rose-500/15 text-rose-600'}`}>{onTrack ? 'On track' : 'Off track'}</span>
+                    : <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${t.chip}`}>No baseline</span>}
+                </span>
+              </div>
+              <div className="relative h-3.5 rounded-full" style={{ background: t.track }}>
+                <div className="h-full rounded-full" style={{ width: on ? `${Math.min(100, (actual / scale) * 100)}%` : '0%', background: `linear-gradient(90deg, ${opt.color}, ${st.c2})`, boxShadow: `0 0 12px ${opt.color}66`, transition: `width 1s cubic-bezier(.2,.8,.2,1) ${i * 70}ms` }} />
+                {hasBase && <div className="absolute -top-1 -bottom-1 w-0.5 rounded-full" style={{ left: `${Math.min(100, (target / scale) * 100)}%`, background: dark ? '#f8fafc' : '#0f172a' }} title="Target" />}
+              </div>
+              {hi === id && hasBase && (
+                <div className="absolute -top-7 right-0 px-2 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-semibold whitespace-nowrap shadow-xl z-10 pointer-events-none">
+                  Target {fmt(target, opt.decimals)} • FY {year - 1}: {fmt(base, opt.decimals)} {opt.unit}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <p className={`text-[10px] mt-3 ${t.sub}`}>Target = 5% improvement vs FY {year - 1} (vertical marker). Actual = FY {year} saved data.</p>
+    </div>
+  );
+};
+
+const AnalyticsSection: React.FC<{ model: DashModel | null; unit: string; year: number; isGroup: boolean; dark: boolean; ncv?: EmissionFactors }> = ({ model, unit, year, isGroup, dark, ncv }) => {
+  const t = dTok(dark);
+  const f = ncv || DEFAULT_NCV;
+  const k = model?.kpi || {};
+  const gridMJ = (k.electricity || 0) * f.grid_electricity;
+  const solarMJ = (k.solar_generation || 0) * f.grid_electricity;
+  const gasMJ = (k.natural_gas || 0) * f.natural_gas;
+  const dieselMJ = (k.diesel || 0) * f.diesel;
+  const otherMJ = Math.max(0, (k.energy_mj || 0) - gridMJ - solarMJ - gasMJ - dieselMJ);
+  const slices = [
+    { name: 'Grid Electricity', value: gridMJ, color: '#f59e0b', raw: `${fmtSmart(k.electricity || 0, 0)} kWh` },
+    { name: 'Solar Renewable', value: solarMJ, color: '#22c55e', raw: `${fmtSmart(k.solar_generation || 0, 0)} kWh` },
+    { name: 'Natural Gas', value: gasMJ, color: '#3b82f6', raw: `${fmtSmart(k.natural_gas || 0, 0)} m³` },
+    { name: 'Diesel & Other Fuels', value: dieselMJ + otherMJ, color: '#f43f5e', raw: `${fmtSmart(k.diesel || 0, 0)} L diesel` },
+  ];
+  const z = Array(12).fill(0);
   const scopeName = isGroup ? 'Epyllion Group' : unit;
   return (
     <section>
-      <div className="flex items-center gap-2 mb-3">
-        <Activity size={15} className="text-emerald-500" />
-        <h3 className={`text-sm font-bold ${t.title}`}>ESG Analytics & Performance Visualization</h3>
-        <span className={`text-[11px] ${t.sub}`}>• {scopeName} • FY {year}</span>
+      <div className="flex items-center gap-2 mb-3 flex-wrap">
+        <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/40"><Activity size={15} className="text-white" /></div>
+        <h3 className={`text-base font-extrabold ${t.title}`}>ESG Performance &amp; Resource Analytics</h3>
+        <span className={`text-[11px] font-medium ${t.sub}`}>• {scopeName} • FY {year}</span>
       </div>
-      <GlassPanel dark={dark} className="p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <Pills dark={dark} value={metric} onChange={setMetric} items={METRICS.slice(0, 4).map(x => ({ id: x.id, label: x.label }))} />
-          <Pills dark={dark} value={view} onChange={v => setView(v as any)}
-            items={[{ id: 'monthly', label: 'Monthly Trend' }, { id: 'year', label: 'By Year' }, { id: 'unit', label: 'By Unit' }]} />
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
-          {m.series.map(s => (
-            <div key={s.key} className={`rounded-xl border px-3 py-2 ${t.chip}`}>
-              <p className="text-[10px] font-medium opacity-80 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: s.color }} />{s.name}</p>
-              <p className="text-sm font-bold mt-0.5">{fmtSmart(model?.kpi[s.key] || 0, m.decimals)} <span className="text-[10px] font-medium opacity-70">{m.unit}</span></p>
-            </div>
-          ))}
-          <div className={`rounded-xl border px-3 py-2 ${t.chip}`}>
-            <p className="text-[10px] font-medium opacity-80">View</p>
-            <p className="text-sm font-bold mt-0.5">{view === 'monthly' ? `Jan–Dec ${year}` : view === 'year' ? `${YEARS[0]}–${YEARS[YEARS.length - 1]}` : `${labels.length} units • FY ${year}`}</p>
-          </div>
-        </div>
-        <SeriesChart labels={labels} series={series} mode={view === 'monthly' ? 'line' : 'bar'} stacked={m.stacked} unit={m.unit} dark={dark} decimals={m.decimals} />
-      </GlassPanel>
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+        <ChartCard dark={dark} className="lg:col-span-2" title="Energy & Carbon Mix" sub="Share of total energy (MJ) by source" icon={Flame} color="#f59e0b">
+          <DonutMix slices={slices} dark={dark} />
+        </ChartCard>
+        <ChartCard dark={dark} className="lg:col-span-3" title="12-Month Resource & Production Trend" sub="Jan–Dec • Water, Electricity & Production" icon={TrendingUp} color="#10b981">
+          <TrendCombo water={model?.monthlyKpi.water || z} elec={model?.monthlyKpi.electricity || z} prod={model?.monthlyKpi.production || z} dark={dark} />
+        </ChartCard>
+        <ChartCard dark={dark} className="lg:col-span-5" title={isGroup ? 'Unit-by-Unit Benchmark' : 'Sustainability Scorecard'}
+          sub={isGroup ? 'All 10 units ranked on the selected metric' : `${unit} • actual vs target`} icon={isGroup ? Layers : Target} color="#6366f1">
+          <Scorecards model={model} isGroup={isGroup} dark={dark} year={year} />
+        </ChartCard>
+      </div>
     </section>
   );
 };
@@ -1465,12 +1785,12 @@ interface DashboardHomeProps {
   model: DashModel | null; loading: boolean; error: string; updatedAt: Date | null; onRefresh: () => void;
   kpiSelection: string[]; onKpiToggle: (id: string) => void; onKpiReset: () => void;
   status: UnitStatus; onStatusChange: (key: keyof UnitStatus, value: string) => void;
-  groupStatuses: Record<string, UnitStatus>; canEdit: boolean;
+  groupStatuses: Record<string, UnitStatus>; canEdit: boolean; ncv?: EmissionFactors;
 }
 
 const DashboardHome: React.FC<DashboardHomeProps> = ({
   unit, year, isGroup, dark, model, loading, error, updatedAt, onRefresh, kpiSelection, onKpiToggle, onKpiReset,
-  status, onStatusChange, groupStatuses, canEdit,
+  status, onStatusChange, groupStatuses, canEdit, ncv,
 }) => {
   const t = dTok(dark);
   const [customOpen, setCustomOpen] = useState(false);
@@ -1507,7 +1827,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
           <div className="flex-1 min-w-0">
             <h2 className="text-xl sm:text-3xl font-bold leading-tight tracking-tight">Epyllion Sustainability &amp; ESG Portal</h2>
-            <p className="text-xs sm:text-sm text-emerald-50/80 mt-1">Real-time ESG intelligence • GRI • Higg FEM 4.0 • SBTi</p>
+            <p className="text-xs sm:text-sm text-emerald-50/90 mt-1.5 font-medium">Centralized Environmental Inventory, Compliance &amp; Sustainability Data Centre</p>
             <div className="mt-3 flex items-center gap-2 flex-wrap">
               {isGroup ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-400/20 border border-emerald-300/40 text-[11px] font-semibold shadow-[0_0_24px_-4px_rgba(52,211,153,.8)]">
@@ -1554,25 +1874,24 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
           <div className="relative">
             <button onClick={() => setCustomOpen(o => !o)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-sm backdrop-blur ${t.chip} ${t.hover}`}>
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-md backdrop-blur ${t.chip} ${t.hover}`}>
               <SlidersHorizontal size={13} /> Customize Cards ({kpiSelection.length}/{MAX_KPI_CARDS}) <ChevronDown size={13} className={`transition-transform ${customOpen ? 'rotate-180' : ''}`} />
             </button>
             {customOpen && (
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setCustomOpen(false)} />
                 <div className="absolute right-0 mt-2 w-[22rem] max-w-[92vw] max-h-[26rem] overflow-y-auto z-30 rounded-2xl border border-slate-200 bg-white shadow-2xl p-3">
-                  <p className="text-[11px] text-slate-500 px-1 pb-2">Pick up to {MAX_KPI_CARDS} metrics (GRI / Higg FEM 4.0 / SBTi). Saved on this device.</p>
+                  <p className="text-[11px] text-slate-500 px-1 pb-2">Choose any {MAX_KPI_CARDS} of {KPI_OPTIONS.length} KPIs — picking another replaces the oldest card. Saved on this device.</p>
                   {KPI_GROUPS.map(g => (
                     <div key={g} className="mb-2">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-1">{g}</p>
                       {KPI_OPTIONS.filter(o => o.group === g).map(o => {
                         const sel = kpiSelection.includes(o.id);
-                        const full = !sel && kpiSelection.length >= MAX_KPI_CARDS;
                         const OIcon = o.icon;
                         return (
-                          <button key={o.id} disabled={full} onClick={() => onKpiToggle(o.id)}
-                            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${sel ? 'bg-emerald-50 text-emerald-800' : 'text-slate-700 hover:bg-slate-50'} ${full ? 'opacity-40 cursor-not-allowed' : ''}`}>
-                            <span className="w-6 h-6 rounded-md flex items-center justify-center shrink-0" style={{ background: `${o.color}22`, color: o.color }}><OIcon size={13} /></span>
+                          <button key={o.id} onClick={() => onKpiToggle(o.id)}
+                            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${sel ? 'bg-emerald-50 text-emerald-800 font-semibold ring-1 ring-emerald-200' : 'text-slate-700 hover:bg-slate-50'}`}>
+                            <span className="w-6 h-6 rounded-md flex items-center justify-center shrink-0" style={{ background: `linear-gradient(135deg, ${o.color}, ${(KPI_STYLE[o.id] || { c2: o.color }).c2})`, color: '#fff' }}><OIcon size={13} /></span>
                             <span className="flex-1 leading-tight">{o.label} <span className="text-slate-400">({o.unit})</span></span>
                             <span className={`w-4 h-4 rounded-full border flex items-center justify-center ${sel ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-300'}`}>{sel && <Check size={10} />}</span>
                           </button>
@@ -1590,14 +1909,14 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
         </div>
         {loading && !model ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {kpiSelection.map(id => (
-              <div key={id} className={`h-44 rounded-2xl border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
+              <div key={id} className={`h-60 rounded-[22px] border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
                 style={{ backgroundImage: `linear-gradient(90deg, ${dark ? 'rgba(255,255,255,.04), rgba(255,255,255,.10), rgba(255,255,255,.04)' : 'rgba(148,163,184,.12), rgba(148,163,184,.28), rgba(148,163,184,.12)'})` }} />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {kpiSelection.map((id, i) => {
               const opt = KPI_OPTIONS.find(o => o.id === id) || KPI_OPTIONS[0];
               return (
@@ -1613,7 +1932,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
 
       {isGroup && <UnitComparison model={model} year={year} dark={dark} />}
 
-      <AnalyticsSection model={model} unit={unit} year={year} isGroup={isGroup} dark={dark} />
+      <AnalyticsSection model={model} unit={unit} year={year} isGroup={isGroup} dark={dark} ncv={ncv} />
 
       {/* FRAMEWORK STATUS */}
       <section>
@@ -2168,7 +2487,7 @@ const App: React.FC = () => {
   const persistKpi = (next: string[]) => { try { localStorage.setItem('dashboard_kpi_selection', JSON.stringify(next)); } catch {} return next; };
   const toggleKpi = (id: string) => setKpiSelection(prev => {
     if (prev.includes(id)) return prev.length > 1 ? persistKpi(prev.filter(x => x !== id)) : prev;
-    return prev.length < MAX_KPI_CARDS ? persistKpi([...prev, id]) : prev;
+    return prev.length < MAX_KPI_CARDS ? persistKpi([...prev, id]) : persistKpi([...prev.slice(prev.length - MAX_KPI_CARDS + 1), id]);
   });
   const resetKpi = () => setKpiSelection(persistKpi([...DEFAULT_KPI_SELECTION]));
 
@@ -2462,31 +2781,64 @@ const App: React.FC = () => {
   if (user.status !== 'approved') return <ApprovalStatusScreen status={user.status} onLogout={logout} />;
 
   const isDark = /-(800|900|950)\b|black|\[#[01]/i.test(`${themeConfig.pageBg || ''} ${themeConfig.sidebarBg || ''}`);
-  const navHover = isDark ? 'hover:bg-white/10' : 'hover:bg-black/5';
-  const navActive = isDark ? 'bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/30' : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
-  const navDivider = isDark ? 'border-white/10' : 'border-black/10';
+  const navHover = isDark ? 'hover:bg-white/10' : 'hover:bg-emerald-50';
+  const navText = isDark ? 'text-slate-100' : 'text-slate-800';
+  const navMuted = isDark ? 'text-slate-400' : 'text-slate-500';
+  const navDivider = isDark ? 'border-white/10' : 'border-slate-200';
+  const navActive = 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_10px_26px_-8px_rgba(16,185,129,.85)] ring-1 ring-emerald-300/60';
+  const navSubActive = 'bg-emerald-500 text-white shadow-[0_8px_20px_-8px_rgba(16,185,129,.9)]';
+  const BADGES: Record<string, string> = {
+    dashboard: 'from-emerald-400 to-teal-600 shadow-emerald-500/50',
+    factory_profile: 'from-sky-400 to-blue-600 shadow-sky-500/50',
+    inventory_mgmt: 'from-amber-400 to-orange-600 shadow-amber-500/50',
+    kpi_mgmt: 'from-violet-400 to-purple-600 shadow-violet-500/50',
+    baseline_target: 'from-rose-400 to-pink-600 shadow-rose-500/50',
+    long_term_strategy: 'from-indigo-400 to-indigo-700 shadow-indigo-500/50',
+    license_permit: 'from-cyan-400 to-cyan-700 shadow-cyan-500/50',
+    legal_requirement: 'from-fuchsia-400 to-fuchsia-700 shadow-fuchsia-500/50',
+    sustainability_summary: 'from-lime-400 to-green-600 shadow-lime-500/50',
+    esg_data_management: 'from-teal-400 to-emerald-700 shadow-teal-500/50',
+    human_resource: 'from-pink-400 to-red-500 shadow-pink-500/50',
+    documents: 'from-yellow-400 to-amber-600 shadow-yellow-500/50',
+    excel_export: 'from-green-400 to-green-700 shadow-green-500/50',
+    user_management: 'from-blue-400 to-indigo-600 shadow-blue-500/50',
+    settings: 'from-slate-400 to-slate-700 shadow-slate-500/50',
+  };
+  const FALLBACK_BADGES = ['from-sky-400 to-blue-600 shadow-sky-500/50', 'from-orange-400 to-red-500 shadow-orange-500/50', 'from-violet-400 to-purple-600 shadow-violet-500/50', 'from-teal-400 to-cyan-600 shadow-teal-500/50'];
+  const badge = (id: string, Icon: any, active = false, idx = 0) => (
+    <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-white bg-gradient-to-br shadow-lg ${active ? 'from-white/30 to-white/10 shadow-black/10 ring-1 ring-white/40' : (BADGES[id] || FALLBACK_BADGES[idx % FALLBACK_BADGES.length])}`}>
+      <Icon size={16} strokeWidth={2.3} />
+    </span>
+  );
   const unitLabel = (f: string) => f === GROUP_UNIT ? 'Epyllion Group • All 10 Units' : f;
   const selectCls = 'text-xs px-2.5 py-1.5 border border-gray-200 rounded-xl bg-white text-gray-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-emerald-400/50';
+  const sectionLabel = (text: string) => (
+    <div className="flex items-center gap-2 px-3 pt-5 pb-2">
+      <span className={`text-[10px] font-extrabold uppercase tracking-[0.16em] ${navMuted}`}>{text}</span>
+      <span className={`flex-1 border-t ${navDivider}`} />
+    </div>
+  );
 
   const renderNav = (onNavigate?: () => void) => {
     const go = (id: string) => { setActiveModule(id); onNavigate?.(); };
     const visibleModules = MODULES.filter(m => isSuper || userAllowedModules.includes(m.id) || m.subModules.some(s => canAccessModule(s.id)));
     const sysItem = (id: string, label: string, Icon: any) => (
       <button key={id} onClick={() => go(id)}
-        className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left text-sm transition-all ${activeModule === id ? `${navActive} font-semibold` : `opacity-80 hover:opacity-100 ${navHover}`}`}>
-        <Icon size={16} /><span className="flex-1">{label}</span>
+        className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${activeModule === id ? navActive : `${navText} ${navHover}`}`}>
+        {badge(id, Icon, activeModule === id)}<span className="flex-1">{label}</span>
       </button>
     );
     return (
       <>
         <nav className="p-3 space-y-1 flex-1">
+          {sectionLabel('Overview')}
           <button onClick={() => go('dashboard')}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm transition-all ${activeModule === 'dashboard' ? `${navActive} font-semibold shadow-sm` : `opacity-80 hover:opacity-100 ${navHover}`}`}>
-            <Home size={16} /><span className="flex-1">Dashboard</span>
-            {isGroup && <Layers size={13} className="text-emerald-500" />}
+            className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${activeModule === 'dashboard' ? navActive : `${navText} ${navHover}`}`}>
+            {badge('dashboard', Home, activeModule === 'dashboard')}<span className="flex-1">Dashboard</span>
+            {isGroup && <Layers size={13} className={activeModule === 'dashboard' ? 'text-white' : 'text-emerald-500'} />}
           </button>
-          <p className="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] opacity-50">Modules</p>
-          {visibleModules.map(m => {
+          {sectionLabel('Modules')}
+          {visibleModules.map((m, mi) => {
             const Icon = m.icon;
             const isExpanded = expandedModules.includes(m.id);
             const subs = m.subModules.filter(sub => canAccessModule(sub.id));
@@ -2494,29 +2846,31 @@ const App: React.FC = () => {
             return (
               <div key={m.id} className="flex flex-col">
                 <button onClick={() => toggleExpand(m.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-sm transition-all ${navHover} ${hasActive ? 'font-semibold' : 'opacity-80 hover:opacity-100'}`}>
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${navText} ${navHover} ${hasActive ? (isDark ? 'bg-white/10' : 'bg-emerald-50 ring-1 ring-emerald-200') : ''}`}>
                   <div className="flex items-center gap-3 min-w-0">
-                    <Icon size={16} className={hasActive ? 'text-emerald-500' : 'opacity-70'} />
+                    {badge(m.id, Icon, false, mi)}
                     <span className="truncate">{m.label}</span>
                   </div>
-                  <ChevronDown size={14} className={`shrink-0 opacity-60 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
+                  <ChevronDown size={15} className={`shrink-0 ${navMuted} transition-transform duration-300 ${isExpanded ? 'rotate-180 text-emerald-500' : ''}`} />
                 </button>
-                {isExpanded && (
-                  <div className={`ml-[18px] mt-1 mb-1 space-y-0.5 border-l pl-3 ${navDivider}`}>
-                    {subs.map(sub => (
-                      <button key={sub.id} onClick={() => go(sub.id)}
-                        className={`relative w-full text-left px-3 py-1.5 rounded-lg text-xs transition-all ${activeModule === sub.id ? `${navActive} font-semibold` : `opacity-70 hover:opacity-100 ${navHover}`}`}>
-                        {activeModule === sub.id && <span className="absolute -left-[13px] top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,.9)]" />}
-                        {sub.label}
-                      </button>
-                    ))}
+                <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`} aria-hidden={!isExpanded}>
+                  <div className="overflow-hidden">
+                    <div className={`ml-[26px] mt-1 mb-1.5 space-y-0.5 border-l-2 pl-3 ${navDivider}`}>
+                      {subs.map(sub => (
+                        <button key={sub.id} tabIndex={isExpanded ? 0 : -1} onClick={() => go(sub.id)}
+                          className={`relative w-full text-left px-3 py-1.5 rounded-xl text-xs font-semibold transition-all duration-200 ${activeModule === sub.id ? navSubActive : `${isDark ? 'text-slate-300' : 'text-slate-700'} ${navHover}`}`}>
+                          {sub.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
             );
           })}
         </nav>
-        <div className={`p-3 border-t space-y-1 mt-auto ${navDivider}`}>
+        <div className={`p-3 pt-1 border-t space-y-1 mt-auto ${navDivider}`}>
+          {sectionLabel('System')}
           {canAccessModule('excel_export') && sysItem('excel_export', 'Custom Excel Export', FileSpreadsheet)}
           {isSuper && sysItem('user_management', 'User Management', Users)}
           {canAccessModule('settings') && sysItem('settings', 'Settings', Settings)}
@@ -2526,7 +2880,13 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className={`h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
+    <div className={`relative h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
+      <div aria-hidden className="pointer-events-none absolute inset-0 z-0" style={{
+        backgroundImage: isDark
+          ? 'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.20), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(99,102,241,.14), transparent 60%)'
+          : 'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.17), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(100,116,139,.16), transparent 60%), linear-gradient(rgba(15,23,42,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(15,23,42,.035) 1px, transparent 1px)',
+        backgroundSize: isDark ? undefined : 'auto, auto, auto, 36px 36px, 36px 36px',
+      }} />
       {/* HEADER (theme switching lives in Settings only) */}
       <header className={`${themeConfig.headerBg} ${themeConfig.sidebarText} border-b shrink-0 z-40 backdrop-blur-xl transition-colors duration-300`}>
         <div className="flex items-center justify-between px-4 py-2.5">
@@ -2572,11 +2932,14 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="relative z-10 flex-1 min-h-0 flex overflow-hidden">
         {/* SIDEBAR */}
         {sidebarOpen && (
-          <aside className={`w-64 shrink-0 ${themeConfig.sidebarBg} ${themeConfig.sidebarText} border-r flex-col h-full overflow-y-auto hidden md:flex transition-colors duration-300`}>
-            {renderNav()}
+          <aside className={`relative w-72 shrink-0 ${themeConfig.sidebarBg} ${navText} border-r-2 ${navDivider} shadow-2xl shadow-slate-900/15 flex-col h-full overflow-y-auto hidden md:flex transition-colors duration-300`}>
+            <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: isDark
+              ? 'radial-gradient(420px 260px at 0% 0%, rgba(16,185,129,.22), transparent 65%), radial-gradient(360px 300px at 100% 100%, rgba(56,189,248,.14), transparent 65%)'
+              : 'radial-gradient(420px 260px at 0% 0%, rgba(16,185,129,.16), transparent 65%), radial-gradient(360px 300px at 100% 100%, rgba(99,102,241,.10), transparent 65%), linear-gradient(180deg, rgba(255,255,255,.55), rgba(241,245,249,.35))' }} />
+            <div className="relative flex flex-col flex-1 min-h-full">{renderNav()}</div>
           </aside>
         )}
 
@@ -2584,7 +2947,7 @@ const App: React.FC = () => {
         {sidebarOpen && (
           <div className="md:hidden fixed inset-0 z-30 flex">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />
-            <div className={`relative w-72 max-w-[85%] h-full shadow-2xl overflow-y-auto flex flex-col ${themeConfig.sidebarBg} ${themeConfig.sidebarText}`}>
+            <div className={`relative w-72 max-w-[85%] h-full shadow-2xl overflow-y-auto flex flex-col ${themeConfig.sidebarBg} ${navText}`}>
               <div className={`flex items-center justify-between p-4 border-b ${navDivider}`}>
                 <span className="text-sm font-bold">Menu</span>
                 <button onClick={() => setSidebarOpen(false)}><X size={18} /></button>
@@ -2637,6 +3000,7 @@ const App: React.FC = () => {
               onStatusChange={changeUnitStatus}
               groupStatuses={groupStatuses}
               canEdit={canEdit}
+              ncv={ncv}
             />
           ) : (
             <div className="mb-6 bg-white/60 backdrop-blur-xl rounded-2xl p-4 border border-white/60 shadow-sm flex items-center justify-between">
