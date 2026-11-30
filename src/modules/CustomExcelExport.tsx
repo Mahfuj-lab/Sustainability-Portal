@@ -300,7 +300,7 @@ export default function CustomExcelExport({
     const header =
       '<table border="0" cellspacing="0" cellpadding="6" style="width:100%;margin-bottom:16px;border-bottom:2px solid #065f46;">' +
       '<tr>' +
-      '<td style="width:90px;"><img src="' + logoUrl + '" alt="Epyllion Group" style="width:80px;height:40px;object-fit:contain" /></td>' +
+      '<td style="width:90px;"><img src="' + logoUrl + '" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain" /></td>' +
       '<td align="left">' +
       '<div style="font-size:18px;font-weight:bold;color:#065f46;">Epyllion Group</div>' +
       '<div style="font-size:14px;font-weight:bold;">' + escapeHtml(primaryDisplay) + '</div>' +

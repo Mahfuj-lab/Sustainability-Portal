@@ -987,7 +987,7 @@ export const WaterWithdrawalForm = ({
       const { html, cols } = buildStaticTable(data, effectiveSelected());
       const printed = new Date().toLocaleDateString('en-GB');
       const head =
-        `<table><tr><td colspan="${cols}" style="text-align:left"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" style="height:40px;vertical-align:middle" /> <span style="font-size:18pt;font-weight:bold">${esc(company)}</span></td></tr>` +
+        `<table><tr><td colspan="${cols}" style="text-align:left"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain;vertical-align:middle" /> <span style="font-size:18pt;font-weight:bold">${esc(company)}</span></td></tr>` +
         `<tr><td colspan="${cols}" style="font-size:13pt;font-weight:bold">WATER WITHDRAWAL &amp; DISCHARGE RECORD</td></tr>` +
         `<tr><td colspan="${cols}">Unit: ${esc(unit)} | Year: ${esc(year)} | Printed: ${esc(printed)}</td></tr>` +
         `<tr><td colspan="${cols}"></td></tr></table>`;
@@ -1025,7 +1025,7 @@ export const WaterWithdrawalForm = ({
         `html,body{margin:0;padding:0}` +
         `body{font-family:Arial,Helvetica,sans-serif;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}` +
         `.lh{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #0f766e;padding-bottom:6px;margin-bottom:8px}` +
-        `.brand{display:flex;align-items:center;gap:8px}.brand img{width:60px;height:40px;object-fit:contain}` +
+        `.brand{display:flex;align-items:center;gap:8px}.brand img{height:60px;width:auto;object-fit:contain}` +
         `.co{font-size:20px;font-weight:700;color:#0f172a}` +
         `.tt{font-size:12px;font-weight:700;color:#0f766e;margin-top:2px}` +
         `.mt{font-size:10px;text-align:right;line-height:1.5}` +

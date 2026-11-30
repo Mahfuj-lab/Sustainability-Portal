@@ -563,10 +563,10 @@ export default function NaturalGasDieselVehiclesForm({
 
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Natural Gas, Diesel & Vehicles Report`;
-    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:40px;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:60px;width:auto;object-fit:contain;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="position:relative;text-align: center; min-height:50px; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:70px; margin-bottom: 20px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>

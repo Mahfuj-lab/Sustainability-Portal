@@ -722,7 +722,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
       h += `<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>GHG Summary ${esc(String(selectedYear))}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->`;
       h += '</head><body>';
       h += '<table border="0" cellspacing="0" cellpadding="2">';
-      h += `<tr><td colspan="${left}" rowspan="5" style="vertical-align:middle;"><img src="${logo}" width="90" height="90" alt="Epyllion Group" /></td>`;
+      h += `<tr><td colspan="${left}" rowspan="5" style="vertical-align:middle;"><img src="${logo}" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain" /></td>`;
       h += `<td colspan="${rest}" style="font-size:20pt;font-weight:700;color:#0f172a;">EPYLLION GROUP</td></tr>`;
       h += `<tr><td colspan="${rest}" style="font-size:13pt;font-weight:700;">${esc(unitInfo.fullName)}</td></tr>`;
       h += `<tr><td colspan="${rest}" style="font-size:10pt;color:#475569;">${esc(unitInfo.address)}</td></tr>`;
@@ -775,7 +775,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .print-sheet { padding: 10mm 12mm; }
   .letterhead { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 8px; }
-  .letterhead img { width: 64px; height: 64px; object-fit: contain; }
+  .letterhead img { width: auto; height: 64px; object-fit: contain; }
   .lh-text h1 { margin: 0; font-size: 20px; letter-spacing: 1px; }
   .lh-text .unit { font-size: 12px; font-weight: 700; margin-top: 2px; }
   .lh-text .addr { font-size: 10px; color: #475569; margin-top: 1px; }

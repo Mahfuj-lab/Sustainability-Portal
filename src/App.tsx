@@ -539,18 +539,218 @@ const monthIndexOf = (r: any): number => {
 type InvCat = 'elec' | 'fuel' | 'prod' | 'water' | 'ww' | 'waste';
 const INV_CATS: InvCat[] = ['elec', 'fuel', 'prod', 'water', 'ww', 'waste'];
 const INV_CAT_MODULE_IDS: Record<InvCat, string> = {
-  elec: 'inv_electricity_solar', fuel: 'inv_fuel_vehicles', prod: 'inv_production_operations',
-  water: 'inv_water_withdrawal', ww: 'inv_wastewater_etp', waste: 'inv_solid_waste',
+  elec: 'elec_solar', fuel: 'ng_diesel_veh', prod: 'prod_ops',
+  water: 'water_withdrawal', ww: 'wastewater_etp', waste: 'waste_mgmt',
+};
+const normalizeInventoryModuleId = (id: string): string => {
+  const key = String(id || '').toLowerCase().replace(/^inv_/, '');
+  const aliases: Record<string, string> = {
+    electricity_solar: 'elec_solar',
+    fuel_vehicles: 'ng_diesel_veh',
+    natural_gas_diesel_vehicles: 'ng_diesel_veh',
+    boiler_gen: 'boiler_gen_comp',
+    production_operations: 'prod_ops',
+    water: 'water_withdrawal',
+    solid_waste: 'waste_mgmt',
+    waste: 'waste_mgmt',
+    refrigerant: 'refrigerant_ods',
+    chemical: 'chemical_zdhc',
+    air: 'air_emission',
+  };
+  return aliases[key] || key;
 };
 const classifyModule = (id: string): InvCat | null => {
-  const s = String(id || '').toLowerCase();
+  const s = normalizeInventoryModuleId(id);
   if (/waste.?water|etp/.test(s)) return 'ww';
   if (/solid|waste/.test(s)) return 'waste';
   if (/water/.test(s)) return 'water';
   if (/electric|solar/.test(s)) return 'elec';
-  if (/fuel|vehicle|natural|diesel|\bgas\b/.test(s)) return 'fuel';
-  if (/production/.test(s)) return 'prod';
+  if (/fuel|vehicle|natural|diesel|boiler|generator|gen_comp|\bgas\b/.test(s)) return 'fuel';
+  if (/production|prod_ops/.test(s)) return 'prod';
   return null;
+};
+
+interface LocalInventoryDraft {
+  key: string;
+  unit: string;
+  year: string;
+  moduleId: string;
+}
+
+const INVENTORY_STORAGE_PREFIXES: { prefix: string; moduleId: string }[] = [
+  { prefix: 'ghg_summary_remarks', moduleId: 'ghg_summary' },
+  { prefix: 'wastewater_etp', moduleId: 'wastewater_etp' },
+  { prefix: 'wastewater', moduleId: 'wastewater_etp' },
+  { prefix: 'boiler_gen_comp', moduleId: 'boiler_gen_comp' },
+  { prefix: 'boiler_gen', moduleId: 'boiler_gen_comp' },
+  { prefix: 'ng_diesel_veh', moduleId: 'ng_diesel_veh' },
+  { prefix: 'fuel_vehicles', moduleId: 'ng_diesel_veh' },
+  { prefix: 'elec_solar', moduleId: 'elec_solar' },
+  { prefix: 'electricity_solar', moduleId: 'elec_solar' },
+  { prefix: 'prod_ops', moduleId: 'prod_ops' },
+  { prefix: 'production_operations', moduleId: 'prod_ops' },
+  { prefix: 'production', moduleId: 'prod_ops' },
+  { prefix: 'water_withdrawal', moduleId: 'water_withdrawal' },
+  { prefix: 'water', moduleId: 'water_withdrawal' },
+  { prefix: 'waste_mgmt', moduleId: 'waste_mgmt' },
+  { prefix: 'waste', moduleId: 'waste_mgmt' },
+  { prefix: 'air_emission', moduleId: 'air_emission' },
+  { prefix: 'air', moduleId: 'air_emission' },
+  { prefix: 'refrigerant_ods', moduleId: 'refrigerant_ods' },
+  { prefix: 'refrigerant', moduleId: 'refrigerant_ods' },
+  { prefix: 'chemical_zdhc', moduleId: 'chemical_zdhc' },
+  { prefix: 'chemical', moduleId: 'chemical_zdhc' },
+  { prefix: 'commuting_logistics', moduleId: 'commuting_logistics' },
+  { prefix: 'ghg_summary', moduleId: 'ghg_summary' },
+];
+
+const parseInventoryStorageKey = (key: string): LocalInventoryDraft | null => {
+  for (const { prefix, moduleId } of INVENTORY_STORAGE_PREFIXES) {
+    const start = `${prefix}_`;
+    if (!key.startsWith(start)) continue;
+    const rest = key.slice(start.length);
+    const yearSeparator = rest.lastIndexOf('_');
+    if (yearSeparator < 1) return null;
+    const unit = rest.slice(0, yearSeparator);
+    const year = rest.slice(yearSeparator + 1);
+    if (!/^20\d{2}$/.test(year) || !FACTORIES.includes(unit)) return null;
+    return { key, unit, year, moduleId };
+  }
+  return null;
+};
+
+const readLocalInventoryDrafts = (): (LocalInventoryDraft & { data: any })[] => {
+  const drafts: (LocalInventoryDraft & { data: any })[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const draft = parseInventoryStorageKey(key);
+      if (!draft) continue;
+      const data = safeParse(localStorage.getItem(key));
+      if (data === null || typeof data !== 'object') continue;
+      drafts.push({ ...draft, data });
+    }
+  } catch (error) {
+    console.error('Could not read local inventory drafts for cloud migration.', error);
+  }
+  return drafts;
+};
+
+const sumNumericValues = (value: any): number => {
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + sumNumericValues(item), 0);
+  if (isObj(value)) return Object.values(value).reduce<number>((sum, item) => sum + sumNumericValues(item), 0);
+  return n(value);
+};
+
+const inventoryMonthName = (key: string): string | undefined => {
+  const namedMonth = MONTHS.find(month => month.toLowerCase().startsWith(key.toLowerCase().slice(0, 3)));
+  if (namedMonth) return namedMonth;
+  const index = Number(key);
+  return Number.isInteger(index) && index >= 0 && index < MONTHS.length ? MONTHS[index] : undefined;
+};
+
+const inventoryMonthRows = (payload: any): any[] => {
+  let source = payload?.data ?? payload?.rows ?? payload;
+  if (isObj(source) && Array.isArray(source.months)) return source.months.map((row: any, i: number) => ({
+    ...row,
+    month: row?.month || MONTHS[i],
+  }));
+  if (isObj(source) && isObj(source.rows)) source = source.rows;
+  if (Array.isArray(source)) return source.map((row: any, i: number) => ({
+    ...row,
+    month: row?.month || MONTHS[i],
+  }));
+  if (isObj(source)) {
+    const entries = Object.entries(source).filter(([, row]) => isObj(row) && !Array.isArray(row));
+    if (entries.length) return entries.map(([key, row]) => ({
+      ...(row as Record<string, any>),
+      month: (row as any).month || inventoryMonthName(key),
+    }));
+  }
+  return flattenRows(source);
+};
+
+const normalizeInventoryRows = (moduleId: string, payload: any): any[] => {
+  const moduleKey = normalizeInventoryModuleId(moduleId);
+  const rows = inventoryMonthRows(payload);
+
+  if (moduleKey === 'waste_mgmt' || moduleKey === 'solid_waste') {
+    const custom = payload?.custom && typeof payload.custom === 'object' ? payload.custom : {};
+    const sumGroups = (row: any, groups: string[], prefixes: string[]) => {
+      const ids = new Set<string>();
+      Object.keys(row || {}).filter(id => prefixes.some(prefix => id.startsWith(prefix))).forEach(id => ids.add(id));
+      groups.forEach(group => {
+        const items = Array.isArray(custom[group]) ? custom[group] : [];
+        items.forEach((item: any) => { if (typeof item?.id === 'string') ids.add(item.id); });
+      });
+      return [...ids].reduce((sum, id) => sum + n(row[id]), 0);
+    };
+    return rows.map(row => {
+      const nonHazardous = sumGroups(row, ['textile', 'plastic', 'othernonhaz'], ['textile_', 'plastic_', 'othernonhaz_']);
+      const hazardous = sumGroups(row, ['electronics', 'electrical', 'chemdrum', 'hazother'], ['electronics_', 'electrical_', 'chemdrum_', 'hazother_']);
+      const recycled = sumGroups(row, ['recycle'], ['rr_', 'recycle_']);
+      return {
+        month: row.month,
+        dashboardHazardous: n(row.dashboardHazardous) || hazardous,
+        dashboardNonHazardous: n(row.dashboardNonHazardous) || nonHazardous,
+        dashboardGenerated: n(row.sum_gen ?? row.totalGenerated) || hazardous + nonHazardous,
+        dashboardRecycled: n(row.sum_rec ?? row.totalRecycled) || recycled,
+      };
+    });
+  }
+
+  return rows.map(row => {
+    const normalized = { ...row };
+    if (moduleKey === 'elec_solar' && ('offPeak' in row || 'peak' in row || 'solar' in row)) {
+      normalized.pe_meter1_offpeak = sumNumericValues(row.offPeak);
+      normalized.pe_meter1_peak = sumNumericValues(row.peak);
+      normalized.pe_meter1_flat = sumNumericValues(row.flat);
+      normalized.solar_meter1_kwh = sumNumericValues(row.solar);
+      normalized.gen1_kwh = sumNumericValues(row.generators);
+    } else if (moduleKey === 'ng_diesel_veh' && ('ngValues' in row || 'genDieselValues' in row || 'boilerDieselValues' in row)) {
+      normalized.ng_meter1_m3 = sumNumericValues(row.ngValues) || n(row.ng_meter1_m3);
+      normalized.diesel_gen1_l = sumNumericValues(row.genDieselValues) || n(row.diesel_gen1_l);
+      normalized.diesel_boiler_l = sumNumericValues(row.boilerDieselValues) || n(row.diesel_boiler_l);
+      normalized.vehicle_diesel_l = n(row.vehDieselL) || n(row.vehicle_diesel_l);
+      normalized.vehicle_cng_m3 = n(row.vehCngM3) || n(row.vehicle_cng_m3);
+      normalized.vehicle_octane_l = n(row.vehOctaneL) || n(row.vehicle_octane_l);
+    } else if (moduleKey === 'boiler_gen_comp' && ('boilerNgValues' in row || 'genDieselValues' in row || 'boilerDieselValues' in row)) {
+      normalized.ng_meter1_m3 = sumNumericValues(row.boilerNgValues) || n(row.ng_meter1_m3);
+      normalized.diesel_gen1_l = sumNumericValues(row.genDieselValues) || n(row.diesel_gen1_l);
+      normalized.diesel_boiler_l = sumNumericValues(row.boilerDieselValues) || n(row.diesel_boiler_l);
+    } else if (moduleKey === 'prod_ops' && 'prodPcs' in row) {
+      normalized.prod_pcs_stst = sumNumericValues(row.prodPcs);
+    } else if (moduleKey === 'water_withdrawal' && ('municipal' in row || 'ground' in row)) {
+      normalized.total_withdrawal_m3 = sumNumericValues(row.municipal) + sumNumericValues(row.ground);
+      normalized.recycled_reuse_m3 = sumNumericValues(row.reuse) + n(row.condensate);
+    }
+    return normalized;
+  });
+};
+
+const mergeFuelRows = (primaryRows: any[], boilerRows: any[]): any[] => {
+  const rowAt = (rows: any[], monthIndex: number) =>
+    rows.find(row => monthIndexOf(row) === monthIndex) ||
+    (rows.length === MONTHS.length ? rows[monthIndex] : monthIndex === 0 && rows.length === 1 ? rows[0] : undefined);
+
+  return MONTHS.map((month, monthIndex) => {
+    const primary = rowAt(primaryRows, monthIndex) || {};
+    const boiler = rowAt(boilerRows, monthIndex) || {};
+    const gas = rowTotalNG(primary) > 0 ? primary : boiler;
+    const diesel = rowTotalDiesel(primary) > 0 ? primary : boiler;
+    return {
+      month,
+      ng_meter1_m3: n(gas.ng_meter1_m3),
+      ng_meter2_m3: n(gas.ng_meter2_m3),
+      diesel_gen1_l: n(diesel.diesel_gen1_l),
+      diesel_gen2_l: n(diesel.diesel_gen2_l),
+      diesel_boiler_l: n(diesel.diesel_boiler_l),
+      vehicle_diesel_l: n(primary.vehicle_diesel_l),
+      vehicle_cng_m3: n(primary.vehicle_cng_m3),
+      vehicle_octane_l: n(primary.vehicle_octane_l),
+    };
+  });
 };
 
 // Base quantities (absolute). Every KPI is derived from these, which is what makes Group consolidation exact.
@@ -585,14 +785,14 @@ const recycledWaterOf = (r: any): number => sumFields([r], /recycl|reuse|reclaim
 const wasteComp = (r: any): Partial<Comp> => {
   const strs = Object.values(r || {}).filter(v => typeof v === 'string').join(' ');
   const cat = /non[\s_-]?hazard/i.test(strs) ? 'non' : /hazard/i.test(strs) ? 'haz' : '';
-  let haz = sumFields([r], /hazard/i, /non[\s_-]?hazard|bdt|cost|percent|%|(^|[_\s-])rate/i);
-  let non = sumFields([r], /non[\s_-]?hazard/i, NOISE);
-  if (!haz && !non && cat) {
+  let haz = n(r.dashboardHazardous) || sumFields([r], /hazard/i, /non[\s_-]?hazard|bdt|cost|percent|%|(^|[_\s-])rate/i);
+  let non = n(r.dashboardNonHazardous) || sumFields([r], /non[\s_-]?hazard/i, NOISE);
+  if (!n(r.dashboardHazardous) && !n(r.dashboardNonHazardous) && !haz && !non && cat) {
     const q = sumFields([r], /(qty|quantity|weight|kg|amount|total)/i, /bdt|cost|percent|%|price|recycl|(^|[_\s-])rate/i);
     if (cat === 'haz') haz = q; else non = q;
   }
-  const rec = sumFields([r], /recycl|reuse/i, NOISE);
-  let gen = sumFields([r], /(total|generat)/i, /bdt|cost|percent|%|recycl|(^|[_\s-])rate/i);
+  const rec = n(r.dashboardRecycled) || sumFields([r], /recycl|reuse/i, NOISE);
+  let gen = n(r.dashboardGenerated) || sumFields([r], /(total|generat)/i, /bdt|cost|percent|%|recycl|(^|[_\s-])rate/i);
   if (!gen) gen = haz + non;
   if (!gen) gen = sumFields([r], /./, /bdt|cost|percent|%|year|^id$|recycl|reuse|price|(^|[_\s-])rate/i);
   return { haz, nonHaz: non, wasteRec: rec, wasteGen: gen };
@@ -655,23 +855,22 @@ const deriveKpis = (c: Comp, f: EmissionFactors, v: EmissionFactors): Record<str
 };
 
 // Finds localStorage drafts regardless of key shape: tokens must contain an exact unit code + a year + a recognisable module.
-const LOCAL_SKIP = /kpi|baseline|target|bte_|mcd|esg_|hr_|doc_|licen|legal|lts_|fp_|status|theme|logo|session/i;
-const buildLocalIndex = (): Record<string, Partial<Record<InvCat, string[]>>> => {
-  const idx: Record<string, Partial<Record<InvCat, string[]>>> = {};
+const buildLocalIndex = (): Record<string, Partial<Record<InvCat, LocalInventoryDraft[]>>> => {
+  const idx: Record<string, Partial<Record<InvCat, LocalInventoryDraft[]>>> = {};
   try {
     for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || LOCAL_SKIP.test(k)) continue;
-      const tokens = k.split(/[_:|/]/);
-      const u = tokens.find(t => FACTORIES.includes(t));
-      const y = tokens.find(t => /^20\d\d$/.test(t));
-      if (!u || !y) continue;
-      const cat = classifyModule(tokens.filter(t => t !== u && t !== y).join('_'));
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const draft = parseInventoryStorageKey(key);
+      if (!draft) continue;
+      const cat = classifyModule(draft.moduleId);
       if (!cat) continue;
-      const slot = (idx[`${u}|${y}`] = idx[`${u}|${y}`] || {});
-      (slot[cat] = slot[cat] || []).push(k);
+      const slot = (idx[`${draft.unit}|${draft.year}`] = idx[`${draft.unit}|${draft.year}`] || {});
+      (slot[cat] = slot[cat] || []).push(draft);
     }
-  } catch {}
+  } catch (error) {
+    console.error('Could not index local inventory drafts.', error);
+  }
   return idx;
 };
 
@@ -697,13 +896,26 @@ const loadDashboardBuckets = async (
     out[u][y] = out[u][y] || emptyBuckets();
     return out[u][y];
   };
+  const fuelSources = new Map<string, { unit: string; year: number; primary: any[]; boiler: any[] }>();
   docs.forEach(d => {
     const parts = String(d.id).split('_');
     const u = String(d.unit || parts[0]);
     const y = parseInt(String(d.year ?? parts[1]), 10);
-    const cat = classifyModule(String(d.moduleId || parts.slice(2).join('_')));
+    const moduleId = normalizeInventoryModuleId(String(d.moduleId || parts.slice(2).join('_')));
+    const cat = classifyModule(moduleId);
     if (!cat || !y || !accessible.includes(u)) return;
-    slot(u, y)[cat].push(...flattenRows(d.data));
+    const rows = normalizeInventoryRows(moduleId, d.data);
+    if (cat === 'fuel' && (moduleId === 'ng_diesel_veh' || moduleId === 'boiler_gen_comp')) {
+      const key = `${u}|${y}`;
+      const source = fuelSources.get(key) || { unit: u, year: y, primary: [], boiler: [] };
+      source[moduleId === 'ng_diesel_veh' ? 'primary' : 'boiler'] = rows;
+      fuelSources.set(key, source);
+      return;
+    }
+    slot(u, y)[cat].push(...rows);
+  });
+  fuelSources.forEach(source => {
+    slot(source.unit, source.year).fuel.push(...mergeFuelRows(source.primary, source.boiler));
   });
 
   if (!isGroup) {
@@ -711,17 +923,39 @@ const loadDashboardBuckets = async (
     await Promise.all(missing.map(async c => {
       try {
         const d = await restGet(`inventory_data/${unit}_${year}_${INV_CAT_MODULE_IDS[c]}`);
-        if (d) slot(unit, year)[c].push(...flattenRows(d.data));
-      } catch {}
+        if (d) slot(unit, year)[c].push(...normalizeInventoryRows(INV_CAT_MODULE_IDS[c], d.data));
+        if (c === 'fuel' && !slot(unit, year).fuel.length) {
+          const boiler = await restGet(`inventory_data/${unit}_${year}_boiler_gen_comp`);
+          if (boiler) slot(unit, year).fuel.push(...mergeFuelRows([], normalizeInventoryRows('boiler_gen_comp', boiler.data)));
+        }
+      } catch (error) {
+        console.error(`Could not load ${c} inventory data from Firestore.`, error);
+      }
     }));
   }
 
   const local = buildLocalIndex();
   await Promise.all(accessible.map(async u => {
     const b = slot(u, year);
-    const keys = local[`${u}|${year}`] || {};
+    const drafts = local[`${u}|${year}`] || {};
     INV_CATS.forEach(c => {
-      if (!b[c].length) (keys[c] || []).forEach(k => b[c].push(...flattenRows(safeParse(localStorage.getItem(k)))));
+      if (b[c].length) return;
+      const entries = drafts[c] || [];
+      if (c === 'fuel') {
+        const primary = entries.find(draft => draft.moduleId === 'ng_diesel_veh');
+        const boiler = entries.find(draft => draft.moduleId === 'boiler_gen_comp');
+        if (primary || boiler) {
+          b.fuel.push(...mergeFuelRows(
+            primary ? normalizeInventoryRows(primary.moduleId, safeParse(localStorage.getItem(primary.key))) : [],
+            boiler ? normalizeInventoryRows(boiler.moduleId, safeParse(localStorage.getItem(boiler.key))) : [],
+          ));
+          return;
+        }
+      }
+      entries.forEach(draft => b[c].push(...normalizeInventoryRows(
+        draft.moduleId,
+        safeParse(localStorage.getItem(draft.key)),
+      )));
     });
     if (!b.elec.length || !b.fuel.length || !b.prod.length) {
       const [e, p] = await Promise.all([
@@ -2304,6 +2538,57 @@ const App: React.FC = () => {
     return user.allowedUnits || [];
   }, [user, isSuper]);
 
+  const migratedInventoryDocuments = useRef(new Set<string>());
+  useEffect(() => {
+    if (!user || user.status !== 'approved' || isViewer) return;
+    let active = true;
+    let running = false;
+    const allowedUnits = new Set(userAllowedFactories);
+    const migrateLocalInventory = async () => {
+      if (!active || running || !navigator.onLine) return;
+      running = true;
+      let changed = false;
+      try {
+        for (const draft of readLocalInventoryDrafts()) {
+          if (!active) break;
+          if (!allowedUnits.has(draft.unit)) continue;
+          const documentId = `${draft.unit}_${draft.year}_${draft.moduleId}`;
+          const completedKey = `${user.id}:${documentId}`;
+          if (migratedInventoryDocuments.current.has(completedKey)) continue;
+          try {
+            const existing = await restGet(`inventory_data/${documentId}`);
+            if (!active) break;
+            if (existing) {
+              migratedInventoryDocuments.current.add(completedKey);
+              continue;
+            }
+            await restSet('inventory_data', documentId, {
+              unit: draft.unit,
+              year: draft.year,
+              moduleId: draft.moduleId,
+              data: draft.data,
+              updatedAt: new Date().toISOString(),
+            });
+            migratedInventoryDocuments.current.add(completedKey);
+            changed = true;
+          } catch (error) {
+            console.error(`Could not migrate local inventory draft "${draft.key}".`, error);
+          }
+        }
+      } finally {
+        running = false;
+        if (changed && active) window.dispatchEvent(new CustomEvent('inventory-data-changed'));
+      }
+    };
+
+    void migrateLocalInventory();
+    window.addEventListener('online', migrateLocalInventory);
+    return () => {
+      active = false;
+      window.removeEventListener('online', migrateLocalInventory);
+    };
+  }, [user, isViewer, userAllowedFactories]);
+
   const canViewGroup = useMemo(
     () => !!user && (isSuper || FACTORIES.every(f => (user.allowedUnits || []).includes(f))),
     [user, isSuper],
@@ -2487,7 +2772,8 @@ const App: React.FC = () => {
   const persistKpi = (next: string[]) => { try { localStorage.setItem('dashboard_kpi_selection', JSON.stringify(next)); } catch {} return next; };
   const toggleKpi = (id: string) => setKpiSelection(prev => {
     if (prev.includes(id)) return prev.length > 1 ? persistKpi(prev.filter(x => x !== id)) : prev;
-    return prev.length < MAX_KPI_CARDS ? persistKpi([...prev, id]) : persistKpi([...prev.slice(prev.length - MAX_KPI_CARDS + 1), id]);
+    const retained = prev.slice(Math.max(0, prev.length - MAX_KPI_CARDS + 1));
+    return persistKpi([...retained, id]);
   });
   const resetKpi = () => setKpiSelection(persistKpi([...DEFAULT_KPI_SELECTION]));
 

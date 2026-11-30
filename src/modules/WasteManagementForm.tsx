@@ -714,7 +714,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     const span = cols.length + 1;
     const center = 'text-align:center;border:none;';
     const letterheadRows =
-      `<tr><td colspan="${span}" style="text-align:left;border:none;height:70px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" width="150" height="60" /></td></tr>` +
+      `<tr><td colspan="${span}" style="text-align:left;border:none;height:70px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain;" /></td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:20px;font-weight:bold;color:#065f46;">EPYLLION GROUP</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:15px;font-weight:bold;">${esc(unitInfo.fullName)}</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:12px;">${esc(unitInfo.address)}</td></tr>` +
@@ -759,8 +759,8 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
   @page { size: A4 landscape; margin: 8mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 0; color: #111827; }
-  .lh { text-align: center; margin-bottom: 6px; }
-  .lh img { height: 54px; max-width: 220px; object-fit: contain; display: inline-block; }
+  .lh { text-align: left; margin-bottom: 6px; }
+  .lh img { height: 60px; width: auto; object-fit: contain; display: block; }
   .grp { font-size: 17px; font-weight: bold; color: #065f46; letter-spacing: 1px; margin-top: 2px; }
   .unit { font-size: 13px; font-weight: bold; margin-top: 2px; }
   .addr { font-size: 10px; color: #374151; margin-top: 2px; }

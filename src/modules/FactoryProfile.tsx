@@ -185,7 +185,7 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
       const fullUnitName = UNIT_DIRECTORY[selectedUnit]?.fullName || unitFullName || selectedUnit;
       const fullUnitAddress = UNIT_DIRECTORY[selectedUnit]?.address || '';
       
-      const logoSrc = window.location.origin + '/epyllion.png';
+      const logoSrc = window.location.origin + '/epyllion-logo.png';
 
       const renderRow = (label: string, value: any) => `
         <tr>
