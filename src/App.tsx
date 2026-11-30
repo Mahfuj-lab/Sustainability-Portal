@@ -13,7 +13,7 @@ import {
   ChevronDown, ChevronRight, Box, TrendingUp, Target, Globe, FileCheck, Scale, FolderOpen,
   Home, Droplets, Recycle, Cloud, Fuel, Sun, Cog, Wind, Snowflake, FlaskConical, Truck,
   Trash2, Waves, Boxes, ClipboardList, Building2, Clock, LayoutGrid, SlidersHorizontal,
-  Activity, Layers, ShieldCheck, RefreshCw, ArrowUpRight, ArrowDownRight
+  Activity, Layers, ShieldCheck, RefreshCw, ArrowLeft, ArrowUpRight, ArrowDownRight
 } from 'lucide-react';
 import InventoryManagement from './modules/InventoryManagement';
 import SettingsPanel, { THEMES } from './modules/SettingsPanel';
@@ -1541,7 +1541,7 @@ const KpiCard: React.FC<{
     <div ref={ref} onMouseMove={onMove} onMouseLeave={onLeave}
       className="esg-fade-up group relative rounded-[22px] p-[1.5px] transition-transform duration-200 ease-out will-change-transform"
       style={{ animationDelay: `${index * 70}ms`, background: `linear-gradient(140deg, ${opt.color}, ${st.c2}66 45%, ${opt.color}30)`, boxShadow: `0 22px 44px -24px ${opt.color}aa, 0 0 0 1px ${opt.color}18` }}>
-      <div className="relative rounded-[21px] overflow-hidden p-5"
+      <div className="relative rounded-[21px] overflow-hidden p-4"
         style={{ background: dark ? `linear-gradient(150deg, ${opt.color}26, #0b1220 58%, ${st.c2}12)` : `linear-gradient(150deg, ${opt.color}1f, #ffffff 46%, ${st.c2}14)` }}>
         <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full blur-3xl opacity-40 group-hover:opacity-70 transition-opacity" style={{ background: opt.color }} />
         <div className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full blur-3xl opacity-20" style={{ background: st.c2 }} />
@@ -2054,7 +2054,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
         <div className="relative flex flex-col sm:flex-row sm:items-center gap-5">
           <div className="shrink-0 bg-white/90 backdrop-blur rounded-2xl p-3 shadow-xl w-36 h-20 flex items-center justify-center">
             {logoOk ? (
-              <img src={brandLogo} alt="Epyllion Group" className="max-h-full max-w-full object-contain" onError={() => setLogoOk(false)} />
+              <img src={brandLogo} alt="Epyllion Group" className="max-h-full max-w-full object-contain scale-125" onError={() => setLogoOk(false)} />
             ) : (
               <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-sm"><Leaf size={18} /> Epyllion</div>
             )}
@@ -2145,7 +2145,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
         {loading && !model ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {kpiSelection.map(id => (
-              <div key={id} className={`h-60 rounded-[22px] border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
+              <div key={id} className={`h-56 rounded-[22px] border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
                 style={{ backgroundImage: `linear-gradient(90deg, ${dark ? 'rgba(255,255,255,.04), rgba(255,255,255,.10), rgba(255,255,255,.04)' : 'rgba(148,163,184,.12), rgba(148,163,184,.28), rgba(148,163,184,.12)'})` }} />
             ))}
           </div>
@@ -2428,6 +2428,21 @@ const App: React.FC = () => {
   
   // Home Dashboard is the landing page; accordions start collapsed
   const [activeModule, setActiveModule] = useState<string>('dashboard');
+  const moduleHistory = useRef<string[]>([]);
+  const trackedModule = useRef(activeModule);
+  const backNavigation = useRef(false);
+  useEffect(() => {
+    if (trackedModule.current !== activeModule) {
+      if (!backNavigation.current) moduleHistory.current.push(trackedModule.current);
+      backNavigation.current = false;
+      trackedModule.current = activeModule;
+    }
+  }, [activeModule]);
+  const handleBack = () => {
+    const previousModule = moduleHistory.current.pop() || 'dashboard';
+    backNavigation.current = true;
+    setActiveModule(previousModule);
+  };
   const [expandedModules, setExpandedModules] = useState<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => typeof window === 'undefined' ? true : window.innerWidth >= 768);
   useEffect(() => {
@@ -3191,6 +3206,9 @@ const App: React.FC = () => {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <div className="hidden md:flex items-center gap-2">
+              <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 text-xs font-semibold shadow-sm hover:bg-gray-50 transition-colors">
+                <ArrowLeft size={14} /> Back
+              </button>
               <span className="text-[11px] opacity-60">Unit</span>
               <select value={factory} onChange={e => setFactory(e.target.value)} className={selectCls}>
                 {unitSelectorOptions.map(f => <option key={f} value={f}>{unitLabel(f)}</option>)}
@@ -3209,6 +3227,9 @@ const App: React.FC = () => {
         </div>
 
         <div className="md:hidden px-4 pb-2 flex gap-2">
+          <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-semibold shadow-sm">
+            <ArrowLeft size={14} /> Back
+          </button>
           <select value={factory} onChange={e => setFactory(e.target.value)} className={`flex-1 ${selectCls}`}>
             {unitSelectorOptions.map(f => <option key={f} value={f}>{unitLabel(f)}</option>)}
           </select>
@@ -3878,7 +3899,7 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
       <img 
         src="https://i.ibb.co/8nj060LX/epyllion.png" 
         alt="Epyllion Group" 
-        className="h-12 w-auto object-contain fixed top-5 left-6" 
+        className="h-14 w-auto object-contain fixed top-5 left-6"
       />
       <div className="flex-1 flex items-center justify-center px-4 py-10 mt-10">
         <div className="w-full max-w-md">
