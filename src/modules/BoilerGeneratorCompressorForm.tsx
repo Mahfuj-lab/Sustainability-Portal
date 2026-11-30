@@ -124,7 +124,7 @@ const LOCKED_BASE =
   'w-full min-w-[4.5rem] px-2 py-1 text-right text-xs font-bold rounded border flex items-center justify-end gap-1';
 
 const CELL = 'px-1.5 py-1.5 border-b border-r border-slate-200';
-const TH = 'px-2 py-2 border-b border-r text-center text-xs font-semibold whitespace-nowrap';
+const TH = 'px-1.5 py-1.5 border-b border-r text-center text-xs font-semibold whitespace-normal leading-tight';
 
 const n = (val: any): number => {
   const num = parseFloat(val);
@@ -516,15 +516,15 @@ export default function BoilerGeneratorCompressorForm({
 
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Boiler, Generator & Compressor Report`;
-    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:60px;width:auto;object-fit:contain;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;position:absolute;left:0;top:0;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="position:relative;text-align: center; min-height:70px; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:92px; margin-bottom: 12px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>
         <p style="margin: 0; font-size: 12px; color: #555;">${unitInfo.address}</p>
-        <p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>
+        ${isPrint ? '' : `<p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>`}
         <p style="margin: 0; font-size: 12px; font-weight: bold; color: #065f46;">Reporting Year: ${safeYear}</p>
       </div>
     `;
@@ -718,14 +718,14 @@ export default function BoilerGeneratorCompressorForm({
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
         <meta charset="utf-8" />
-        <title>Boiler, Generator & Compressor - ${safeUnit} - ${safeYear}</title>
+        <title></title>
         <style>
           body { font-family: Arial, sans-serif; padding: 20px; }
           table { border-collapse: collapse; width: 100%; font-size: 11px; }
           th, td { border: 1px solid #000; padding: 4px; }
           ${isPrint ? `
           @media print {
-            @page { size: A4 landscape; margin: 10mm; }
+            @page { size: A4 landscape; margin: 8mm; }
             body { -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 0; }
           }
           ` : ''}

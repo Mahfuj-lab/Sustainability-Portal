@@ -1442,9 +1442,9 @@ const KpiSpark: React.FC<{ data: number[]; color: string; c2: string; variant: '
     const id = window.setTimeout(() => setDrawn(true), 60);
     return () => window.clearTimeout(id);
   }, [sig]);
-  const W = 240, H = 58, P = 4, cnt = data.length;
+  const W = 240, H = 48, P = 4, cnt = data.length;
   if (!data.some(v => v > 0)) {
-    return <div className="h-14 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
+    return <div className="h-12 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
   }
   const min = Math.min(...data), max = Math.max(...data), range = max - min || 1;
   const pts = data.map((v, i) => [
@@ -1541,7 +1541,7 @@ const KpiCard: React.FC<{
     <div ref={ref} onMouseMove={onMove} onMouseLeave={onLeave}
       className="esg-fade-up group relative rounded-[22px] p-[1.5px] transition-transform duration-200 ease-out will-change-transform"
       style={{ animationDelay: `${index * 70}ms`, background: `linear-gradient(140deg, ${opt.color}, ${st.c2}66 45%, ${opt.color}30)`, boxShadow: `0 22px 44px -24px ${opt.color}aa, 0 0 0 1px ${opt.color}18` }}>
-      <div className="relative rounded-[21px] overflow-hidden p-4"
+      <div className="relative rounded-[21px] overflow-hidden p-3.5"
         style={{ background: dark ? `linear-gradient(150deg, ${opt.color}26, #0b1220 58%, ${st.c2}12)` : `linear-gradient(150deg, ${opt.color}1f, #ffffff 46%, ${st.c2}14)` }}>
         <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full blur-3xl opacity-40 group-hover:opacity-70 transition-opacity" style={{ background: opt.color }} />
         <div className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full blur-3xl opacity-20" style={{ background: st.c2 }} />
@@ -1574,8 +1574,8 @@ const KpiCard: React.FC<{
             </span>
           )}
         </div>
-        <div className="relative mt-3"><KpiSpark data={series} color={opt.color} c2={st.c2} variant={st.spark} decimals={opt.decimals} /></div>
-        <p className={`relative text-[9px] font-medium mt-1.5 ${t.sub}`}>Monthly trend • FY {year}{delta !== null ? ` • vs FY ${year - 1}` : ''}</p>
+        <div className="relative mt-2.5"><KpiSpark data={series} color={opt.color} c2={st.c2} variant={st.spark} decimals={opt.decimals} /></div>
+        <p className={`relative text-[9px] font-medium mt-1 ${t.sub}`}>Monthly trend • FY {year}{delta !== null ? ` • vs FY ${year - 1}` : ''}</p>
       </div>
     </div>
   );
@@ -2046,7 +2046,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
       `}</style>
 
       {/* HERO */}
-      <section className="relative overflow-hidden rounded-3xl p-5 sm:p-8 text-white shadow-[0_24px_60px_-24px_rgba(16,185,129,0.55)] border border-white/10"
+      <section className="relative overflow-hidden rounded-3xl px-5 py-4 sm:px-8 sm:py-6 text-white shadow-[0_24px_60px_-24px_rgba(16,185,129,0.55)] border border-white/10"
         style={{ background: 'radial-gradient(1000px 380px at 88% -25%, rgba(16,185,129,.55), transparent 60%), radial-gradient(700px 320px at -8% 125%, rgba(56,189,248,.32), transparent 60%), linear-gradient(135deg,#020617,#0f172a 55%,#064e3b)' }}>
         <div className="absolute inset-0 opacity-[0.13]" style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,.7) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.7) 1px, transparent 1px)', backgroundSize: '38px 38px', WebkitMaskImage: 'radial-gradient(ellipse at 75% 0%, #000, transparent 70%)', maskImage: 'radial-gradient(ellipse at 75% 0%, #000, transparent 70%)' } as any} />
         <div className="absolute -right-10 top-6 w-44 h-44 rounded-full bg-emerald-400/20 blur-3xl" style={{ animation: 'esgFloat 7s ease-in-out infinite' }} />
@@ -2054,7 +2054,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
         <div className="relative flex flex-col sm:flex-row sm:items-center gap-5">
           <div className="shrink-0 bg-white/90 backdrop-blur rounded-2xl p-3 shadow-xl w-36 h-20 flex items-center justify-center">
             {logoOk ? (
-              <img src={brandLogo} alt="Epyllion Group" className="max-h-full max-w-full object-contain scale-125" onError={() => setLogoOk(false)} />
+              <img src={brandLogo} alt="Epyllion Group" className="h-14 w-auto max-w-full object-contain" onError={() => setLogoOk(false)} />
             ) : (
               <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-sm"><Leaf size={18} /> Epyllion</div>
             )}
@@ -3899,7 +3899,7 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
       <img 
         src="https://i.ibb.co/8nj060LX/epyllion.png" 
         alt="Epyllion Group" 
-        className="h-14 w-auto object-contain fixed top-5 left-6"
+        className="h-16 w-auto object-contain fixed top-5 left-6"
       />
       <div className="flex-1 flex items-center justify-center px-4 py-10 mt-10">
         <div className="w-full max-w-md">

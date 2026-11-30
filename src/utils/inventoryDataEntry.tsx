@@ -100,6 +100,8 @@ const setNativeInputValue = (input: HTMLInputElement, value: string): void => {
 export function useInventoryGrid() {
   const [error, setError] = useState('');
   const errorTimer = useRef<number | undefined>(undefined);
+  const selection = useRef<{ table: HTMLTableElement; inputs: HTMLInputElement[]; kind: 'row' | 'column' } | null>(null);
+  const highlightedCells = useRef<HTMLElement[]>([]);
 
   const reportError = useCallback((message: string) => {
     setError(message);
@@ -109,21 +111,124 @@ export function useInventoryGrid() {
 
   useEffect(() => () => {
     if (errorTimer.current !== undefined) window.clearTimeout(errorTimer.current);
+    highlightedCells.current.forEach((element) => { element.style.boxShadow = ''; });
   }, []);
 
-  const onPaste = useCallback((event: React.ClipboardEvent<HTMLElement>) => {
-    const text = event.clipboardData.getData('text/plain');
-    if (!/[\t\r\n]/.test(text)) return;
+  const setSelection = useCallback((next: typeof selection.current) => {
+    highlightedCells.current.forEach((element) => { element.style.boxShadow = ''; });
+    selection.current = next;
+    highlightedCells.current = [];
+    if (!next) return;
+    next.inputs.forEach((input) => {
+      const cell = input.closest<HTMLElement>('td, th');
+      if (cell) {
+        cell.style.boxShadow = 'inset 0 0 0 2px #059669';
+        highlightedCells.current.push(cell);
+      }
+    });
+  }, []);
 
+  const onClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, input, select, textarea')) {
+      if (target.closest('input, select, textarea')) setSelection(null);
+      return;
+    }
     const table = target.closest('table');
     const cell = target.closest('td, th');
     if (!table || !cell) return;
 
+    if (cell instanceof HTMLTableCellElement && cell.tagName === 'TH') {
+      const { left, right } = cell.getBoundingClientRect();
+      const inputs = Array.from(table.querySelectorAll<HTMLInputElement>('tbody input:not([disabled]):not([readonly])'))
+        .filter((input) => {
+          const rect = input.getBoundingClientRect();
+          const center = rect.left + rect.width / 2;
+          return center >= left && center <= right;
+        });
+      if (inputs.length) {
+        setSelection({ table, inputs, kind: 'column' });
+        cell.tabIndex = 0;
+        cell.focus();
+      }
+      return;
+    }
+
+    if (cell.tagName === 'TD' && !target.closest('input, button, select, textarea')) {
+      const row = cell.closest('tr');
+      const inputs = row
+        ? Array.from(row.querySelectorAll<HTMLInputElement>('input:not([disabled]):not([readonly])'))
+        : [];
+      if (inputs.length && cell instanceof HTMLElement) {
+        setSelection({ table, inputs, kind: 'row' });
+        cell.tabIndex = 0;
+        cell.focus();
+      }
+    }
+  }, [setSelection]);
+
+  const onCopy = useCallback((event: React.ClipboardEvent<HTMLElement>) => {
+    const current = selection.current;
+    if (!current) return;
+    event.preventDefault();
+    const values = current.inputs.map((input) => input.value);
+    event.clipboardData.setData('text/plain', current.kind === 'column' ? values.join('\n') : values.join('\t'));
+  }, []);
+
+  const onPaste = useCallback((event: React.ClipboardEvent<HTMLElement>) => {
+    const text = event.clipboardData.getData('text/plain');
+    const target = event.target;
+    const current = selection.current;
+    const inputTarget = target instanceof HTMLInputElement ? target : null;
+    const table = current?.table ?? inputTarget?.closest('table') ?? null;
+    const cell = inputTarget?.closest('td, th') ?? null;
+    if (!table || (!current && (!inputTarget || !cell)) || (!current && !/[\t\r\n]/.test(text))) return;
+
     event.preventDefault();
     const matrix = text.replace(/\r/g, '').split('\n');
     if (matrix[matrix.length - 1] === '') matrix.pop();
+    if (current?.kind === 'column') {
+      const values = matrix.map((row) => row.split('\t')[0] ?? '');
+      current.inputs.forEach((destination, index) => {
+        const value = values[index];
+        if (value === undefined) return;
+        let nextValue = value;
+        if (isNumericInput(destination)) {
+          const normalized = normalizeNumericInput(value, Number(destination.dataset.decimals || 2));
+          if (normalized === null) {
+            reportError(value.trim().startsWith('-') ? 'Negative value not allowed' : 'Invalid text pasted in numeric cell');
+            return;
+          }
+          nextValue = normalized;
+        }
+        setNativeInputValue(destination, nextValue);
+      });
+      current.inputs[0]?.focus();
+      return;
+    }
+
+    if (current?.kind === 'row') {
+      const values = matrix[0]?.split('\t') ?? [];
+      current.inputs.forEach((destination, index) => {
+        const value = values[index];
+        if (value === undefined) return;
+        let nextValue = value;
+        if (isNumericInput(destination)) {
+          const normalized = normalizeNumericInput(value, Number(destination.dataset.decimals || 2));
+          if (normalized === null) {
+            reportError(value.trim().startsWith('-') ? 'Negative value not allowed' : 'Invalid text pasted in numeric cell');
+            return;
+          }
+          nextValue = normalized;
+        }
+        setNativeInputValue(destination, nextValue);
+      });
+      current.inputs[0]?.focus();
+      return;
+    }
+
+    if (!inputTarget || !cell) return;
     const startRow = (cell.parentElement as HTMLTableRowElement).rowIndex;
     const startColumn = (cell as HTMLTableCellElement).cellIndex;
     const pastedInputs: HTMLInputElement[] = [];
@@ -154,6 +259,11 @@ export function useInventoryGrid() {
   }, [reportError]);
 
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selection.current) {
+      event.preventDefault();
+      selection.current.inputs.forEach((input) => setNativeInputValue(input, ''));
+      return;
+    }
     if (event.key !== 'Enter' && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
@@ -175,7 +285,7 @@ export function useInventoryGrid() {
     }
   }, []);
 
-  return { gridHandlers: { onPaste, onKeyDown }, gridError: error, reportGridError: reportError };
+  return { gridHandlers: { onClick, onCopy, onPaste, onKeyDown }, gridError: error, reportGridError: reportError };
 }
 
 interface HybridAutoSaveOptions {

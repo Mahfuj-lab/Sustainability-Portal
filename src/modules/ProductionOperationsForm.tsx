@@ -52,7 +52,7 @@ const MONTHS = [
 // Design tokens (UI only - the export/print HTML template keeps its own styles)
 // ---------------------------------------------------------------------------
 const INPUT_CLASS =
-  'w-24 border border-slate-300 bg-white rounded px-2 py-1 text-right text-xs text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
+  'w-20 border border-slate-300 bg-white rounded px-1.5 py-1 text-right text-xs text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
 
 const BUYER_INPUT_CLASS =
   'w-full border border-slate-300 bg-white rounded px-2 py-1 text-center text-xs font-medium text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
@@ -232,6 +232,7 @@ export default function ProductionOperationsForm({
     shipSam: true,
     remarks: true,
   });
+  const [opsSections, setOpsSections] = useState({ manpower: true, efficiency: true });
 
   useEffect(() => {
     let cancelled = false;
@@ -385,39 +386,61 @@ export default function ProductionOperationsForm({
     return MONTHS.reduce((sum, m) => sum + n(data[m]?.[field]), 0);
   };
 
-  const getAvgEfficiency = () => {
-    let totalEff = 0;
+  const getMonthlyAverage = (field: 'efficiency' | 'averageSMV') => {
+    let total = 0;
     let count = 0;
     MONTHS.forEach(m => {
-      const val = data[m]?.efficiency;
-      if (val !== '' && val !== undefined) {
-        totalEff += n(val);
+      const value = n(data[m]?.[field]);
+      if (value !== 0) {
+        total += value;
         count++;
       }
     });
-    return count > 0 ? (totalEff / count).toFixed(2) : '0.00';
+    return count > 0 ? (total / count).toFixed(2) : '0.00';
   };
+  const getAverageManpower = () => {
+    const activeMonths = MONTHS.filter(m => n(data[m]?.manPower) !== 0);
+    return activeMonths.length
+      ? (activeMonths.reduce((sum, month) => sum + n(data[month]?.manPower), 0) / activeMonths.length).toFixed(2)
+      : '0.00';
+  };
+  const opsColumns: { field: keyof MonthData; label: string }[] = [
+    { field: 'manPower', label: 'Man Power' },
+    { field: 'workingDays', label: 'Working Days' },
+    { field: 'availableHour', label: 'Available Hour' },
+    { field: 'produceHour', label: 'Produce Hour' },
+    { field: 'totalMTO', label: 'Total NPT' },
+    { field: 'efficiency', label: 'Efficiency (%)' },
+    { field: 'averageSMV', label: 'Avg SMV' },
+  ];
+  const isOpsFieldEnabled = (field: keyof MonthData) =>
+    field === 'manPower' || field === 'workingDays'
+      ? opsSections.manpower
+      : opsSections.efficiency;
+  const selectedOpsColumns = () => opsColumns.filter(col => isOpsFieldEnabled(col.field));
+  const hasOpsColumns = () => opsSections.manpower || opsSections.efficiency;
 
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Production & Operations Report`;
-    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:60px;width:auto;object-fit:contain;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" height="78" style="position:absolute;left:0;top:0;height:78px;width:auto;max-width:250px;object-fit:contain;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="position:relative;text-align: center; min-height:70px; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:92px; margin-bottom: 12px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>
         <p style="margin: 0; font-size: 12px; color: #555;">${unitInfo.address}</p>
-        <p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>
+        ${isPrint ? '' : `<p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>`}
         <p style="margin: 0; font-size: 12px; font-weight: bold; color: #065f46;">Reporting Year: ${safeYear}</p>
       </div>
     `;
 
     let tableHeaders = '<tr><th style="border: 1px solid #000; padding: 5px; background-color: #f3f4f6;">Month</th>';
     
-    if (sections.ops) {
+    if (hasOpsColumns()) {
       tableHeaders += `
-        <th colspan="7" style="border: 1px solid #000; padding: 5px; background-color: #d1fae5; text-align: center; font-weight: bold;">FACTORY OPERATIONS</th>
+        ${opsSections.manpower ? '<th colspan="2" style="border: 1px solid #000; padding: 5px; background-color: #d1fae5; text-align: center; font-weight: bold;">MANPOWER &amp; WORKING DAYS</th>' : ''}
+        ${opsSections.efficiency ? '<th colspan="5" style="border: 1px solid #000; padding: 5px; background-color: #d1fae5; text-align: center; font-weight: bold;">PRODUCTION HOURS &amp; EFFICIENCY</th>' : ''}
       `;
     }
     if (sections.prod) tableHeaders += `<th colspan="${buyers.length + 1}" style="border: 1px solid #000; padding: 5px; background-color: #dbeafe; text-align: center; font-weight: bold;">PRODUCTION QUANTITY (PCS)</th>`;
@@ -427,17 +450,9 @@ export default function ProductionOperationsForm({
     if (sections.remarks) tableHeaders += `<th style="border: 1px solid #000; padding: 5px; background-color: #f3f4f6; text-align: center; font-weight: bold;">REMARKS</th>`;
     tableHeaders += '</tr><tr><th style="border: 1px solid #000; padding: 5px; background-color: #f3f4f6;"></th>';
 
-    if (sections.ops) {
-      tableHeaders += `
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Man Power</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Working Days</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Available Hour</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Produce Hour</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Total NPT</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Efficiency (%)</th>
-        <th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">Avg SMV</th>
-      `;
-    }
+    if (hasOpsColumns()) selectedOpsColumns().forEach(col => {
+      tableHeaders += `<th style="border: 1px solid #000; padding: 5px; background-color: #ecfdf5; font-size: 11px;">${col.label}</th>`;
+    });
     
     const buildBuyerHeaders = (bgColor: string) => {
       let h = '';
@@ -461,17 +476,9 @@ export default function ProductionOperationsForm({
       const row = data[m] || getEmptyMonth();
       tbody += `<tr><td style="border: 1px solid #000; padding: 5px; font-weight: bold; font-size: 11px;">${m}</td>`;
       
-      if (sections.ops) {
-        tbody += `
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.manPower || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.workingDays || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.availableHour || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.produceHour || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.totalMTO || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.efficiency || ''}</td>
-          <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row.averageSMV || ''}</td>
-        `;
-      }
+      if (hasOpsColumns()) selectedOpsColumns().forEach(col => {
+        tbody += `<td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${row[col.field] || ''}</td>`;
+      });
 
       const buildBuyerCells = (section: 'prodPcs' | 'shipPcs' | 'shipKg' | 'shipSam') => {
         let c = '';
@@ -493,17 +500,14 @@ export default function ProductionOperationsForm({
 
     let tfoot = '<tr style="background-color: #f3f4f6; font-weight: bold;"><td style="border: 1px solid #000; padding: 5px; font-size: 11px;">Total</td>';
     
-    if (sections.ops) {
-      tfoot += `
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${fmt(getFactoryYearTotal('manPower'))}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${fmt(getFactoryYearTotal('workingDays'))}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${fmt(getFactoryYearTotal('availableHour'))}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${fmt(getFactoryYearTotal('produceHour'))}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${fmt(getFactoryYearTotal('totalMTO'))}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${getAvgEfficiency()}</td>
-        <td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">-</td>
-      `;
-    }
+    if (hasOpsColumns()) selectedOpsColumns().forEach(col => {
+      const value = col.field === 'efficiency'
+        ? getMonthlyAverage('efficiency')
+        : col.field === 'averageSMV'
+          ? getMonthlyAverage('averageSMV')
+          : fmt(getFactoryYearTotal(col.field as 'manPower' | 'workingDays' | 'availableHour' | 'produceHour' | 'totalMTO'));
+      tfoot += `<td style="border: 1px solid #000; padding: 5px; text-align: right; font-size: 11px;">${value}</td>`;
+    });
 
     const buildBuyerFooter = (section: 'prodPcs' | 'shipPcs' | 'shipKg' | 'shipSam') => {
       let c = '';
@@ -521,6 +525,18 @@ export default function ProductionOperationsForm({
 
     if (sections.remarks) tfoot += '<td style="border: 1px solid #000; padding: 5px; font-size: 11px;">-</td>';
     tfoot += '</tr>';
+    if (opsSections.manpower) {
+      let averageRow = '<tr style="background-color:#ecfdf5;font-weight:bold;"><td style="border:1px solid #000;padding:5px;font-size:11px;">Average Manpower</td>';
+      selectedOpsColumns().forEach(col => {
+        averageRow += `<td style="border:1px solid #000;padding:5px;text-align:right;font-size:11px;">${col.field === 'manPower' ? getAverageManpower() : ''}</td>`;
+      });
+      [sections.prod, sections.shipPcs, sections.shipKg, sections.shipSam].forEach((enabled) => {
+        if (enabled) averageRow += '<td colspan="' + (buyers.length + 1) + '" style="border:1px solid #000;padding:5px;"></td>';
+      });
+      if (sections.remarks) averageRow += '<td style="border:1px solid #000;padding:5px;"></td>';
+      averageRow += '</tr>';
+      tfoot += averageRow;
+    }
 
     const signatureBlock = isPrint ? `
       <div style="display: flex; justify-content: space-between; margin-top: 70px; page-break-inside: avoid;">
@@ -540,14 +556,14 @@ export default function ProductionOperationsForm({
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
         <meta charset="utf-8" />
-        <title>Production & Operations - ${safeUnit} - ${safeYear}</title>
+        <title></title>
         <style>
           body { font-family: Arial, sans-serif; padding: 20px; }
           table { border-collapse: collapse; width: 100%; font-size: 11px; }
           th, td { border: 1px solid #000; padding: 4px; }
           ${isPrint ? `
           @media print {
-            @page { size: A4 landscape; margin: 10mm; }
+            @page { size: A4 landscape; margin: 8mm; }
             body { -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 0; }
           }
           ` : ''}
@@ -616,16 +632,6 @@ export default function ProductionOperationsForm({
       </button>
     ) : null;
 
-  const opsColumns: { field: keyof MonthData; label: string }[] = [
-    { field: 'manPower', label: 'Man Power' },
-    { field: 'workingDays', label: 'Working Days' },
-    { field: 'availableHour', label: 'Available Hour' },
-    { field: 'produceHour', label: 'Produce Hour' },
-    { field: 'totalMTO', label: 'Total NPT' },
-    { field: 'efficiency', label: 'Efficiency (%)' },
-    { field: 'averageSMV', label: 'Avg SMV' },
-  ];
-
   const opsFooterFields = ['manPower', 'workingDays', 'availableHour', 'produceHour', 'totalMTO'] as const;
 
   return (
@@ -677,8 +683,12 @@ export default function ProductionOperationsForm({
         <span className="font-semibold text-slate-800 mr-2">Report Columns / Sections to Export &amp; Print:</span>
         
         <label className="flex items-center gap-1.5 cursor-pointer">
-          <input type="checkbox" checked={sections.ops} onChange={() => toggleSection('ops')} className="accent-emerald-600 w-4 h-4" />
-          <span>Factory Operations</span>
+          <input type="checkbox" checked={opsSections.manpower} onChange={() => setOpsSections(prev => ({ ...prev, manpower: !prev.manpower }))} className="accent-emerald-600 w-4 h-4" />
+          <span>Manpower &amp; Working Days</span>
+        </label>
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <input type="checkbox" checked={opsSections.efficiency} onChange={() => setOpsSections(prev => ({ ...prev, efficiency: !prev.efficiency }))} className="accent-emerald-600 w-4 h-4" />
+          <span>Production Hours &amp; Efficiency</span>
         </label>
         <label className="flex items-center gap-1.5 cursor-pointer">
           <input type="checkbox" checked={sections.prod} onChange={() => toggleSection('prod')} className="accent-blue-600 w-4 h-4" />
@@ -716,10 +726,11 @@ export default function ProductionOperationsForm({
                 Month
               </th>
 
-              {sections.ops && (
-                <th colSpan={7} className={`px-2 py-2 border text-center font-bold uppercase tracking-wider ${THEMES.ops.header}`}>
-                  {SECTION_TITLES.ops}
-                </th>
+              {hasOpsColumns() && (
+                <>
+                  {opsSections.manpower && <th colSpan={2} className={`px-2 py-2 border text-center font-bold uppercase tracking-wider ${THEMES.ops.header}`}>Manpower &amp; Working Days</th>}
+                  {opsSections.efficiency && <th colSpan={5} className={`px-2 py-2 border text-center font-bold uppercase tracking-wider ${THEMES.ops.header}`}>Production Hours &amp; Efficiency</th>}
+                </>
               )}
 
               {BUYER_SECTIONS.map((secKey) => {
@@ -736,19 +747,19 @@ export default function ProductionOperationsForm({
               })}
 
               {sections.remarks && (
-                <th rowSpan={2} className={`px-2 py-2 border text-center align-middle font-bold uppercase tracking-wider min-w-[180px] ${THEMES.remarks.header}`}>
+                <th rowSpan={2} className={`px-2 py-2 border text-center align-middle whitespace-normal leading-tight font-bold uppercase tracking-wider min-w-[140px] ${THEMES.remarks.header}`}>
                   {SECTION_TITLES.remarks}
                 </th>
               )}
             </tr>
             
             <tr>
-              {sections.ops && (
+              {hasOpsColumns() && (
                 <>
-                  {opsColumns.map((col) => (
+                  {selectedOpsColumns().map((col) => (
                     <th
                       key={col.field}
-                      className={`px-2 py-2 border text-center whitespace-nowrap ${THEMES.ops.subHeader} ${col.field === 'efficiency' ? 'font-extrabold' : ''}`}
+                      className={`px-2 py-2 border text-center whitespace-normal leading-tight ${THEMES.ops.subHeader} ${col.field === 'efficiency' ? 'font-extrabold' : ''}`}
                     >
                       {col.label}
                     </th>
@@ -762,7 +773,7 @@ export default function ProductionOperationsForm({
                 return (
                   <React.Fragment key={secKey}>
                     {buyers.map((b, bIdx) => (
-                      <th key={b.id} className={`px-2 py-1.5 border text-center align-middle min-w-[120px] ${theme.subHeader}`}>
+                      <th key={b.id} className={`px-1.5 py-1 border text-center align-middle whitespace-normal leading-tight min-w-[100px] ${theme.subHeader}`}>
                         <div className="flex items-center justify-between w-full gap-1">
                           <input
                             type="text"
@@ -785,7 +796,7 @@ export default function ProductionOperationsForm({
                         </div>
                       </th>
                     ))}
-                    <th className={`px-2 py-2 border text-center whitespace-nowrap font-extrabold uppercase tracking-wide ${theme.locked}`}>
+                    <th className={`px-2 py-2 border text-center whitespace-normal leading-tight font-extrabold uppercase tracking-wide ${theme.locked}`}>
                       Total
                     </th>
                   </React.Fragment>
@@ -803,9 +814,9 @@ export default function ProductionOperationsForm({
                     {month}
                   </td>
                   
-                  {sections.ops && (
+                  {hasOpsColumns() && (
                     <>
-                      {opsColumns.map((col) => (
+                      {selectedOpsColumns().map((col) => (
                         <td key={`${month}-${col.field}`} className={`px-1.5 py-1.5 border ${THEMES.ops.cell}`}>
                           <input
                             type="text"
@@ -869,15 +880,17 @@ export default function ProductionOperationsForm({
                 Total
               </td>
               
-              {sections.ops && (
+              {hasOpsColumns() && (
                 <>
-                  {opsFooterFields.map((field) => (
-                    <td key={`tot-${field}`} className={`px-3 py-2 text-right border ${THEMES.ops.footer}`}>
-                      {fmt(getFactoryYearTotal(field))}
+                  {selectedOpsColumns().map(({ field }) => (
+                    <td key={`tot-${field}`} className={`px-3 py-2 text-right border ${field === 'efficiency' ? THEMES.ops.footerLocked : THEMES.ops.footer}`}>
+                      {field === 'efficiency'
+                        ? getMonthlyAverage('efficiency')
+                        : field === 'averageSMV'
+                          ? getMonthlyAverage('averageSMV')
+                          : fmt(getFactoryYearTotal(field as typeof opsFooterFields[number]))}
                     </td>
                   ))}
-                  <td className={`px-3 py-2 text-right border ${THEMES.ops.footerLocked}`}>{getAvgEfficiency()}</td>
-                  <td className={`px-3 py-2 text-right border ${THEMES.ops.footer} text-slate-500`}>-</td>
                 </>
               )}
 
@@ -904,6 +917,22 @@ export default function ProductionOperationsForm({
                 <td className={`px-3 py-2 text-right border ${THEMES.remarks.footer}`}>-</td>
               )}
             </tr>
+            {opsSections.manpower && (
+              <tr>
+                <td className="px-3 py-2 sticky left-0 bg-emerald-100 text-emerald-950 font-bold border border-emerald-300">
+                  Average Manpower
+                </td>
+                {hasOpsColumns() && selectedOpsColumns().map(({ field }) => (
+                  <td key={`avg-${field}`} className={`px-3 py-2 text-right border ${THEMES.ops.footer}`}>
+                    {field === 'manPower' ? getAverageManpower() : ''}
+                  </td>
+                ))}
+                {BUYER_SECTIONS.map((secKey) => sections[secKey] ? (
+                  <td key={`avg-${secKey}`} colSpan={buyers.length + 1} className={`border ${THEMES[secKey].footer}`} />
+                ) : null)}
+                {sections.remarks && <td className={`border ${THEMES.remarks.footer}`} />}
+              </tr>
+            )}
           </tfoot>
         </table>
       </div>

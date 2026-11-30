@@ -491,7 +491,7 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
       return true;
     });
 
-  const buildReportHtml = (): string | null => {
+  const buildReportHtml = (isPrint = false): string | null => {
     const cols = exportColumns();
     if (cols.filter((c) => c.kind !== 'month' && c.kind !== 'remarks').length === 0) {
       return null;
@@ -525,14 +525,14 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
     return `
       <table style="width:100%;border-collapse:collapse;margin-bottom:6px;">
         <tr>
-          <td colspan="${span}" style="text-align:left;padding:4px 0;">
-            <img src="${esc(logoUrl)}" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain;" />
+          <td colspan="${span}" style="text-align:left;padding:4px 0;height:90px;">
+            <img src="${esc(logoUrl)}" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;" />
           </td>
         </tr>
         <tr><td colspan="${span}" style="text-align:center;font-size:20px;font-weight:800;letter-spacing:1px;">EPYLLION GROUP</td></tr>
         <tr><td colspan="${span}" style="text-align:center;font-size:14px;font-weight:700;">${esc(unitInfo.fullName)}</td></tr>
         <tr><td colspan="${span}" style="text-align:center;font-size:11px;color:#475569;">${esc(unitInfo.address)}</td></tr>
-        <tr><td colspan="${span}" style="text-align:center;font-size:12px;font-weight:700;padding:6px 0 8px;">Refrigerant &amp; ODS Inventory &mdash; Reporting Year: ${esc(String(selectedYear))}</td></tr>
+        ${isPrint ? '' : `<tr><td colspan="${span}" style="text-align:center;font-size:12px;font-weight:700;padding:6px 0 8px;">Refrigerant &amp; ODS Inventory &mdash; Reporting Year: ${esc(String(selectedYear))}</td></tr>`}
       </table>
       <table style="width:100%;border-collapse:collapse;table-layout:auto;">
         <thead><tr>${head}</tr></thead>
@@ -554,7 +554,7 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
       return;
     }
     const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-<head><meta charset="utf-8" /><title>Refrigerant ODS</title>
+<head><meta charset="utf-8" /><title></title>
 <!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Refrigerant ODS</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
 </head><body style="font-family:Arial,Helvetica,sans-serif;">${inner}</body></html>`;
     try {
@@ -573,7 +573,7 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
   };
 
   const handlePrint = () => {
-    const inner = buildReportHtml();
+    const inner = buildReportHtml(true);
     if (!inner) {
       window.alert('Select at least one of Refrigerant Quantities or GHG Emissions to print.');
       return;
@@ -586,12 +586,12 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
     win.document.open();
     win.document.write(`<!DOCTYPE html>
 <html><head><meta charset="utf-8" />
-<title>Refrigerant ODS - ${esc(selectedUnit)} - ${esc(String(selectedYear))}</title>
+<title></title>
 <style>
-  @page { size: A4 landscape; margin: 10mm; }
+  @page { size: A4 landscape; margin: 8mm; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; font-family: Arial, Helvetica, sans-serif; color: #0f172a; }
-  body { padding: 4mm; }
+  body { padding: 0; }
   table { width: 100%; }
   th, td { word-break: break-word; overflow-wrap: anywhere; }
   thead { display: table-header-group; }
@@ -786,8 +786,8 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
                   <th
                     key={col.id}
                     className={`sticky top-0 border-b border-r px-3 py-2 text-center text-xs font-bold ${s.th} ${
-                      isMonth ? 'left-0 z-30 min-w-[110px]' : 'z-20 min-w-[130px]'
-                    } ${col.kind === 'remarks' ? 'min-w-[200px]' : ''}`}
+                      isMonth ? 'left-0 z-30 min-w-[100px]' : 'z-20 min-w-[100px]'
+                    } ${col.kind === 'remarks' ? 'min-w-[150px]' : ''} whitespace-normal leading-tight`}
                   >
                     {col.label}
                   </th>

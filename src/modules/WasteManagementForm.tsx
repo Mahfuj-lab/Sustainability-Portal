@@ -69,6 +69,7 @@ interface Filters {
   summary: boolean;
   reject: boolean;
   remarks: boolean;
+  showVendorRow: boolean;
 }
 
 interface AddDialog {
@@ -119,7 +120,6 @@ const GROUPS: GroupDef[] = [
     hasSub: true, addLabel: '+ Add Non-Haz Item', includeLabel: 'Include Other Non-Haz',
     allLabel: 'All Items', totalOnlyLabel: 'Total Only',
     defaults: [
-      { id: 'othernonhaz_1', label: 'Paper & Carton (Legacy)' },
       { id: 'othernonhaz_carton', label: 'Carton' },
       { id: 'othernonhaz_paper', label: 'Paper' },
       { id: 'othernonhaz_2', label: 'Food / Organic Waste' },
@@ -181,9 +181,9 @@ const GROUP_MAP: Record<string, GroupDef> = GROUPS.reduce((acc, g) => {
 }, {} as Record<string, GroupDef>);
 
 const REJECT_ITEMS: ItemDef[] = [
-  { id: 'rej_a', label: 'Grade A (pcs)' },
-  { id: 'rej_b', label: 'Grade B (pcs)' },
-  { id: 'rej_c', label: 'Grade C / Cut-Piece (pcs)' },
+  { id: 'rej_a', label: 'Grade-A (kg)' },
+  { id: 'rej_b', label: 'Grade-B (kg)' },
+  { id: 'rej_c', label: 'Grade-C (kg)' },
 ];
 
 const SECTION_LABELS: Record<SectionId, string> = {
@@ -270,7 +270,7 @@ const makeDefaultFilters = (): Filters => {
     include[g.id] = true;
     mode[g.id] = 'all';
   });
-  return { include, mode, hiddenItems: {}, summary: true, reject: true, remarks: true };
+  return { include, mode, hiddenItems: {}, summary: true, reject: true, remarks: true, showVendorRow: true };
 };
 
 const computeCalc = (
@@ -370,7 +370,7 @@ const buildColumns = (getItems: (gid: string) => ItemDef[], f: Filters | null): 
       cols.push({ id: it.id, label: it.label, section: 'reject', sub: null, kind: 'input' }),
     );
     cols.push({
-      id: 'rej_total', label: 'Total Reject Garments (pcs)', section: 'reject',
+      id: 'rej_total', label: 'Total Reject Garments (kg)', section: 'reject',
       sub: null, kind: 'calc', calcKey: 'totalReject',
     });
   }
@@ -479,6 +479,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
 
   const [data, setData] = useState<DataMap>({});
   const [custom, setCustom] = useState<CustomMap>({});
+  const [vendorNames, setVendorNames] = useState<Record<string, string>>({});
   const [filters, setFilters] = useState<Filters>(makeDefaultFilters());
   const [loadedKey, setLoadedKey] = useState<string>('');
   const { gridHandlers, gridError, reportGridError } = useInventoryGrid();
@@ -487,7 +488,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     year,
     moduleId: 'waste_mgmt',
     storageKey,
-    payload: { data, custom, filters },
+    payload: { data, custom, vendorNames, filters },
     restGet,
     restSet,
     enabled: !isViewer,
@@ -519,10 +520,12 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
       let d: DataMap = {};
       let c: CustomMap = {};
       const f = makeDefaultFilters();
+      let vendors: Record<string, string> = {};
       try {
         if (p && typeof p === 'object') {
           if (p.data && typeof p.data === 'object') d = p.data;
           if (p.custom && typeof p.custom === 'object') c = p.custom;
+          if (p.vendorNames && typeof p.vendorNames === 'object') vendors = p.vendorNames;
           if (p.filters && typeof p.filters === 'object') {
             f.include = { ...f.include, ...(p.filters.include || {}) };
             f.mode = { ...f.mode, ...(p.filters.mode || {}) };
@@ -530,6 +533,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
             if (typeof p.filters.summary === 'boolean') f.summary = p.filters.summary;
             if (typeof p.filters.reject === 'boolean') f.reject = p.filters.reject;
             if (typeof p.filters.remarks === 'boolean') f.remarks = p.filters.remarks;
+            if (typeof p.filters.showVendorRow === 'boolean') f.showVendorRow = p.filters.showVendorRow;
           }
         }
       } catch {
@@ -537,6 +541,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
       }
       setData(d);
       setCustom(c);
+      setVendorNames(vendors);
       setFilters(f);
       setLoadedKey(storageKey);
     };
@@ -548,11 +553,11 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
   useEffect(() => {
     if (loadedKey !== storageKey) return;
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ data, custom, filters }));
+      window.localStorage.setItem(storageKey, JSON.stringify({ data, custom, vendorNames, filters }));
     } catch {
       /* storage may be full / unavailable */
     }
-  }, [data, custom, filters, loadedKey, storageKey]);
+  }, [data, custom, vendorNames, filters, loadedKey, storageKey]);
 
   /* ---------- Close dropdown on outside click ---------- */
   useEffect(() => {
@@ -691,7 +696,16 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     html += `<thead>${letterheadRows}`;
     html += `<tr>${monthTh}${h.r1.map(th).join('')}</tr>`;
     html += `<tr>${h.r2.map(th).join('')}</tr>`;
-    html += `<tr>${h.r3.map(th).join('')}</tr></thead><tbody>`;
+    html += `<tr>${h.r3.map(th).join('')}</tr>`;
+    if (filters.showVendorRow) {
+      html += `<tr><th style="${bd}background:#f8fafc;text-align:left;padding:3px 4px;">3rd Party / Vendor Name</th>`;
+      cols.forEach((col) => {
+        const vendor = col.groupId === 'othernonhaz' && col.kind === 'input' ? vendorNames[col.id] || '' : '';
+        html += `<td style="${bd}padding:3px 4px;text-align:left;">${esc(vendor)}</td>`;
+      });
+      html += '</tr>';
+    }
+    html += `</thead><tbody>`;
 
     MONTHS.forEach((m, mi) => {
       html += `<tr><td style="${bd}background:#f8fafc;font-weight:bold;text-align:left;padding:2px 4px;">${m}</td>`;
@@ -728,7 +742,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     const span = cols.length + 1;
     const center = 'text-align:center;border:none;';
     const letterheadRows =
-      `<tr><td colspan="${span}" style="text-align:left;border:none;height:70px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain;" /></td></tr>` +
+      `<tr style="height:90px;"><td colspan="${span}" style="text-align:left;border:none;height:90px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;" /></td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:20px;font-weight:bold;color:#065f46;">EPYLLION GROUP</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:15px;font-weight:bold;">${esc(unitInfo.fullName)}</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:12px;">${esc(unitInfo.address)}</td></tr>` +
@@ -768,17 +782,16 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
 <html>
 <head>
 <meta charset="utf-8" />
-<title>Waste Management Inventory Report - ${esc(unitInfo.fullName)} - ${esc(year)}</title>
+<title></title>
 <style>
   @page { size: A4 landscape; margin: 8mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 0; color: #111827; }
   .lh { text-align: left; margin-bottom: 6px; }
-  .lh img { height: 60px; width: auto; object-fit: contain; display: block; }
+  .lh img { height: 78px; width: auto; max-width: 250px; object-fit: contain; display: block; }
   .grp { font-size: 17px; font-weight: bold; color: #065f46; letter-spacing: 1px; margin-top: 2px; }
   .unit { font-size: 13px; font-weight: bold; margin-top: 2px; }
   .addr { font-size: 10px; color: #374151; margin-top: 2px; }
-  .title { font-size: 14px; font-weight: bold; margin-top: 6px; text-decoration: underline; }
   .year { font-size: 11px; font-weight: bold; margin: 3px 0 8px; }
   table { width: 100%; table-layout: auto; border-collapse: collapse; font-size: 8.5px; word-break: break-word; }
   th, td { padding: 2px 3px; }
@@ -790,11 +803,10 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
 </head>
 <body>
   <div class="lh">
-    <img src="${esc(logoUrl)}" alt="Epyllion Group" onerror="this.style.display='none'" />
+    <img src="${esc(logoUrl)}" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;" onerror="this.style.display='none'" />
     <div class="grp">EPYLLION GROUP</div>
     <div class="unit">${esc(unitInfo.fullName)}</div>
     <div class="addr">${esc(unitInfo.address)}</div>
-    <div class="title">Waste Management Inventory Report</div>
     <div class="year">Reporting Year: ${esc(year)}</div>
   </div>
   ${table}
@@ -1036,6 +1048,17 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
                       Include Remarks
                     </label>
                   </div>
+
+                  <div className={`rounded-lg border border-slate-200 p-3 ${THEMES.nonhaz.tint}`}>
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={filters.showVendorRow}
+                        onChange={(e) => setFilters((f) => ({ ...f, showVendorRow: e.target.checked }))}
+                      />
+                      Show 3rd Party Row in Print/Export
+                    </label>
+                  </div>
                 </div>
               </div>
             )}
@@ -1073,6 +1096,25 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
             </tr>
             <tr>{screenHeader.r2.map(renderHeadCell)}</tr>
             <tr>{screenHeader.r3.map(renderHeadCell)}</tr>
+            <tr>
+              <th className="sticky left-0 z-10 border border-slate-200 bg-slate-50 px-2 py-1 text-left text-[10px] font-semibold text-slate-600">
+                3rd Party / Vendor Name
+              </th>
+              {screenCols.map((col) => (
+                <td key={`vendor-${col.id}`} className="border border-slate-200 px-1 py-1">
+                  {col.groupId === 'othernonhaz' && col.kind === 'input' ? (
+                    <input
+                      type="text"
+                      value={vendorNames[col.id] || ''}
+                      disabled={isViewer}
+                      onChange={(e) => setVendorNames((prev) => ({ ...prev, [col.id]: e.target.value }))}
+                      aria-label={`${col.label} 3rd Party / Vendor Name`}
+                      className="w-[84px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs shadow-sm outline-none focus:ring-2 focus:ring-emerald-300"
+                    />
+                  ) : null}
+                </td>
+              ))}
+            </tr>
           </thead>
 
           <tbody>

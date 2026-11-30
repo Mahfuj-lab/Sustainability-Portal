@@ -213,7 +213,7 @@ interface MeterHeaderCellProps {
 }
 
 const MeterHeaderCell: React.FC<MeterHeaderCellProps> = ({ meter, theme, canRemove, isViewer, onChange, onRemove }) => (
-  <th className={`px-2 py-2 text-center min-w-[120px] border ${theme.border} ${theme.sub}`}>
+  <th className={`px-1.5 py-1.5 text-center whitespace-normal leading-tight min-w-[100px] border ${theme.border} ${theme.sub}`}>
     <div className="flex flex-col items-center gap-1">
       <div className="flex items-center gap-1 w-full">
         <input
@@ -273,7 +273,7 @@ const GroupHead: React.FC<GroupHeadProps> = ({ colSpan, theme, label, addLabel, 
 );
 
 const LockedHead: React.FC<{ theme: SectionTheme; children: React.ReactNode }> = ({ theme, children }) => (
-  <th rowSpan={1} className={`px-2 py-2 text-center whitespace-nowrap border ${theme.border} ${theme.sub} font-bold text-xs`}>
+  <th rowSpan={1} className={`px-1.5 py-1.5 text-center whitespace-normal leading-tight border ${theme.border} ${theme.sub} font-bold text-xs`}>
     <span className="inline-flex items-center gap-1">
       <Lock size={10} className="opacity-60" /> {children}
     </span>
@@ -281,7 +281,7 @@ const LockedHead: React.FC<{ theme: SectionTheme; children: React.ReactNode }> =
 );
 
 const PlainHead: React.FC<{ theme: SectionTheme; children: React.ReactNode }> = ({ theme, children }) => (
-  <th className={`px-2 py-2 text-center whitespace-nowrap border ${theme.border} ${theme.sub} font-bold text-xs`}>
+  <th className={`px-1.5 py-1.5 text-center whitespace-normal leading-tight border ${theme.border} ${theme.sub} font-bold text-xs`}>
     {children}
   </th>
 );
@@ -584,15 +584,15 @@ export default function NaturalGasDieselVehiclesForm({
 
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Natural Gas, Diesel & Vehicles Report`;
-    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:60px;width:auto;object-fit:contain;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;position:absolute;left:0;top:0;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="position:relative;text-align: center; min-height:70px; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:92px; margin-bottom: 12px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>
         <p style="margin: 0; font-size: 12px; color: #555;">${unitInfo.address}</p>
-        <p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>
+        ${isPrint ? '' : `<p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>`}
         <p style="margin: 0; font-size: 12px; font-weight: bold; color: #065f46;">Reporting Year: ${safeYear}</p>
         <p style="margin: 4px 0 0 0; font-size: 11px; color: #555;">
           NG Factors: ${energyFactors.ngMjPerM3} MJ/m³ / ${energyFactors.ngKwhPerM3} kWh/m³ | Diesel Factor: ${energyFactors.dieselMjPerLiter} MJ/L
@@ -806,14 +806,14 @@ export default function NaturalGasDieselVehiclesForm({
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
         <meta charset="utf-8" />
-        <title>Natural Gas & Diesel - ${safeUnit} - ${safeYear}</title>
+        <title></title>
         <style>
           body { font-family: Arial, sans-serif; padding: 20px; }
           table { border-collapse: collapse; width: 100%; font-size: 11px; }
           th, td { border: 1px solid #000; padding: 4px; }
           ${isPrint ? `
           @media print {
-            @page { size: A4 landscape; margin: 10mm; }
+            @page { size: A4 landscape; margin: 8mm; }
             body { -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 0; }
           }
           ` : ''}
@@ -1088,7 +1088,7 @@ export default function NaturalGasDieselVehiclesForm({
                   ))}
                   <LockedHead theme={THEME.ng}>Total NG (m³)</LockedHead>
                   {sections.showEnergy && (
-                    <th className={`px-2 py-2 text-center whitespace-nowrap border ${THEME.ng.border} ${THEME.ng.sub}`}>
+                    <th className={`px-1.5 py-1.5 text-center whitespace-normal leading-tight border ${THEME.ng.border} ${THEME.ng.sub}`}>
                       <span className="inline-flex items-center gap-1">
                         <Lock size={10} className="opacity-60" />
                         <select

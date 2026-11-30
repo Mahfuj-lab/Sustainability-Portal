@@ -299,8 +299,8 @@ export default function CustomExcelExport({
 
     const header =
       '<table border="0" cellspacing="0" cellpadding="6" style="width:100%;margin-bottom:16px;border-bottom:2px solid #065f46;">' +
-      '<tr>' +
-      '<td style="width:90px;"><img src="' + logoUrl + '" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain" /></td>' +
+      '<tr style="height:90px;">' +
+      '<td style="width:250px;height:90px;"><img src="' + logoUrl + '" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain" /></td>' +
       '<td align="left">' +
       '<div style="font-size:18px;font-weight:bold;color:#065f46;">Epyllion Group</div>' +
       '<div style="font-size:14px;font-weight:bold;">' + escapeHtml(primaryDisplay) + '</div>' +

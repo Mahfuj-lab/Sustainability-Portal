@@ -527,15 +527,15 @@ export default function PurchaseElectricitySolarForm({
   /* ---------------------------------------------------------------- */
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Purchase Electricity & Solar Report`;
-    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:60px;width:auto;object-fit:contain;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;position:absolute;left:0;top:0;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="position:relative;text-align: center; min-height:70px; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:92px; margin-bottom: 12px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>
         <p style="margin: 0; font-size: 12px; color: #555;">${unitInfo.address}</p>
-        <p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>
+        ${isPrint ? '' : `<p style="margin: 8px 0 2px 0; font-size: 14px; font-weight: bold;">${title}</p>`}
         <p style="margin: 0; font-size: 12px; font-weight: bold; color: #065f46;">Reporting Year: ${safeYear}</p>
       </div>
     `;
@@ -713,14 +713,14 @@ export default function PurchaseElectricitySolarForm({
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
         <meta charset="utf-8" />
-        <title>Purchase Electricity & Solar - ${safeUnit} - ${safeYear}</title>
+        <title></title>
         <style>
           body { font-family: Arial, sans-serif; padding: 20px; }
           table { border-collapse: collapse; width: 100%; font-size: 11px; }
           th, td { border: 1px solid #000; padding: 4px; }
           ${isPrint ? `
           @media print {
-            @page { size: A4 landscape; margin: 10mm; }
+            @page { size: A4 landscape; margin: 8mm; }
             body { -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 0; }
           }
           ` : ''}
@@ -785,7 +785,7 @@ export default function PurchaseElectricitySolarForm({
   const L = THEMES.slate;
 
   const bandBase = 'px-3 py-2 text-center font-bold uppercase tracking-wide text-xs border-b border-r';
-  const subBase = 'px-2 py-2 text-center whitespace-nowrap text-xs font-semibold border-b border-r';
+  const subBase = 'px-1.5 py-1.5 text-center whitespace-normal leading-tight text-xs font-semibold border-b border-r';
 
   const renderAddButton = (type: 'meters' | 'solarMeters' | 'generators', label: string, theme: Theme) => {
     if (isViewer) return null;
@@ -954,7 +954,7 @@ export default function PurchaseElectricitySolarForm({
               {sections.meters && (
                 <>
                   {meters.map((m, meterIndex) => (
-                    <th key={m.id} colSpan={3} className={`px-2 py-2 min-w-[150px] border-b border-r ${A.sub} ${A.border}`}>
+                    <th key={m.id} colSpan={3} className={`px-1.5 py-1.5 min-w-[120px] whitespace-normal leading-tight border-b border-r ${A.sub} ${A.border}`}>
                       <div className="flex flex-col items-center gap-1.5">
                         <span className="text-[11px] font-semibold text-slate-700">Meter {meterIndex + 1}</span>
                         <div className="flex w-full items-center gap-1.5">
@@ -987,7 +987,7 @@ export default function PurchaseElectricitySolarForm({
               {sections.solar && (
                 <>
                   {solarMeters.map((m) => (
-                    <th key={m.id} rowSpan={subRowSpan} className={`px-2 py-2 min-w-[130px] border-b border-r ${S.sub} ${S.border}`}>
+                    <th key={m.id} rowSpan={subRowSpan} className={`px-1.5 py-1.5 min-w-[105px] whitespace-normal leading-tight border-b border-r ${S.sub} ${S.border}`}>
                       <div className="flex items-center gap-1.5">
                         <NameInput
                           value={m.name}
@@ -1008,7 +1008,7 @@ export default function PurchaseElectricitySolarForm({
               {sections.generated && (
                 <>
                   {generators.map((m) => (
-                    <th key={m.id} rowSpan={subRowSpan} className={`px-2 py-2 min-w-[130px] border-b border-r ${O.sub} ${O.border}`}>
+                    <th key={m.id} rowSpan={subRowSpan} className={`px-1.5 py-1.5 min-w-[105px] whitespace-normal leading-tight border-b border-r ${O.sub} ${O.border}`}>
                       <div className="flex items-center gap-1.5">
                         <NameInput
                           value={m.name}

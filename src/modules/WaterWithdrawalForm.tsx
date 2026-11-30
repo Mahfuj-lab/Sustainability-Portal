@@ -761,11 +761,10 @@ const buildStaticTable = (
   };
 };
 
-const letterheadHtml = (company: string, unit: string, year: string, title: string): string => {
+const letterheadHtml = (company: string, unit: string, year: string): string => {
   const printed = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   return (
-    `<div class="lh"><div class="brand"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" /><div><div class="co">${esc(company)}</div>` +
-    `<div class="tt">${esc(title)}</div></div></div>` +
+    `<div class="lh"><div class="brand"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" /><div><div class="co">${esc(company)}</div></div></div>` +
     `<div class="mt">Unit: <b>${esc(unit)}</b><br/>Year: <b>${esc(year)}</b><br/>Printed: ${esc(printed)}</div></div>`
   );
 };
@@ -786,8 +785,9 @@ const CSS = `
 .wwf-chk{display:inline-flex;gap:5px;align-items:center;font-size:13px;cursor:pointer}
 .wwf-scroll{overflow:auto;border:1px solid #d1d5db;border-radius:8px;max-height:75vh;background:#fff}
 .wwf-table{border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%}
-.wwf-table th,.wwf-table td{border-right:1px solid #d6d3d1;border-bottom:1px solid #d6d3d1;padding:4px 6px;white-space:nowrap;vertical-align:middle}
-.wwf-table th{text-align:center;font-weight:700}
+.wwf-table th,.wwf-table td{border-right:1px solid #d6d3d1;border-bottom:1px solid #d6d3d1;padding:3px 4px;vertical-align:middle}
+.wwf-table th{text-align:center;font-weight:700;white-space:normal;line-height:1.15}
+.wwf-table td{white-space:nowrap}
 .wwf-month{position:sticky;left:0;z-index:2;background:#f3f4f6;min-width:100px;text-align:left!important;font-weight:600}
 .wwf-table thead .wwf-month{z-index:4;background:#e5e7eb}
 .wwf-in{width:92px;text-align:right;padding:3px 5px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;font-variant-numeric:tabular-nums;font-size:12px}
@@ -992,7 +992,7 @@ export const WaterWithdrawalForm = ({
       const { html, cols } = buildStaticTable(data, effectiveSelected());
       const printed = new Date().toLocaleDateString('en-GB');
       const head =
-        `<table><tr><td colspan="${cols}" style="text-align:left"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain;vertical-align:middle" /> <span style="font-size:18pt;font-weight:bold">${esc(company)}</span></td></tr>` +
+        `<table><tr style="height:90px"><td colspan="${cols}" style="text-align:left;height:90px"><img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain;vertical-align:middle" /> <span style="font-size:18pt;font-weight:bold">${esc(company)}</span></td></tr>` +
         `<tr><td colspan="${cols}" style="font-size:13pt;font-weight:bold">WATER WITHDRAWAL &amp; DISCHARGE RECORD</td></tr>` +
         `<tr><td colspan="${cols}">Unit: ${esc(unit)} | Year: ${esc(year)} | Printed: ${esc(printed)}</td></tr>` +
         `<tr><td colspan="${cols}"></td></tr></table>`;
@@ -1021,18 +1021,16 @@ export const WaterWithdrawalForm = ({
     try {
       const { html: tbl } = buildStaticTable(data, effectiveSelected());
       const svg = buildDiagramSvg(agg, data.names, { rain: inclRain, reuse: inclReuse }, false, label);
-      const title = 'WATER WITHDRAWAL & DISCHARGE RECORD';
       const doc =
-        `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>Water Withdrawal ${esc(unit)} ${esc(year)}</title>` +
+        `<!DOCTYPE html><html><head><meta charset="utf-8"/><title></title>` +
         `<style>` +
         `@page{size:A4 landscape;margin:8mm}` +
         `*{box-sizing:border-box}` +
         `html,body{margin:0;padding:0}` +
         `body{font-family:Arial,Helvetica,sans-serif;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}` +
-        `.lh{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #0f766e;padding-bottom:6px;margin-bottom:8px}` +
-        `.brand{display:flex;align-items:center;gap:8px}.brand img{height:60px;width:auto;object-fit:contain}` +
+        `.lh{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:0;padding-bottom:0;margin-bottom:8px}` +
+        `.brand{display:flex;align-items:center;gap:8px}.brand img{height:78px;width:auto;max-width:250px;object-fit:contain}` +
         `.co{font-size:20px;font-weight:700;color:#0f172a}` +
-        `.tt{font-size:12px;font-weight:700;color:#0f766e;margin-top:2px}` +
         `.mt{font-size:10px;text-align:right;line-height:1.5}` +
         `table.rt{border-collapse:collapse;width:100%}` +
         `table.rt th,table.rt td{font-size:7px;line-height:1.25}` +
@@ -1044,8 +1042,8 @@ export const WaterWithdrawalForm = ({
         `.sig div{flex:1;border-top:1px solid #000;padding-top:4px;text-align:center;font-size:11px;font-weight:700}` +
         `.sig span{display:block;font-weight:400;font-size:9px;color:#444;margin-top:2px}` +
         `</style></head><body>` +
-        `<div class="page">${letterheadHtml(company, unit, year, title)}${tbl}</div>` +
-        `<div class="last">${letterheadHtml(company, unit, year, 'WATER BALANCE DIAGRAM (m³)')}` +
+        `<div class="page">${letterheadHtml(company, unit, year)}${tbl}</div>` +
+        `<div class="last">${letterheadHtml(company, unit, year)}` +
         `<div class="badge">${esc(label)}</div><div class="dg">${svg}</div>` +
         `<div class="sig"><div>Prepared By<span>Name / Signature / Date</span></div>` +
         `<div>Checked By<span>Name / Signature / Date</span></div>` +
@@ -1150,7 +1148,7 @@ export const WaterWithdrawalForm = ({
                   </th>
                 );
               })}
-              <th rowSpan={2} style={{ background: '#e5e7eb', minWidth: 220 }}>
+              <th rowSpan={2} style={{ background: '#e5e7eb', minWidth: 150, whiteSpace: 'normal', lineHeight: 1.15 }}>
                 REMARKS
               </th>
             </tr>

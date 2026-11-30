@@ -748,7 +748,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
       h += `<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>GHG Summary ${esc(String(selectedYear))}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->`;
       h += '</head><body>';
       h += '<table border="0" cellspacing="0" cellpadding="2">';
-      h += `<tr><td colspan="${left}" rowspan="5" style="vertical-align:middle;"><img src="${logo}" alt="Epyllion Group" style="height:60px;width:auto;object-fit:contain" /></td>`;
+      h += `<tr style="height:90px;"><td colspan="${left}" rowspan="5" style="vertical-align:middle;height:90px;"><img src="${logo}" alt="Epyllion Group" height="78" style="height:78px;width:auto;max-width:250px;object-fit:contain" /></td>`;
       h += `<td colspan="${rest}" style="font-size:20pt;font-weight:700;color:#0f172a;">EPYLLION GROUP</td></tr>`;
       h += `<tr><td colspan="${rest}" style="font-size:13pt;font-weight:700;">${esc(unitInfo.fullName)}</td></tr>`;
       h += `<tr><td colspan="${rest}" style="font-size:10pt;color:#475569;">${esc(unitInfo.address)}</td></tr>`;
@@ -793,21 +793,18 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
 <html>
 <head>
 <meta charset="utf-8" />
-<title>${esc(reportTitle)} ${esc(String(selectedYear))}</title>
+<title></title>
 <style>
-  @page { size: A4 landscape; margin: 0mm; }
+  @page { size: A4 landscape; margin: 8mm; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #ffffff; font-family: Arial, Helvetica, sans-serif; color: #0f172a; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .print-sheet { padding: 10mm 12mm; }
-  .letterhead { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 8px; }
-  .letterhead img { width: auto; height: 64px; object-fit: contain; }
+  .print-sheet { padding: 0; }
+  .letterhead { display: flex; align-items: center; gap: 14px; border-bottom: 0; padding-bottom: 0; margin-bottom: 8px; }
+  .letterhead img { width: auto; height: 78px; max-width: 250px; object-fit: contain; }
   .lh-text h1 { margin: 0; font-size: 20px; letter-spacing: 1px; }
   .lh-text .unit { font-size: 12px; font-weight: 700; margin-top: 2px; }
   .lh-text .addr { font-size: 10px; color: #475569; margin-top: 1px; }
-  .title-row { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 6px; }
-  .title-row .t { font-size: 13px; font-weight: 700; color: #134e4a; }
-  .title-row .m { font-size: 9px; color: #475569; text-align: right; }
   table.data { width: 100%; border-collapse: collapse; font-size: 7px; }
   table.data th, table.data td { border: 1px solid #94a3b8; padding: 2px 3px; }
   table.data th { text-align: center; vertical-align: middle; }
@@ -826,10 +823,6 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
       <div class="unit">${esc(unitInfo.fullName)}</div>
       <div class="addr">${esc(unitInfo.address)}</div>
     </div>
-  </div>
-  <div class="title-row">
-    <div class="t">${esc(reportTitle)} — Reporting Year: ${esc(String(selectedYear))}</div>
-    <div class="m">${esc(activeSummary)}</div>
   </div>
   ${table}
   <div class="sigs">${sig('Prepared By')}${sig('Checked By')}${sig('Approved By')}</div>
