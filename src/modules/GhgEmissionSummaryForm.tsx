@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { UNIT_DIRECTORY } from '../utils/unitDirectory';
-import type { InventoryRestSet } from '../utils/inventoryDataEntry';
+import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
   useHybridAutoSave,
@@ -15,7 +15,7 @@ interface GhgEmissionSummaryFormProps {
   selectedUnit: string;
   selectedYear: number | string;
   userRole?: string;
-  restGet?: (path: string) => Promise<any>;
+  restGet?: InventoryRestGet;
   restSet?: InventoryRestSet;
 }
 
@@ -522,7 +522,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
       }
     };
     img.onerror = () => { if (!cancelled) setLogo(fallback); };
-    img.src = '/epyllion-logo.png';
+    img.src = fallback;
     return () => { cancelled = true; };
   }, []);
 
@@ -589,6 +589,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
     moduleId: 'ghg_summary',
     storageKey: remarksKey,
     payload: remarks,
+    restGet,
     restSet,
     enabled: !isViewer,
     ready: remarksLoadedKey === remarksKey,

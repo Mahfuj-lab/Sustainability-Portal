@@ -714,7 +714,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     const span = cols.length + 1;
     const center = 'text-align:center;border:none;';
     const letterheadRows =
-      `<tr><td colspan="${span}" style="${center}height:70px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" width="150" height="60" /></td></tr>` +
+      `<tr><td colspan="${span}" style="text-align:left;border:none;height:70px;"><img src="${esc(logoUrl)}" alt="Epyllion Group" width="150" height="60" /></td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:20px;font-weight:bold;color:#065f46;">EPYLLION GROUP</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:15px;font-weight:bold;">${esc(unitInfo.fullName)}</td></tr>` +
       `<tr><td colspan="${span}" style="${center}font-size:12px;">${esc(unitInfo.address)}</td></tr>` +

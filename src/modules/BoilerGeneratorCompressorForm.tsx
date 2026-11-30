@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Save, Plus, X, Printer, CheckCircle2, AlertCircle, FileSpreadsheet, Lock } from 'lucide-react';
 import { UNIT_DIRECTORY } from '../utils/unitDirectory';
+import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
   normalizeNumericInput,
@@ -12,6 +13,8 @@ export interface BoilerGeneratorCompressorFormProps {
   selectedUnit: string;
   selectedYear: string;
   userRole?: string;
+  restGet?: InventoryRestGet;
+  restSet?: InventoryRestSet;
   [key: string]: any;
 }
 
@@ -502,10 +505,10 @@ export default function BoilerGeneratorCompressorForm({
 
   const generateHTMLTemplate = (isPrint: boolean = false) => {
     const title = `Boiler, Generator & Compressor Report`;
-    const logoHtml = `<img src="/epyllion-logo.png" alt="Epyllion" style="height: 40px; margin-bottom: 10px;" onerror="this.style.display='none'" />`;
+    const logoHtml = `<img src="${window.location.origin}/epyllion-logo.png" alt="Epyllion" style="position:absolute;left:0;top:0;height:40px;" onerror="this.style.display='none'" />`;
 
     const letterhead = `
-      <div style="text-align: center; margin-bottom: 20px;">
+      <div style="position:relative;text-align: center; min-height:50px; margin-bottom: 20px;">
         ${logoHtml}
         <h1 style="color: #065f46; margin: 0; font-size: 24px;">Epyllion Group</h1>
         <h2 style="margin: 5px 0; font-size: 18px;">${unitInfo.fullName}</h2>

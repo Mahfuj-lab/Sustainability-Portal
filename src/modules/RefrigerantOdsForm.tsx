@@ -510,7 +510,7 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
     return `
       <table style="width:100%;border-collapse:collapse;margin-bottom:6px;">
         <tr>
-          <td colspan="${span}" style="text-align:center;padding:4px 0;">
+          <td colspan="${span}" style="text-align:left;padding:4px 0;">
             <img src="${esc(logoUrl)}" alt="Epyllion Group" height="60" style="height:60px;" />
           </td>
         </tr>
