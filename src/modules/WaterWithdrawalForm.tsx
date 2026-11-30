@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -252,17 +253,6 @@ const normalize = (raw: unknown): FormData => {
       });
     }
     return { names, months };
-  } catch (e) {
-    return makeDefault();
-  }
-};
-
-const loadData = (key: string): FormData => {
-  try {
-    if (typeof window === 'undefined') return makeDefault();
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return makeDefault();
-    return normalize(JSON.parse(raw));
   } catch (e) {
     return makeDefault();
   }
@@ -828,8 +818,8 @@ export const WaterWithdrawalForm = ({
   const company = companyName && companyName.trim() !== '' ? companyName : 'Company Name';
   const storageKey = `water_withdrawal_${unit}_${year}`;
 
-  const [data, setData] = useState<FormData>(() => loadData(storageKey));
-  const [loadedKey, setLoadedKey] = useState<string>(storageKey);
+  const [data, setData] = useState<FormData>(() => makeDefault());
+  const [loadedKey, setLoadedKey] = useState<string>('');
   const { gridHandlers, gridError, reportGridError } = useInventoryGrid();
   const { status, error, saveNow } = useHybridAutoSave({
     unit,
@@ -857,10 +847,25 @@ export const WaterWithdrawalForm = ({
 
   /* ----- Load when unit / year changes ----- */
   useEffect(() => {
-    if (loadedKey === storageKey) return;
-    setData(loadData(storageKey));
-    setLoadedKey(storageKey);
-  }, [storageKey, loadedKey]);
+    let cancelled = false;
+    setLoadedKey('');
+
+    const loadForm = async () => {
+      const payload = await loadInventoryPayload({
+        unit,
+        year,
+        moduleId: 'water_withdrawal',
+        storageKey,
+        restGet,
+      });
+      if (cancelled) return;
+      setData(payload ? normalize(payload) : makeDefault());
+      setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, unit, year, restGet]);
 
   /* ----- Save on change ----- */
   useEffect(() => {

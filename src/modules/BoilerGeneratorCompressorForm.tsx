@@ -4,6 +4,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -233,54 +234,64 @@ export default function BoilerGeneratorCompressorForm({
   });
 
   useEffect(() => {
-    let loadedGenerators: MeterItem[] = [];
-    let loadedBoilers: MeterItem[] = [];
-    let storedNgDiesel: any = null;
-    let loadedElecSolar: any = null;
+    let cancelled = false;
+    setLoadedKey('');
 
-    try {
-      const rawNgDiesel = localStorage.getItem(ngDieselKey);
-      if (rawNgDiesel) {
-        storedNgDiesel = JSON.parse(rawNgDiesel);
-        if (storedNgDiesel && Array.isArray(storedNgDiesel.generators) && storedNgDiesel.generators.length > 0) {
+    const loadForm = async () => {
+      const [parsedOwn, storedNgDiesel, loadedElecSolar] = await Promise.all([
+        loadInventoryPayload({
+          unit: safeUnit,
+          year: safeYear,
+          moduleId: 'boiler_gen_comp',
+          storageKey,
+          restGet,
+        }),
+        loadInventoryPayload({
+          unit: safeUnit,
+          year: safeYear,
+          moduleId: 'ng_diesel_veh',
+          storageKey: ngDieselKey,
+          restGet,
+        }),
+        loadInventoryPayload({
+          unit: safeUnit,
+          year: safeYear,
+          moduleId: 'elec_solar',
+          storageKey: elecSolarKey,
+          restGet,
+        }),
+      ]);
+      if (cancelled) return;
+
+      let loadedGenerators: MeterItem[] = [];
+      let loadedBoilers: MeterItem[] = [];
+
+      if (storedNgDiesel && typeof storedNgDiesel === 'object') {
+        if (Array.isArray(storedNgDiesel.generators) && storedNgDiesel.generators.length > 0) {
           loadedGenerators = storedNgDiesel.generators.map((g: any) => ({ id: g.id, name: g.name || 'Generator' }));
         }
-        if (storedNgDiesel && Array.isArray(storedNgDiesel.boilers) && storedNgDiesel.boilers.length > 0) {
+        if (Array.isArray(storedNgDiesel.boilers) && storedNgDiesel.boilers.length > 0) {
           loadedBoilers = storedNgDiesel.boilers.map((b: any) => ({ id: b.id, name: b.name || 'Boiler' }));
         }
-        setSyncStatus(prev => ({ ...prev, ngDiesel: true }));
       }
-    } catch (e) {
-      console.error('Failed to load NG/Diesel sync data', e);
-    }
 
-    try {
-      const rawElec = localStorage.getItem(elecSolarKey);
-      if (rawElec) {
-        loadedElecSolar = JSON.parse(rawElec);
-        setSyncStatus(prev => ({ ...prev, elecSolar: true }));
+      setSyncStatus({
+        ngDiesel: Boolean(storedNgDiesel),
+        elecSolar: Boolean(loadedElecSolar),
+      });
+
+      if (loadedGenerators.length === 0) {
+        loadedGenerators = [{ id: 'g1', name: 'Generator 1' }, { id: 'g2', name: 'Generator 2' }];
       }
-    } catch (e) {
-      console.error('Failed to load Electricity sync data', e);
-    }
+      if (loadedBoilers.length === 0) {
+        loadedBoilers = [{ id: 'b1', name: 'Boiler 1' }, { id: 'b2', name: 'Boiler 2' }];
+      }
 
-    if (loadedGenerators.length === 0) {
-      loadedGenerators = [{ id: 'g1', name: 'Generator 1' }, { id: 'g2', name: 'Generator 2' }];
-    }
-    if (loadedBoilers.length === 0) {
-      loadedBoilers = [{ id: 'b1', name: 'Boiler 1' }, { id: 'b2', name: 'Boiler 2' }];
-    }
+      setGenerators(loadedGenerators);
+      setBoilers(loadedBoilers);
 
-    setGenerators(loadedGenerators);
-    setBoilers(loadedBoilers);
-
-    // Load own data
-    let parsedOwn: any = null;
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        parsedOwn = JSON.parse(stored);
-        
+      // Load own data
+      try {
         if (parsedOwn && Array.isArray(parsedOwn.compressors) && parsedOwn.compressors.length > 0) {
           setCompressors(parsedOwn.compressors);
         } else {
@@ -291,7 +302,7 @@ export default function BoilerGeneratorCompressorForm({
           const validatedData: FormData = {};
           MONTHS.forEach(m => {
             const rawMonth = parsedOwn.data[m];
-            validatedData[m] = rawMonth && typeof rawMonth === 'object' 
+            validatedData[m] = rawMonth && typeof rawMonth === 'object'
               ? {
                   genDieselValues: rawMonth.genDieselValues || {},
                   genRunningHourValues: rawMonth.genRunningHourValues || {},
@@ -314,96 +325,96 @@ export default function BoilerGeneratorCompressorForm({
           MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
           setData(initialData);
         }
-      } else {
-        const initialData: FormData = {};
-        MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-        setData(initialData);
-      }
-    } catch (e) {
-      console.error('Failed to load own local storage', e);
-      const initialData: FormData = {};
-      MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-      setData(initialData);
-    }
-
-    // Merge cross-module data
-    if (loadedGenerators.length > 0 && loadedBoilers.length > 0) {
-      try {
-        const initialData: FormData = {};
-        MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-        
-        MONTHS.forEach(m => {
-          const ownMonth = parsedOwn?.data?.[m] || {};
-          
-          loadedGenerators.forEach(g => {
-            let genDiesel = '';
-            let genElec = '';
-            if (storedNgDiesel && storedNgDiesel.data?.[m]?.genDieselValues?.[g.id]) {
-              genDiesel = storedNgDiesel.data[m].genDieselValues[g.id];
-            }
-            if (loadedElecSolar && loadedElecSolar.data?.[m]?.generators?.[g.id]) {
-              genElec = loadedElecSolar.data[m].generators[g.id];
-            }
-            
-            if (!ownMonth.genDieselValues?.[g.id] && genDiesel) {
-              initialData[m].genDieselValues[g.id] = genDiesel;
-            } else if (ownMonth.genDieselValues?.[g.id]) {
-              initialData[m].genDieselValues[g.id] = ownMonth.genDieselValues[g.id];
-            }
-            
-            if (!ownMonth.genElectricityValues?.[g.id] && genElec) {
-              initialData[m].genElectricityValues[g.id] = genElec;
-            } else if (ownMonth.genElectricityValues?.[g.id]) {
-              initialData[m].genElectricityValues[g.id] = ownMonth.genElectricityValues[g.id];
-            }
-            
-            if (ownMonth.genRunningHourValues?.[g.id]) {
-              initialData[m].genRunningHourValues[g.id] = ownMonth.genRunningHourValues[g.id];
-            }
-          });
-          
-          loadedBoilers.forEach(b => {
-            let bDiesel = '';
-            if (storedNgDiesel && storedNgDiesel.data?.[m]?.boilerDieselValues?.[b.id]) {
-              bDiesel = storedNgDiesel.data[m].boilerDieselValues[b.id];
-            }
-            if (!ownMonth.boilerDieselValues?.[b.id] && bDiesel) {
-              initialData[m].boilerDieselValues[b.id] = bDiesel;
-            } else if (ownMonth.boilerDieselValues?.[b.id]) {
-              initialData[m].boilerDieselValues[b.id] = ownMonth.boilerDieselValues[b.id];
-            }
-            
-            if (ownMonth.boilerNgValues?.[b.id]) {
-              initialData[m].boilerNgValues[b.id] = ownMonth.boilerNgValues[b.id];
-            }
-            if (ownMonth.boilerDieselHourValues?.[b.id]) {
-              initialData[m].boilerDieselHourValues[b.id] = ownMonth.boilerDieselHourValues[b.id];
-            }
-            if (ownMonth.boilerNgHourValues?.[b.id]) {
-              initialData[m].boilerNgHourValues[b.id] = ownMonth.boilerNgHourValues[b.id];
-            }
-            if (ownMonth.boilerSteamValues?.[b.id]) {
-              initialData[m].boilerSteamValues[b.id] = ownMonth.boilerSteamValues[b.id];
-            }
-          });
-          
-          if (ownMonth.compRunningHour) initialData[m].compRunningHour = ownMonth.compRunningHour;
-          if (ownMonth.compAir) initialData[m].compAir = ownMonth.compAir;
-          if (ownMonth.remarks) initialData[m].remarks = ownMonth.remarks;
-          
-          if (ownMonth.compElecValues && typeof ownMonth.compElecValues === 'object') {
-            initialData[m].compElecValues = { ...(ownMonth.compElecValues as Record<string, any>) };
-          }
-        });
-        
-        setData(initialData);
       } catch (e) {
-        console.error('Failed to merge cross-module data', e);
+        console.error('Failed to parse boiler/gen/comp data', e);
+        const initialData: FormData = {};
+        MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
+        setData(initialData);
+        setCompressors([{ id: 'c1', name: 'Compressor 1' }, { id: 'c2', name: 'Compressor 2' }]);
       }
-    }
 
-    setLoadedKey(storageKey);
-  }, [storageKey, ngDieselKey, elecSolarKey]);
+      // Merge cross-module data
+      if (loadedGenerators.length > 0 && loadedBoilers.length > 0) {
+        try {
+          const initialData: FormData = {};
+          MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
+
+          MONTHS.forEach(m => {
+            const ownMonth = parsedOwn?.data?.[m] || {};
+
+            loadedGenerators.forEach(g => {
+              let genDiesel = '';
+              let genElec = '';
+              if (storedNgDiesel && storedNgDiesel.data?.[m]?.genDieselValues?.[g.id]) {
+                genDiesel = storedNgDiesel.data[m].genDieselValues[g.id];
+              }
+              if (loadedElecSolar && loadedElecSolar.data?.[m]?.generators?.[g.id]) {
+                genElec = loadedElecSolar.data[m].generators[g.id];
+              }
+
+              if (!ownMonth.genDieselValues?.[g.id] && genDiesel) {
+                initialData[m].genDieselValues[g.id] = genDiesel;
+              } else if (ownMonth.genDieselValues?.[g.id]) {
+                initialData[m].genDieselValues[g.id] = ownMonth.genDieselValues[g.id];
+              }
+
+              if (!ownMonth.genElectricityValues?.[g.id] && genElec) {
+                initialData[m].genElectricityValues[g.id] = genElec;
+              } else if (ownMonth.genElectricityValues?.[g.id]) {
+                initialData[m].genElectricityValues[g.id] = ownMonth.genElectricityValues[g.id];
+              }
+
+              if (ownMonth.genRunningHourValues?.[g.id]) {
+                initialData[m].genRunningHourValues[g.id] = ownMonth.genRunningHourValues[g.id];
+              }
+            });
+
+            loadedBoilers.forEach(b => {
+              let bDiesel = '';
+              if (storedNgDiesel && storedNgDiesel.data?.[m]?.boilerDieselValues?.[b.id]) {
+                bDiesel = storedNgDiesel.data[m].boilerDieselValues[b.id];
+              }
+              if (!ownMonth.boilerDieselValues?.[b.id] && bDiesel) {
+                initialData[m].boilerDieselValues[b.id] = bDiesel;
+              } else if (ownMonth.boilerDieselValues?.[b.id]) {
+                initialData[m].boilerDieselValues[b.id] = ownMonth.boilerDieselValues[b.id];
+              }
+
+              if (ownMonth.boilerNgValues?.[b.id]) {
+                initialData[m].boilerNgValues[b.id] = ownMonth.boilerNgValues[b.id];
+              }
+              if (ownMonth.boilerDieselHourValues?.[b.id]) {
+                initialData[m].boilerDieselHourValues[b.id] = ownMonth.boilerDieselHourValues[b.id];
+              }
+              if (ownMonth.boilerNgHourValues?.[b.id]) {
+                initialData[m].boilerNgHourValues[b.id] = ownMonth.boilerNgHourValues[b.id];
+              }
+              if (ownMonth.boilerSteamValues?.[b.id]) {
+                initialData[m].boilerSteamValues[b.id] = ownMonth.boilerSteamValues[b.id];
+              }
+            });
+
+            if (ownMonth.compRunningHour) initialData[m].compRunningHour = ownMonth.compRunningHour;
+            if (ownMonth.compAir) initialData[m].compAir = ownMonth.compAir;
+            if (ownMonth.remarks) initialData[m].remarks = ownMonth.remarks;
+
+            if (ownMonth.compElecValues && typeof ownMonth.compElecValues === 'object') {
+              initialData[m].compElecValues = { ...(ownMonth.compElecValues as Record<string, any>) };
+            }
+          });
+
+          setData(initialData);
+        } catch (e) {
+          console.error('Failed to merge cross-module data', e);
+        }
+      }
+
+      if (!cancelled) setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, ngDieselKey, elecSolarKey, safeUnit, safeYear, restGet]);
 
   const handleSave = () => {
     if (isViewer) return;

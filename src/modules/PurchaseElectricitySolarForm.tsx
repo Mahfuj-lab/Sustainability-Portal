@@ -4,6 +4,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -295,10 +296,20 @@ export default function PurchaseElectricitySolarForm({
   });
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        const parsed = JSON.parse(stored);
+    let cancelled = false;
+    setLoadedKey('');
+
+    const loadForm = async () => {
+      const parsed = await loadInventoryPayload({
+        unit: safeUnit,
+        year: safeYear,
+        moduleId: 'elec_solar',
+        storageKey,
+        restGet,
+      });
+      if (cancelled) return;
+
+      try {
         const loadedMeters = parsed && Array.isArray(parsed.meters) && parsed.meters.length > 0
           ? parsed.meters as Meter[]
           : [{ id: 'm1', name: 'Meter 1' }, { id: 'm2', name: 'Meter 2' }];
@@ -345,19 +356,21 @@ export default function PurchaseElectricitySolarForm({
           MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
           setData(initialData);
         }
-      } else {
+      } catch (e) {
+        console.error('Failed to parse electricity & solar data', e);
         const initialData: FormData = {};
         MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
         setData(initialData);
+        setMeters([{ id: 'm1', name: 'Meter 1' }, { id: 'm2', name: 'Meter 2' }]);
+        setSolarMeters([{ id: 's1', name: 'Solar Meter 1' }, { id: 's2', name: 'Solar Meter 2' }]);
+        setGenerators([{ id: 'g1', name: 'Generator 1' }, { id: 'g2', name: 'Generator 2' }]);
       }
-    } catch (e) {
-      console.error('Failed to load local storage', e);
-      const initialData: FormData = {};
-      MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-      setData(initialData);
-    }
-    setLoadedKey(storageKey);
-  }, [storageKey]);
+      if (!cancelled) setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, safeUnit, safeYear, restGet]);
 
   const handleSave = () => {
     if (isViewer) return;

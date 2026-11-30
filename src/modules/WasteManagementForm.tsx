@@ -3,6 +3,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -502,13 +503,23 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
 
   /* ---------- Load / save (synced with selectedUnit + selectedYear) ---------- */
   useEffect(() => {
-    let d: DataMap = {};
-    let c: CustomMap = {};
-    const f = makeDefaultFilters();
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null;
-      if (raw) {
-        const p = JSON.parse(raw);
+    let cancelled = false;
+    setLoadedKey('');
+
+    const loadForm = async () => {
+      const p = await loadInventoryPayload({
+        unit,
+        year,
+        moduleId: 'waste_mgmt',
+        storageKey,
+        restGet,
+      });
+      if (cancelled) return;
+
+      let d: DataMap = {};
+      let c: CustomMap = {};
+      const f = makeDefaultFilters();
+      try {
         if (p && typeof p === 'object') {
           if (p.data && typeof p.data === 'object') d = p.data;
           if (p.custom && typeof p.custom === 'object') c = p.custom;
@@ -521,15 +532,18 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
             if (typeof p.filters.remarks === 'boolean') f.remarks = p.filters.remarks;
           }
         }
+      } catch {
+        /* ignore corrupted payload */
       }
-    } catch {
-      /* ignore corrupted storage */
-    }
-    setData(d);
-    setCustom(c);
-    setFilters(f);
-    setLoadedKey(storageKey);
-  }, [storageKey]);
+      setData(d);
+      setCustom(c);
+      setFilters(f);
+      setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, unit, year, restGet]);
 
   useEffect(() => {
     if (loadedKey !== storageKey) return;

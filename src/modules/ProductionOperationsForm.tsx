@@ -4,6 +4,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -233,11 +234,20 @@ export default function ProductionOperationsForm({
   });
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        
+    let cancelled = false;
+    setLoadedKey('');
+
+    const loadForm = async () => {
+      const parsed = await loadInventoryPayload({
+        unit: safeUnit,
+        year: safeYear,
+        moduleId: 'prod_ops',
+        storageKey,
+        restGet,
+      });
+      if (cancelled) return;
+
+      try {
         if (parsed && Array.isArray(parsed.buyers) && parsed.buyers.length > 0) {
           setBuyers(parsed.buyers);
         } else {
@@ -248,7 +258,7 @@ export default function ProductionOperationsForm({
           const validatedData: FormData = {};
           MONTHS.forEach(m => {
             const rawMonth = parsed.data[m];
-            validatedData[m] = rawMonth && typeof rawMonth === 'object' 
+            validatedData[m] = rawMonth && typeof rawMonth === 'object'
               ? {
                   manPower: rawMonth.manPower || '',
                   workingDays: rawMonth.workingDays || '',
@@ -271,20 +281,19 @@ export default function ProductionOperationsForm({
           MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
           setData(initialData);
         }
-      } else {
+      } catch (e) {
+        console.error('Failed to parse production operations data', e);
         const initialData: FormData = {};
         MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
         setData(initialData);
+        setBuyers([{ id: 'b1', name: '' }, { id: 'b2', name: '' }, { id: 'b3', name: '' }]);
       }
-    } catch (e) {
-      console.error('Failed to load or parse local storage data', e);
-      const initialData: FormData = {};
-      MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-      setData(initialData);
-      setBuyers([{ id: 'b1', name: '' }, { id: 'b2', name: '' }, { id: 'b3', name: '' }]);
-    }
-    setLoadedKey(storageKey);
-  }, [storageKey]);
+      if (!cancelled) setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, safeUnit, safeYear, restGet]);
 
   const handleSave = () => {
     if (isViewer) return;

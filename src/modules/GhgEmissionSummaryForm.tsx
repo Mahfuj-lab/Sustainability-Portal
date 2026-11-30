@@ -3,6 +3,8 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  extractInventoryPayload,
+  loadInventoryPayload,
   useHybridAutoSave,
 } from '../utils/inventoryDataEntry';
 
@@ -220,13 +222,22 @@ const pick = (m: Record<string, number>, rules: Rule[]): number => {
 };
 
 const loadModulePayload = (key: string, remote?: any): any => {
+  const cloudPayload = extractInventoryPayload(remote);
+  if (cloudPayload !== null && cloudPayload !== undefined) {
+    try {
+      localStorage.setItem(key, JSON.stringify(cloudPayload));
+    } catch {
+      /* storage may be full / unavailable */
+    }
+    return cloudPayload;
+  }
   try {
     const raw = localStorage.getItem(key);
     if (raw) return JSON.parse(raw);
   } catch {
-    /* Fall through to the synced record when local data is corrupt. */
+    /* ignore corrupt local draft */
   }
-  return remote?.data ?? remote ?? null;
+  return null;
 };
 
 const monthRecord = (payload: any, index: number): any => {
@@ -573,16 +584,31 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
   /* ---- Remarks persistence ---- */
   const remarksKey = `ghg_summary_remarks_${selectedUnit}_${selectedYear}`;
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(remarksKey);
-      const parsed = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(parsed)) setRemarks(MONTHS.map((_, i) => String(parsed[i] ?? '')));
+    let cancelled = false;
+    setRemarksLoadedKey('');
+
+    const loadRemarks = async () => {
+      const parsed = await loadInventoryPayload({
+        unit: selectedUnit,
+        year: selectedYear,
+        moduleId: 'ghg_summary',
+        storageKey: remarksKey,
+        restGet,
+      });
+      if (cancelled) return;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && Array.isArray(parsed.remarks)
+          ? parsed.remarks
+          : null;
+      if (list) setRemarks(MONTHS.map((_, i) => String(list[i] ?? '')));
       else setRemarks(MONTHS.map(() => ''));
-    } catch {
-      setRemarks(MONTHS.map(() => ''));
-    }
-    setRemarksLoadedKey(remarksKey);
-  }, [remarksKey]);
+      setRemarksLoadedKey(remarksKey);
+    };
+
+    void loadRemarks();
+    return () => { cancelled = true; };
+  }, [remarksKey, selectedUnit, selectedYear, restGet]);
   const { status: saveStatus, error: saveError, saveNow } = useHybridAutoSave({
     unit: selectedUnit,
     year: selectedYear,

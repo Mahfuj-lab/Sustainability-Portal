@@ -3,6 +3,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -213,13 +214,11 @@ const resolveUnit = (selectedUnit: string): UnitInfo => {
   return fallback;
 };
 
-const loadStored = (key: string): StoredData => {
+const parseStoredData = (parsedRaw: unknown): StoredData => {
   const base: StoredData = { customRefs: [], rows: emptyRows() };
   try {
-    if (typeof window === 'undefined') return base;
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return base;
-    const parsed = JSON.parse(raw) as Partial<StoredData>;
+    if (!parsedRaw || typeof parsedRaw !== 'object') return base;
+    const parsed = parsedRaw as Partial<StoredData>;
     const customRefs = Array.isArray(parsed.customRefs)
       ? parsed.customRefs.filter(
           (c): c is CustomRef => !!c && typeof c.name === 'string' && typeof c.gwp === 'number' && Number.isFinite(c.gwp),
@@ -282,11 +281,27 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
 
   /* ---- Load data when unit / year changes ---- */
   useEffect(() => {
-    const data = loadStored(storageKey);
-    setCustomRefs(data.customRefs);
-    setRows(data.rows);
-    setLoadedKey(storageKey);
-  }, [storageKey]);
+    let cancelled = false;
+    setLoadedKey('');
+
+    const loadForm = async () => {
+      const payload = await loadInventoryPayload({
+        unit: selectedUnit,
+        year: selectedYear,
+        moduleId: 'refrigerant_ods',
+        storageKey,
+        restGet,
+      });
+      if (cancelled) return;
+      const data = parseStoredData(payload);
+      setCustomRefs(data.customRefs);
+      setRows(data.rows);
+      setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, selectedUnit, selectedYear, restGet]);
 
   /* ---- Persist data (only after the current key has finished loading) ---- */
   useEffect(() => {

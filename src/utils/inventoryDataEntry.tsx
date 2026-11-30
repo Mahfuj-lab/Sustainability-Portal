@@ -3,6 +3,68 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 export type InventoryRestSet = (collectionId: string, documentId: string, data: any) => Promise<any>;
 export type InventoryRestGet = (path: string) => Promise<any>;
 
+const INVENTORY_DOC_META_KEYS = new Set(['id', 'unit', 'year', 'moduleId', 'updatedAt']);
+
+export const extractInventoryPayload = (doc: any): any => {
+  if (!doc || typeof doc !== 'object') return null;
+  const hasDomainFieldsOutsideData = Object.keys(doc).some(
+    (key) => !INVENTORY_DOC_META_KEYS.has(key) && key !== 'data',
+  );
+  if (doc.data !== undefined && (!hasDomainFieldsOutsideData || doc.moduleId !== undefined)) {
+    return doc.data;
+  }
+  const stripped: Record<string, any> = {};
+  Object.keys(doc).forEach((key) => {
+    if (!INVENTORY_DOC_META_KEYS.has(key)) stripped[key] = doc[key];
+  });
+  return Object.keys(stripped).length > 0 ? stripped : (doc.data ?? null);
+};
+
+interface LoadInventoryPayloadOptions {
+  unit: string;
+  year: string | number;
+  moduleId: string;
+  storageKey: string;
+  restGet?: InventoryRestGet;
+}
+
+export async function loadInventoryPayload({
+  unit,
+  year,
+  moduleId,
+  storageKey,
+  restGet,
+}: LoadInventoryPayloadOptions): Promise<any> {
+  if (restGet && unit && year !== '' && year !== undefined && year !== null) {
+    try {
+      const doc = await restGet(`inventory_data/${unit}_${year}_${moduleId}`);
+      const payload = extractInventoryPayload(doc);
+      if (payload !== null && payload !== undefined) {
+        try {
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(storageKey, JSON.stringify(payload));
+          }
+        } catch {
+          /* storage may be full / unavailable */
+        }
+        return payload;
+      }
+    } catch (e) {
+      console.error(`Failed to load Firestore inventory_data/${unit}_${year}_${moduleId}`, e);
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      const stored = window.localStorage.getItem(storageKey);
+      if (stored) return JSON.parse(stored);
+    }
+  } catch (e) {
+    console.error(`Failed to load localStorage draft "${storageKey}"`, e);
+  }
+  return null;
+}
+
 const isNumericInput = (input: HTMLInputElement): boolean =>
   input.type === 'number' || input.inputMode === 'decimal' || input.dataset.numeric === 'true';
 
@@ -228,7 +290,12 @@ export function useHybridAutoSave({
   }, [restGet, restSet]);
 
   useEffect(() => {
-    if (!enabled || !ready) return;
+    if (!enabled || !ready) {
+      if (!ready && lastSignature.current.storageKey === storageKey) {
+        lastSignature.current = { storageKey: '', signature: '' };
+      }
+      return;
+    }
     const snapshot = latest.current;
     if (lastSignature.current.storageKey !== storageKey) {
       lastSignature.current = { storageKey, signature: serializedPayload };

@@ -4,6 +4,7 @@ import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import {
   InventorySaveStatus,
+  loadInventoryPayload,
   normalizeNumericInput,
   useHybridAutoSave,
   useInventoryGrid,
@@ -350,6 +351,9 @@ export default function NaturalGasDieselVehiclesForm({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    setLoadedKey('');
+
     // Load factors
     try {
       const storedFactors = localStorage.getItem('sustainability_factors_by_year');
@@ -367,12 +371,27 @@ export default function NaturalGasDieselVehiclesForm({
       console.error('Failed to load energy factors', e);
     }
 
-    // Load own data
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        
+    const loadForm = async () => {
+      const [parsed, parsedElec] = await Promise.all([
+        loadInventoryPayload({
+          unit: safeUnit,
+          year: safeYear,
+          moduleId: 'ng_diesel_veh',
+          storageKey,
+          restGet,
+        }),
+        loadInventoryPayload({
+          unit: safeUnit,
+          year: safeYear,
+          moduleId: 'elec_solar',
+          storageKey: elecSolarKey,
+          restGet,
+        }),
+      ]);
+      if (cancelled) return;
+
+      // Load own data
+      try {
         if (parsed && Array.isArray(parsed.ngMeters) && parsed.ngMeters.length > 0) setNgMeters(parsed.ngMeters);
         else setNgMeters([{ id: 'ng1', name: 'Meter 1', subLabel: '' }, { id: 'ng2', name: 'Meter 2', subLabel: '' }]);
 
@@ -386,7 +405,7 @@ export default function NaturalGasDieselVehiclesForm({
           const validatedData: FormData = {};
           MONTHS.forEach(m => {
             const rawMonth = parsed.data[m];
-            validatedData[m] = rawMonth && typeof rawMonth === 'object' 
+            validatedData[m] = rawMonth && typeof rawMonth === 'object'
               ? {
                   ngValues: rawMonth.ngValues || {},
                   totalTkNG: rawMonth.totalTkNG || '',
@@ -409,22 +428,17 @@ export default function NaturalGasDieselVehiclesForm({
           MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
           setData(initialData);
         }
-      } else {
+      } catch (e) {
+        console.error('Failed to parse NG/Diesel/Vehicles data', e);
         const initialData: FormData = {};
         MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
         setData(initialData);
+        setNgMeters([{ id: 'ng1', name: 'Meter 1', subLabel: '' }, { id: 'ng2', name: 'Meter 2', subLabel: '' }]);
+        setGenerators([{ id: 'g1', name: 'Generator 1', subLabel: '' }, { id: 'g2', name: 'Generator 2', subLabel: '' }]);
+        setBoilers([{ id: 'b1', name: 'Boiler 1', subLabel: '' }, { id: 'b2', name: 'Boiler 2', subLabel: '' }]);
       }
-    } catch (e) {
-      console.error('Failed to load own local storage', e);
-      const initialData: FormData = {};
-      MONTHS.forEach(m => { initialData[m] = getEmptyMonth(); });
-      setData(initialData);
-    }
 
-    try {
-      const elecStored = localStorage.getItem(elecSolarKey);
-      if (elecStored) {
-        const parsedElec = JSON.parse(elecStored);
+      try {
         if (parsedElec && parsedElec.data) {
           const ratios: Record<string, { dom: number; prod: number }> = {};
           MONTHS.forEach(m => {
@@ -435,20 +449,27 @@ export default function NaturalGasDieselVehiclesForm({
               const total = dom + prod;
               ratios[m] = {
                 dom: total > 0 ? dom / total : 0,
-                prod: total > 0 ? prod / total : 0
+                prod: total > 0 ? prod / total : 0,
               };
             } else {
               ratios[m] = { dom: 0, prod: 0 };
             }
           });
           setElecRatio(ratios);
+        } else {
+          setElecRatio({});
         }
+      } catch (e) {
+        console.error('Failed to parse electricity ratio', e);
+        setElecRatio({});
       }
-    } catch (e) {
-      console.error('Failed to load electricity ratio', e);
-    }
-    setLoadedKey(storageKey);
-  }, [storageKey, elecSolarKey, safeYear]);
+
+      if (!cancelled) setLoadedKey(storageKey);
+    };
+
+    void loadForm();
+    return () => { cancelled = true; };
+  }, [storageKey, elecSolarKey, safeUnit, safeYear, restGet]);
 
   const handleSave = () => {
     if (isViewer) return;
