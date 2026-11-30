@@ -233,6 +233,8 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
   lp_environment: ['lp_tracking'],
   human_resource: ['esg_human_resource'],
   hr_total_manpower: ['esg_human_resource'],
+  kpi_normalized: ['kpi_environmental'],
+  kpi_absolute: ['kpi_environmental'],
 };
 
 const normalizeUser = (raw: any): UserRecord => {
@@ -369,8 +371,10 @@ const MODULES = [
     label: 'KPI Management',
     icon: TrendingUp,
     subModules: [
-      { id: 'kpi_normalized', label: 'Normalized' },
-      { id: 'kpi_absolute', label: 'Absolute' },
+      { id: 'kpi_environmental', label: 'Environmental KPI' },
+      { id: 'kpi_administrative', label: 'Administrative KPI' },
+      { id: 'kpi_hr', label: 'HR KPI' },
+      { id: 'kpi_compliance', label: 'Compliance KPI' },
     ],
   },
   {
@@ -1442,9 +1446,9 @@ const KpiSpark: React.FC<{ data: number[]; color: string; c2: string; variant: '
     const id = window.setTimeout(() => setDrawn(true), 60);
     return () => window.clearTimeout(id);
   }, [sig]);
-  const W = 240, H = 48, P = 4, cnt = data.length;
+  const W = 240, H = 40, P = 4, cnt = data.length;
   if (!data.some(v => v > 0)) {
-    return <div className="h-12 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
+    return <div className="h-10 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
   }
   const min = Math.min(...data), max = Math.max(...data), range = max - min || 1;
   const pts = data.map((v, i) => [
@@ -2054,7 +2058,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
         <div className="relative flex flex-col sm:flex-row sm:items-center gap-5">
           <div className="shrink-0 bg-white/90 backdrop-blur rounded-2xl p-3 shadow-xl w-36 h-20 flex items-center justify-center">
             {logoOk ? (
-              <img src={brandLogo} alt="Epyllion Group" className="h-14 w-auto max-w-full object-contain" onError={() => setLogoOk(false)} />
+              <img src={brandLogo} alt="Epyllion Group" style={{ height: '64px', width: 'auto', transform: 'scale(1.3)', objectFit: 'contain' }} onError={() => setLogoOk(false)} />
             ) : (
               <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-sm"><Leaf size={18} /> Epyllion</div>
             )}
@@ -3448,6 +3452,8 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={user?.role || 'viewer'}
+              restGet={restGet}
+              restSet={restSet}
             />
           )}
 
@@ -3899,7 +3905,8 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
       <img 
         src="https://i.ibb.co/8nj060LX/epyllion.png" 
         alt="Epyllion Group" 
-        className="h-16 w-auto object-contain fixed top-5 left-6"
+        className="fixed top-5 left-6"
+        style={{ height: '72px', width: 'auto', objectFit: 'contain' }}
       />
       <div className="flex-1 flex items-center justify-center px-4 py-10 mt-10">
         <div className="w-full max-w-md">

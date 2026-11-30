@@ -881,7 +881,7 @@ export default function NaturalGasDieselVehiclesForm({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={isViewer}
-        className={`w-24 ${INPUT_BASE} ${theme.input}`}
+        className={`w-16 ${INPUT_BASE} ${theme.input}`}
       />
     </td>
   );

@@ -115,13 +115,13 @@ const THEMES: Record<'generator' | 'boiler' | 'compressor' | 'remarks', SectionT
 };
 
 const INPUT_BASE =
-  'w-full min-w-[4.5rem] border border-slate-300 bg-white rounded px-2 py-1 text-right text-xs text-slate-800 outline-none transition disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
+  'w-full min-w-[4rem] border border-slate-300 bg-white rounded px-2 py-1 text-right text-xs text-slate-800 outline-none transition disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
 
 const NAME_INPUT_BASE =
   'w-full border border-slate-300 bg-white rounded px-2 py-1 text-center text-xs font-semibold text-slate-800 outline-none transition disabled:bg-transparent disabled:border-transparent disabled:text-slate-800';
 
 const LOCKED_BASE =
-  'w-full min-w-[4.5rem] px-2 py-1 text-right text-xs font-bold rounded border flex items-center justify-end gap-1';
+  'w-full min-w-[4rem] px-2 py-1 text-right text-xs font-bold rounded border flex items-center justify-end gap-1';
 
 const CELL = 'px-1.5 py-1.5 border-b border-r border-slate-200';
 const TH = 'px-1.5 py-1.5 border-b border-r text-center text-xs font-semibold whitespace-normal leading-tight';

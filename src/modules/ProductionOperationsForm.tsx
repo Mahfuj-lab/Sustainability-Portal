@@ -52,7 +52,7 @@ const MONTHS = [
 // Design tokens (UI only - the export/print HTML template keeps its own styles)
 // ---------------------------------------------------------------------------
 const INPUT_CLASS =
-  'w-20 border border-slate-300 bg-white rounded px-1.5 py-1 text-right text-xs text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
+  'w-16 border border-slate-300 bg-white rounded px-1.5 py-1 text-right text-xs text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
 
 const BUYER_INPUT_CLASS =
   'w-full border border-slate-300 bg-white rounded px-2 py-1 text-center text-xs font-medium text-slate-900 shadow-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 outline-none disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';

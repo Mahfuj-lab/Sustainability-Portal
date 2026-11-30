@@ -143,7 +143,7 @@ const CellInput: React.FC<CellInputProps> = ({
   onChange,
   disabled,
   theme,
-  width = 'w-20',
+  width = 'w-16',
   align = 'right',
   placeholder,
 }) => (
@@ -1075,14 +1075,14 @@ export default function PurchaseElectricitySolarForm({
                       </td>
                       {sections.includeTK && (
                         <td className={`px-1.5 py-1.5 border-b border-r ${E.tint} ${E.border}`}>
-                          <CellInput width="w-24" theme={E} disabled={isViewer} value={row.totalTK} onChange={(v) => updateMonthField(month, 'totalTK', v)} />
+                          <CellInput width="w-16" theme={E} disabled={isViewer} value={row.totalTK} onChange={(v) => updateMonthField(month, 'totalTK', v)} />
                         </td>
                       )}
                       <td className={`px-1.5 py-1.5 border-b border-r ${E.tint} ${E.border}`}>
-                        <CellInput width="w-24" theme={E} disabled={isViewer} value={row.purchaseDomestic} onChange={(v) => updateMonthField(month, 'purchaseDomestic', v)} />
+                        <CellInput width="w-16" theme={E} disabled={isViewer} value={row.purchaseDomestic} onChange={(v) => updateMonthField(month, 'purchaseDomestic', v)} />
                       </td>
                       <td className={`px-1.5 py-1.5 border-b border-r ${E.tint} ${E.border}`}>
-                        <CellInput width="w-24" theme={E} disabled={isViewer} value={row.purchaseProduction} onChange={(v) => updateMonthField(month, 'purchaseProduction', v)} />
+                        <CellInput width="w-16" theme={E} disabled={isViewer} value={row.purchaseProduction} onChange={(v) => updateMonthField(month, 'purchaseProduction', v)} />
                       </td>
                     </>
                   )}
@@ -1091,7 +1091,7 @@ export default function PurchaseElectricitySolarForm({
                     <>
                       {solarMeters.map(m => (
                         <td key={`row-${month}-${m.id}`} className={`px-1.5 py-1.5 border-b border-r ${S.tint} ${S.border}`}>
-                          <CellInput width="w-24" theme={S} disabled={isViewer} value={row.solar?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'solar', m.id, v)} />
+                          <CellInput width="w-16" theme={S} disabled={isViewer} value={row.solar?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'solar', m.id, v)} />
                         </td>
                       ))}
                       <td title="Auto-calculated" className={`px-3 py-1.5 text-right font-bold border-b border-r ${S.lockedStrong} ${S.border}`}>
@@ -1110,7 +1110,7 @@ export default function PurchaseElectricitySolarForm({
                     <>
                       {generators.map(m => (
                         <td key={`row-${month}-${m.id}`} className={`px-1.5 py-1.5 border-b border-r ${O.tint} ${O.border}`}>
-                          <CellInput width="w-24" theme={O} disabled={isViewer} value={row.generators?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'generators', m.id, v)} />
+                          <CellInput width="w-16" theme={O} disabled={isViewer} value={row.generators?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'generators', m.id, v)} />
                         </td>
                       ))}
                       <td title="Auto-calculated" className={`px-3 py-1.5 text-right font-bold border-b border-r ${O.lockedStrong} ${O.border}`}>

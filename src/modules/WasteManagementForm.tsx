@@ -700,8 +700,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
     if (filters.showVendorRow) {
       html += `<tr><th style="${bd}background:#f8fafc;text-align:left;padding:3px 4px;">3rd Party / Vendor Name</th>`;
       cols.forEach((col) => {
-        const vendor = col.groupId === 'othernonhaz' && col.kind === 'input' ? vendorNames[col.id] || '' : '';
-        html += `<td style="${bd}padding:3px 4px;text-align:left;">${esc(vendor)}</td>`;
+        html += `<td style="${bd}padding:3px 4px;text-align:left;">${esc(vendorNames[col.id] || '')}</td>`;
       });
       html += '</tr>';
     }
@@ -871,7 +870,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
           <div
             aria-readonly="true"
             title="Auto-calculated (locked)"
-            className={`min-w-[84px] cursor-not-allowed rounded-md border border-slate-200 px-2 py-1 text-right text-xs font-semibold ${t.locked}`}
+            className={`min-w-[64px] cursor-not-allowed rounded-md border border-slate-200 px-2 py-1 text-right text-xs font-semibold ${t.locked}`}
           >
             {fmt(monthCalcs[mi][col.calcKey as string])}
           </div>
@@ -901,7 +900,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
           disabled={isViewer}
           onChange={(e) => handleNumChange(mi, col.id, e.target.value)}
           placeholder="0.00"
-          className={`w-[84px] rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs shadow-sm outline-none focus:ring-2 ${t.ring}`}
+          className={`w-[64px] rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs shadow-sm outline-none focus:ring-2 ${t.ring}`}
         />
       </td>
     );
@@ -1102,16 +1101,15 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
               </th>
               {screenCols.map((col) => (
                 <td key={`vendor-${col.id}`} className="border border-slate-200 px-1 py-1">
-                  {col.groupId === 'othernonhaz' && col.kind === 'input' ? (
-                    <input
-                      type="text"
-                      value={vendorNames[col.id] || ''}
-                      disabled={isViewer}
-                      onChange={(e) => setVendorNames((prev) => ({ ...prev, [col.id]: e.target.value }))}
-                      aria-label={`${col.label} 3rd Party / Vendor Name`}
-                      className="w-[84px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs shadow-sm outline-none focus:ring-2 focus:ring-emerald-300"
-                    />
-                  ) : null}
+                  <input
+                    type="text"
+                    placeholder="Vendor name..."
+                    value={vendorNames[col.id] || ''}
+                    disabled={isViewer}
+                    onChange={(e) => setVendorNames((prev) => ({ ...prev, [col.id]: e.target.value }))}
+                    aria-label={`${col.label} 3rd Party / Vendor Name`}
+                    className="w-[84px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs shadow-sm outline-none focus:ring-2 focus:ring-emerald-300"
+                  />
                 </td>
               ))}
             </tr>
