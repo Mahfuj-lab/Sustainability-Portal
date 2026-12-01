@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BarChart3, ChevronDown, Droplets, Recycle, Save, Target, Trash2, Wind, Zap } from 'lucide-react';
+import { BarChart3, ChevronDown, Droplets, FlaskConical, Recycle, Save, Target, Trash2, Wind, Zap } from 'lucide-react';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import { InventorySaveStatus, loadInventoryPayload, useHybridAutoSave } from '../utils/inventoryDataEntry';
 
@@ -34,6 +34,7 @@ const KPI_TOPICS = [
   { id: 'wastewater', label: 'Wastewater', icon: Droplets },
   { id: 'waste', label: 'Waste', icon: Trash2 },
   { id: 'waste_disposal', label: 'Waste Disposal Method', icon: Recycle },
+  { id: 'chemical', label: 'Chemical Compliance & Usage', icon: FlaskConical },
 ];
 
 const DEFINITIONS: Record<string, KpiDefinition[]> = {
@@ -51,6 +52,9 @@ const DEFINITIONS: Record<string, KpiDefinition[]> = {
     { id: 'waste_generated', label: 'Waste Generated', unit: 'kg', topic: 'waste' },
     { id: 'waste_recycled', label: 'Waste Recycled / Reused', unit: '%', topic: 'waste' },
     { id: 'landfill', label: 'Waste Sent to Landfill', unit: 'kg', topic: 'waste_disposal' },
+    { id: 'chemical_usage', label: 'Monthly Chemical Usage', unit: 'kg', topic: 'chemical' },
+    { id: 'chemical_zdhc_compliance', label: 'ZDHC MRSL Compliance', unit: '%', topic: 'chemical' },
+    { id: 'chemical_expiring', label: 'Expired / Expiring Chemicals', unit: 'count', topic: 'chemical' },
   ],
   kpi_administrative: [
     { id: 'utility_cost', label: 'Utility Cost', unit: 'BDT' },

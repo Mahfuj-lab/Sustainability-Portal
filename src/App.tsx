@@ -976,6 +976,94 @@ const loadDashboardBuckets = async (
   return out;
 };
 
+interface ChemicalMetrics {
+  total: number;
+  usage: number;
+  zdhcScope: number;
+  l1: number;
+  l2: number;
+  l3: number;
+  expiredOrExpiring: number;
+  monthlyUsage: number[];
+}
+
+const emptyChemicalMetrics = (): ChemicalMetrics => ({
+  total: 0, usage: 0, zdhcScope: 0, l1: 0, l2: 0, l3: 0,
+  expiredOrExpiring: 0, monthlyUsage: Array(12).fill(0),
+});
+
+const deriveChemicalMetrics = (payload: any, year: number): ChemicalMetrics => {
+  const metrics = emptyChemicalMetrics();
+  const data = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+  const rows = data?.rows;
+  if (!isObj(rows)) return metrics;
+
+  const today = new Date();
+  const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const reportMonth = typeof data?.meta?.reportingMonth === 'string'
+    ? /^(\d{4})-(\d{2})$/.exec(data.meta.reportingMonth)
+    : null;
+  const usageMonth = reportMonth && Number(reportMonth[1]) === year
+    ? Number(reportMonth[2]) - 1
+    : -1;
+
+  Object.entries(rows).forEach(([section, sectionRows]) => {
+    if (!Array.isArray(sectionRows)) return;
+    sectionRows.forEach((row: any) => {
+      if (!row || typeof row !== 'object' || typeof row.name !== 'string' || !row.name.trim()) return;
+      metrics.total += 1;
+      const start = row.start === '' || row.start == null ? 0 : n(row.start);
+      const delivered = row.delivered === '' || row.delivered == null ? 0 : n(row.delivered);
+      const end = row.end === '' || row.end == null ? 0 : n(row.end);
+      const hasUsage = [row.start, row.delivered, row.end].some(value => value !== '' && value != null);
+      if (hasUsage) metrics.usage += start + delivered - end;
+
+      if (section === 'production' || section === 'others') {
+        metrics.zdhcScope += 1;
+        if (row.level === 'Level 1') metrics.l1 += 1;
+        if (row.level === 'Level 2') metrics.l2 += 1;
+        if (row.level === 'Level 3') metrics.l3 += 1;
+      }
+
+      if (typeof row.expiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.expiry)) {
+        const expiry = Date.parse(`${row.expiry}T00:00:00Z`);
+        if (Number.isFinite(expiry)) {
+          const days = Math.round((expiry - todayUtc) / 86400000);
+          if (days <= 60) metrics.expiredOrExpiring += 1;
+        }
+      }
+    });
+  });
+  if (usageMonth >= 0 && usageMonth < 12) metrics.monthlyUsage[usageMonth] = metrics.usage;
+  return metrics;
+};
+
+const loadDashboardChemicalMetrics = async (
+  units: string[],
+  year: number,
+): Promise<Record<string, ChemicalMetrics>> => {
+  const result: Record<string, ChemicalMetrics> = {};
+  await Promise.all(units.map(async unit => {
+    const storageKey = `chemical_inventory_${unit}_${year}`;
+    let payload: any = null;
+    try {
+      const doc = await restGet(`inventory_data/${unit}_${year}_chemical`);
+      if (doc?.data !== undefined && doc.data !== null) payload = doc.data;
+    } catch (error) {
+      console.error(`Could not load chemical inventory for ${unit} FY ${year}.`, error);
+    }
+    if (payload === null) {
+      try {
+        payload = safeParse(localStorage.getItem(storageKey));
+      } catch (error) {
+        console.error(`Could not read chemical inventory draft "${storageKey}".`, error);
+      }
+    }
+    result[unit] = deriveChemicalMetrics(payload, year);
+  }));
+  return result;
+};
+
 interface DashModel {
   hasData: boolean;
   kpi: Record<string, number>;
@@ -988,6 +1076,7 @@ interface DashModel {
 
 const buildDashModel = (
   buckets: Record<string, Record<number, Buckets>>,
+  chemicalByUnit: Record<string, ChemicalMetrics>,
   ctx: { unit: string; year: number; isGroup: boolean; compareUnits: string[]; factors: EmissionFactors; ncv: EmissionFactors },
 ): DashModel => {
   const { unit, year, isGroup, compareUnits, factors, ncv } = ctx;
@@ -1009,10 +1098,32 @@ const buildDashModel = (
   const cur = scopeMonthly(year);
   const curTotal = sumComps(cur);
   const kpi = derive(curTotal);
+  const chemicalStats = scopeUnits.reduce((total, u) => {
+    const current = chemicalByUnit[u] || emptyChemicalMetrics();
+    total.total += current.total;
+    total.usage += current.usage;
+    total.zdhcScope += current.zdhcScope;
+    total.l1 += current.l1;
+    total.l2 += current.l2;
+    total.l3 += current.l3;
+    total.expiredOrExpiring += current.expiredOrExpiring;
+    current.monthlyUsage.forEach((value, index) => { total.monthlyUsage[index] += value; });
+    return total;
+  }, emptyChemicalMetrics());
+  const chemicalKpis = (stats: ChemicalMetrics): Record<string, number> => ({
+    chemical_total: stats.total,
+    chemical_usage: stats.usage,
+    chemical_zdhc_l1_pct: stats.zdhcScope ? (stats.l1 / stats.zdhcScope) * 100 : 0,
+    chemical_zdhc_l2_pct: stats.zdhcScope ? (stats.l2 / stats.zdhcScope) * 100 : 0,
+    chemical_zdhc_l3_pct: stats.zdhcScope ? (stats.l3 / stats.zdhcScope) * 100 : 0,
+    chemical_expiring: stats.expiredOrExpiring,
+  });
+  Object.assign(kpi, chemicalKpis(chemicalStats));
   const prevTotal = sumComps(scopeMonthly(year - 1));
   const monthKpis = cur.slice(0, 12).map(derive);
   const monthlyKpi: Record<string, number[]> = {};
   Object.keys(kpi).forEach(k => { monthlyKpi[k] = monthKpis.map(m => m[k]); });
+  monthlyKpi.chemical_usage = chemicalStats.monthlyUsage;
   return {
     hasData: hasActivity(curTotal),
     kpi,
@@ -1020,17 +1131,20 @@ const buildDashModel = (
     prevKpi: derive(prevTotal),
     monthlyKpi,
     yearKpi: YEARS.map(y => { const t = sumComps(scopeMonthly(y)); return { year: y, kpi: derive(t), has: hasActivity(t) }; }),
-    perUnit: compareUnits.map(u => { const t = sumComps(monthlyOf(u, year)); return { unit: u, kpi: derive(t), has: hasActivity(t) }; }),
+    perUnit: compareUnits.map(u => {
+      const t = sumComps(monthlyOf(u, year));
+      return { unit: u, kpi: { ...derive(t), ...chemicalKpis(chemicalByUnit[u] || emptyChemicalMetrics()) }, has: hasActivity(t) };
+    }),
   };
 };
 
 // ---------- Dashboard KPI catalogue (GRI / Higg FEM 4.0 / SBTi) ----------
 interface KpiOption {
   id: string; label: string; unit: string; icon: any; color: string; decimals: number;
-  group: 'Energy' | 'Emissions' | 'Water' | 'Waste' | 'Production'; standard: string;
+  group: 'Energy' | 'Emissions' | 'Water' | 'Waste' | 'Production' | 'Chemical'; standard: string;
   better: 'up' | 'down' | 'flat'; ring?: boolean;
 }
-const KPI_GROUPS: KpiOption['group'][] = ['Energy', 'Emissions', 'Water', 'Waste', 'Production'];
+const KPI_GROUPS: KpiOption['group'][] = ['Energy', 'Emissions', 'Water', 'Waste', 'Production', 'Chemical'];
 const KPI_OPTIONS: KpiOption[] = [
   { id: 'electricity', label: 'Total Purchased Electricity', unit: 'kWh', icon: Zap, color: '#f59e0b', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
   { id: 'ghg', label: 'Total GHG Footprint', unit: 'Ton CO₂e', icon: Cloud, color: '#e11d48', decimals: 2, group: 'Emissions', standard: 'GRI 305 • SBTi', better: 'down' },
@@ -1051,7 +1165,14 @@ const KPI_OPTIONS: KpiOption[] = [
   { id: 'production_kg', label: 'Total Production Weight', unit: 'kg', icon: Box, color: '#0d9488', decimals: 2, group: 'Production', standard: 'Higg FEM', better: 'flat' },
   { id: 'scope1_ghg', label: 'Scope 1 Direct GHG', unit: 'Ton CO₂e', icon: Cog, color: '#ec4899', decimals: 2, group: 'Emissions', standard: 'GHG Protocol • SBTi', better: 'down' },
   { id: 'scope2_ghg', label: 'Scope 2 Indirect GHG', unit: 'Ton CO₂e', icon: Wind, color: '#d946ef', decimals: 2, group: 'Emissions', standard: 'GHG Protocol • SBTi', better: 'down' },
+  { id: 'chemical_total', label: 'Total Chemicals', unit: 'chemicals', icon: FlaskConical, color: '#14b8a6', decimals: 0, group: 'Chemical', standard: 'ZDHC CMSIG', better: 'down' },
+  { id: 'chemical_usage', label: 'Monthly Chemical Usage', unit: 'kg', icon: FlaskConical, color: '#0d9488', decimals: 2, group: 'Chemical', standard: 'ZDHC CMSIG', better: 'down' },
+  { id: 'chemical_zdhc_l1_pct', label: 'ZDHC Level 1 Compliance', unit: '%', icon: ShieldCheck, color: '#10b981', decimals: 2, group: 'Chemical', standard: 'ZDHC MRSL', better: 'up', ring: true },
+  { id: 'chemical_zdhc_l2_pct', label: 'ZDHC Level 2 Compliance', unit: '%', icon: ShieldCheck, color: '#3b82f6', decimals: 2, group: 'Chemical', standard: 'ZDHC MRSL', better: 'up', ring: true },
+  { id: 'chemical_zdhc_l3_pct', label: 'ZDHC Level 3 Compliance', unit: '%', icon: ShieldCheck, color: '#8b5cf6', decimals: 2, group: 'Chemical', standard: 'ZDHC MRSL', better: 'up', ring: true },
+  { id: 'chemical_expiring', label: 'Expired / Expiring Chemicals', unit: 'chemicals', icon: AlertCircle, color: '#f97316', decimals: 0, group: 'Chemical', standard: 'ZDHC CMSIG', better: 'down' },
 ];
+const CHEMICAL_KPI_IDS = new Set(['chemical_total', 'chemical_usage', 'chemical_zdhc_l1_pct', 'chemical_zdhc_l2_pct', 'chemical_zdhc_l3_pct', 'chemical_expiring']);
 const MAX_KPI_CARDS = 6;
 const DEFAULT_KPI_SELECTION = ['electricity', 'ghg', 'water', 'recycling', 'renewable_share', 'ghg_intensity_pcs'];
 
@@ -2160,7 +2281,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
               return (
                 <KpiCard key={`${id}-${year}-${unit}`} opt={opt} index={i} year={year} dark={dark}
                   value={model?.kpi[opt.id] || 0}
-                  prev={model && model.prevHas ? model.prevKpi[opt.id] ?? 0 : null}
+                  prev={model && model.prevHas && !CHEMICAL_KPI_IDS.has(opt.id) ? model.prevKpi[opt.id] ?? 0 : null}
                   series={model?.monthlyKpi[opt.id] || Array(12).fill(0)} />
               );
             })}
@@ -2854,6 +2975,7 @@ const App: React.FC = () => {
 
   // ---------- DASHBOARD: live data (Firestore inventory docs + localStorage fallbacks) ----------
   const [dashBuckets, setDashBuckets] = useState<Record<string, Record<number, Buckets>> | null>(null);
+  const [dashChemicalMetrics, setDashChemicalMetrics] = useState<Record<string, ChemicalMetrics>>({});
   const [dashLoading, setDashLoading] = useState(false);
   const [dashError, setDashError] = useState('');
   const [dashTick, setDashTick] = useState(0);
@@ -2870,19 +2992,30 @@ const App: React.FC = () => {
     if (!user || activeModule !== 'dashboard' || !hasUnitAccess || !factory) return;
     let cancelled = false;
     setDashLoading(true);
-    loadDashboardBuckets(factory, year, isGroup, isGroup ? [...FACTORIES] : userAllowedFactories)
-      .then(r => { if (!cancelled) { setDashBuckets(r); setDashError(''); setDashUpdated(new Date()); } })
+    const accessibleUnits = isGroup ? [...FACTORIES] : userAllowedFactories;
+    Promise.all([
+      loadDashboardBuckets(factory, year, isGroup, accessibleUnits),
+      loadDashboardChemicalMetrics(accessibleUnits, year),
+    ])
+      .then(([buckets, chemicalMetrics]) => {
+        if (!cancelled) {
+          setDashBuckets(buckets);
+          setDashChemicalMetrics(chemicalMetrics);
+          setDashError('');
+          setDashUpdated(new Date());
+        }
+      })
       .catch(e => { if (!cancelled) setDashError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!cancelled) setDashLoading(false); });
     return () => { cancelled = true; };
   }, [user, activeModule, factory, year, hasUnitAccess, isGroup, userAllowedFactories, dashTick]);
 
   const dashModel = useMemo<DashModel | null>(() => dashBuckets
-    ? buildDashModel(dashBuckets, {
+    ? buildDashModel(dashBuckets, dashChemicalMetrics, {
         unit: factory, year, isGroup, compareUnits: isGroup ? [...FACTORIES] : userAllowedFactories, factors, ncv,
       })
     : null,
-  [dashBuckets, factory, year, isGroup, userAllowedFactories, factors, ncv]);
+  [dashBuckets, dashChemicalMetrics, factory, year, isGroup, userAllowedFactories, factors, ncv]);
 
   useEffect(() => {
     if (!user || !isGroup || !canViewGroup || activeModule !== 'dashboard') return;
@@ -3464,6 +3597,8 @@ const App: React.FC = () => {
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
                 userRole={user?.role || 'viewer'}
+                restGet={restGet}
+                restSet={restSet}
               />
           )}
 
@@ -3581,7 +3716,7 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               userRole={user?.role || 'viewer'}
               restGet={restGet}
-              restSet={restSet as any}
+              restSet={restSet}
               
             />
           )}
@@ -3591,6 +3726,7 @@ const App: React.FC = () => {
             <InventoryManagement
               activeSubModule={activeModule}
               selectedUnit={factory}
+              unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={user?.role || 'viewer'}
               restGet={restGet}

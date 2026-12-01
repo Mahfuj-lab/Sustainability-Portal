@@ -7,6 +7,7 @@ import BoilerGeneratorCompressorForm from './BoilerGeneratorCompressorForm';
 import NaturalGasDieselVehiclesForm from './NaturalGasDieselVehiclesForm';
 import PurchaseElectricitySolarForm from './PurchaseElectricitySolarForm';
 import ProductionOperationsForm from './ProductionOperationsForm';
+import ChemicalInventoryForm from './ChemicalInventoryForm';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
 import { 
   Factory, Zap, Flame, BarChart3, Droplets, Trash2, 
@@ -20,6 +21,7 @@ import {
 interface InventoryManagementProps {
   activeSubModule: string;
   selectedUnit: string;
+  unitFullName: string;
   selectedYear: string;
   userRole: string;
   restSet?: InventoryRestSet;
@@ -75,7 +77,7 @@ const SUB_MODULES_MAP: Record<string, { title: string; icon: React.ElementType; 
     icon: Factory,
     description: 'Manage chiller, AC refrigerant top-ups, leakage logs, and Ozone Depleting Substances (ODS) inventory.'
   },
-  'inv_chemical_zdhc': {
+  'inv_chemical': {
     title: 'Chemical Inventory & ZDHC',
     icon: Factory,
     description: 'Track chemical consumption, ZDHC MRSL conformance, and InCheck performance records.'
@@ -139,6 +141,7 @@ const SUB_MODULES_MAP: Record<string, { title: string; icon: React.ElementType; 
 const InventoryManagement: React.FC<InventoryManagementProps> = ({ 
   activeSubModule, 
   selectedUnit, 
+  unitFullName,
   selectedYear, 
   userRole,
   restSet,
@@ -150,6 +153,9 @@ const InventoryManagement: React.FC<InventoryManagementProps> = ({
     icon: Info,
     description: 'Module details not found.'
   };
+if (activeSubModule === 'inv_chemical') {
+  return <ChemicalInventoryForm selectedUnit={selectedUnit} selectedYear={selectedYear} unitFullName={unitFullName} userRole={userRole} restGet={restGet} restSet={restSet} />;
+}
 if (activeSubModule === 'inv_refrigerant' || activeSubModule === 'inv_refrigerant_ods') {
   return <RefrigerantOdsForm selectedUnit={selectedUnit} selectedYear={selectedYear} userRole={userRole} restGet={restGet} restSet={restSet} />;
 }
