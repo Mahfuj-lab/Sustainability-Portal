@@ -143,15 +143,22 @@ const split = (row: any, pred: (p: string) => boolean) => {
   return { p: Math.max(sum(ls) - d, 0), d };
 };
 
-const monthKeyIndex = (k: string): number => {
+const monthKeyIndex = (k: string, numericBase: 0 | 1 = 0): number => {
   const m = k.match(MONTH_RE);
   if (m) return MONTHS.findIndex(x => x.toLowerCase() === m[1].toLowerCase());
   const i = Number(k);
-  return Number.isInteger(i) && i >= 0 && i < 12 ? i : -1;
+  if (!Number.isInteger(i)) return -1;
+  if (numericBase === 1) return i >= 1 && i <= 12 ? i - 1 : -1;
+  return i >= 0 && i < 12 ? i : -1;
 };
 const rowMonthIndex = (r: any): number => {
   const raw = r?.month ?? r?.Month ?? r?.period ?? '';
   if (typeof raw === 'number' && raw >= 1 && raw <= 12) return raw - 1;
+  if (typeof raw === 'number' && raw === 0) return 0;
+  if (typeof raw === 'string' && /^\d{1,2}$/.test(raw.trim())) {
+    const n = Number(raw);
+    return n >= 1 && n <= 12 ? n - 1 : n === 0 ? 0 : -1;
+  }
   const m = String(raw).trim().match(MONTH_RE);
   return m ? MONTHS.findIndex(x => x.toLowerCase() === m[1].toLowerCase()) : -1;
 };
@@ -162,17 +169,23 @@ const isTotalRow = (r: any) => ['month', 'label', 'name', 'particulars', 'period
 export const monthRows = (payload: any): (any | null)[] => {
   const out: (any | null)[] = Array(12).fill(null);
   if (!payload) return out;
-  let src = payload?.data ?? payload?.rows ?? payload;
+  let src = payload;
+  for (let depth = 0; depth < 4 && isObj(src) && !Array.isArray(src); depth += 1) {
+    if (Array.isArray(src.months)) { src = src.months; break; }
+    if (src.data !== undefined) { src = src.data; continue; }
+    if (src.rows !== undefined) { src = src.rows; continue; }
+    if (src.monthly !== undefined) { src = src.monthly; continue; }
+    break;
+  }
   let list: any[] = [];
-  if (isObj(src) && Array.isArray(src.months)) list = src.months.map((r: any, i: number) => ({ ...r, month: r?.month || MONTHS[i] }));
-  else {
-    if (isObj(src) && isObj(src.rows)) src = src.rows;
-    if (Array.isArray(src)) list = src.map((r: any, i: number) => ({ ...(isObj(r) ? r : {}), month: r?.month || MONTHS[i] }));
-    else if (isObj(src)) {
-      list = Object.entries(src)
-        .filter(([k, r]) => isObj(r) && !Array.isArray(r) && monthKeyIndex(k) >= 0)
-        .map(([k, r]) => ({ ...(r as any), month: (r as any).month || MONTHS[monthKeyIndex(k)] }));
-    }
+  if (Array.isArray(src)) {
+    list = src.map((r: any, i: number) => ({ ...(isObj(r) ? r : {}), month: r?.month || MONTHS[i] }));
+  } else if (isObj(src)) {
+    const entries = Object.entries(src).filter(([, r]) => isObj(r) && !Array.isArray(r));
+    const numericBase: 0 | 1 = entries.some(([k]) => k === '0') ? 0 : 1;
+    list = entries
+      .filter(([k]) => monthKeyIndex(k, numericBase) >= 0)
+      .map(([k, r]) => ({ ...(r as any), month: (r as any).month || MONTHS[monthKeyIndex(k, numericBase)] }));
   }
   list.filter(r => isObj(r) && !isTotalRow(r)).forEach(r => {
     const i = rowMonthIndex(r);
@@ -210,8 +223,14 @@ export const MODULE_LABELS: Record<string, string> = {
 const readLocal = (prefixes: string[], unit: string, year: number): any => {
   try {
     for (const p of prefixes) {
-      const raw = window.localStorage.getItem(`${p}_${unit}_${year}`);
-      if (raw) { const parsed = JSON.parse(raw); if (parsed) return parsed; }
+      const keys = [`${p}_${unit}_${year}`, `inventory_data/${unit}_${year}_${p}`];
+      for (const key of keys) {
+        const raw = window.localStorage.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && (typeof parsed !== 'object' || Object.keys(parsed).length > 0)) return parsed;
+        }
+      }
     }
   } catch { /* storage unavailable */ }
   return null;
@@ -227,7 +246,9 @@ export const loadBundle = async (unit: string, year: number, restGet?: Inventory
         try {
           const doc = await restGet(`inventory_data/${unit}_${year}_${id}`);
           const p = extractInventoryPayload(doc);
-          if (p !== null && p !== undefined) { payload = p; source = 'firestore'; break; }
+          if (p !== null && p !== undefined && (typeof p !== 'object' || Object.keys(p).length > 0)) {
+            payload = p; source = 'firestore'; break;
+          }
         } catch { /* try next alias */ }
       }
     }
@@ -257,16 +278,18 @@ const PE_MAIN = /^(offpeak|peak|flat|pe_meter\d+_(offpeak|peak|flat))/i;
 const elecMonth = (row: any) => {
   if (!row) return { p: 0, d: 0 };
   const ls = leaves(row);
-  const main = ls.filter(l => PE_MAIN.test(l.path));
-  const tot = sum(main);
-  const explicitD = num(row.pe_domestic_kwh);
-  const explicitP = num(row.pe_production_kwh);
-  const d = explicitD || sum(main.filter(l => DOM_RE.test(l.path)));
-  let p = explicitP || Math.max(tot - d, 0);
-  if (!tot && !explicitP && !explicitD) {
-    p = sum(ls.filter(l => /(purchas|grid|electric).*kwh/i.test(l.path) && !/solar|gen|domestic|production/i.test(l.path)));
+  const offPeakAndPeak = sum(ls.filter(l => /^(offpeak|peak|pe_meter\d+_(offpeak|peak))/i.test(l.path)));
+  const flat = sum(ls.filter(l => /^(flat|pe_meter\d+_flat)/i.test(l.path)));
+  const measured = offPeakAndPeak || flat;
+  const explicitD = num(row.purchaseDomestic) || num(row.pe_domestic_kwh) || num(row.domesticGridKwh) || num(row.gridDomesticKwh);
+  const explicitP = num(row.purchaseProduction) || num(row.pe_production_kwh) || num(row.productionGridKwh) || num(row.gridProductionKwh);
+  if (explicitD > 0 || explicitP > 0) return { p: explicitP, d: explicitD };
+  if (measured > 0) {
+    const d = sum(ls.filter(l => PE_MAIN.test(l.path) && DOM_RE.test(l.path)));
+    return { p: Math.max(measured - d, 0), d };
   }
-  return { p, d };
+  const grid = sum(ls.filter(l => /(purchas|grid|electric).*kwh/i.test(l.path) && !/solar|gen|domestic|production/i.test(l.path)));
+  return { p: grid, d: 0 };
 };
 const NG_RE = /(^|[._])(boiler)?ng(values|[_\d[.]|$)|natural.?gas/i;
 const DIESEL_RE = /diesel/i;
@@ -379,11 +402,13 @@ const denomMonth = (row: any, kind: DenomKind): number => {
   if (!row) return 0;
   if (kind === 'Pcs') {
     if ('prodPcs' in row) { const s = sum(leaves(row.prodPcs)); if (s) return s; }
+    const pcs = num(row.totalProductionPcs ?? row.total_production_pcs ?? row.productionPcs ?? row.totalPcs ?? row.pcs);
+    if (pcs > 0) return pcs;
     const legacy = leaves(row).filter(l => /^prod_pcs_/i.test(l.path));
     if (legacy.length) return sum(legacy);
     return pickMetric(row, /pcs|piece/i, /total/i, /smv|efficiency|waste/i);
   }
-  if (kind === 'Kg') return num(row.total_production_kg) || pickMetric(row, /kg|weight/i, /total/i, /waste|yarn|fabric/i);
+  if (kind === 'Kg') return num(row.total_production_kg ?? row.totalProductionKg ?? row.productionKg ?? row.kg) || pickMetric(row, /kg|weight/i, /total/i, /waste|yarn|fabric/i);
   if (kind === 'SAM') return pickMetric(row, /(^|[._\s-])(total_?)?sam($|[._\s\d-])/i, /total/i);
   return pickMetric(row, /man.?power|worker|employee|headcount|staff/i, /total/i, /absent|leave|overtime|(^|[._])ot($|[._])|turnover|new|resign/i);
 };

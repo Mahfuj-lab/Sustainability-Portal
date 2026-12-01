@@ -119,20 +119,33 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
 
   // ---------- inventory bundles (live) ----------
   const reviewYears = useMemo(() => Array.from({ length: 7 }, (_, k) => baseYear + k), [baseYear]);
-  const inventoryYears = useMemo(() => [...new Set([...reviewYears, assessYear])], [reviewYears, assessYear]);
+  const inventoryYears = useMemo(() => [...new Set([baseYear, assessYear, ...reviewYears])], [baseYear, assessYear, reviewYears]);
   const [bundles, setBundles] = useState<Record<number, Bundle>>({});
   const [tick, setTick] = useState(0);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
   const [loading, setLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState('');
   const [factors, setFactors] = useState<Factors>(DEFAULT_FACTORS);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    Promise.all(inventoryYears.map(async y => [y, await loadBundle(unit, y, restGet)] as const)).then(res => {
-      if (cancelled) return;
-      setBundles(Object.fromEntries(res)); setSyncedAt(new Date()); setLoading(false);
-    });
+    setInventoryError('');
+    const loadYears = async () => {
+      try {
+        const res = await Promise.all(inventoryYears.map(async year => [year, await loadBundle(unit, year, restGet)] as const));
+        if (cancelled) return;
+        setBundles(Object.fromEntries(res));
+        setSyncedAt(new Date());
+      } catch (error) {
+        if (cancelled) return;
+        console.error(`Failed to load inventory for ${unit} (${inventoryYears.join(', ')})`, error);
+        setInventoryError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void loadYears();
     return () => { cancelled = true; };
   }, [unit, inventoryYears, restGet, tick]);
 
@@ -615,6 +628,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
           {srcChips && Object.entries(srcChips).map(([k, v]) => (
             <span key={k} className={`rounded-full border px-2 py-0.5 ${v === 'none' ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{MODULE_LABELS[k]}: {v}</span>))}
         </div>
+        {inventoryError && <p role="alert" className="mb-3 text-xs font-semibold text-red-600">Inventory sync failed: {inventoryError}</p>}
         <div className="overflow-x-auto">{baselineTable(unlocked && isSuper)}</div>
         {(bs.totalActual === 0) && <p className="mt-3 text-xs text-amber-700">No {def.label} data found for {unit} {baseYear}. Enter it in Inventory Management (or check the module chips above).</p>}
       </Card>

@@ -1,8 +1,8 @@
 import React from 'react';
 import { FileCheck, Plus, Trash2, ShieldCheck, AlertTriangle, XCircle, ListChecks } from 'lucide-react';
-import type { RegisterProps, BaseRow, BaseMeta, ExportSpec } from './registerShared';
+import type { RegisterProps, BaseRow, BaseMeta, ExportSpec, CertificateAttachment } from './registerShared';
 import {
-  useRegister, uid, today, daysUntil, resolveUnit, inp,
+  CertificateUploadControl, useRegister, uid, today, daysUntil, resolveUnit, inp,
   exportExcel, printRegister, ActionBar, Alerts, Kpi, MetaItem, SelectAllHeader,
 } from './registerShared';
 
@@ -19,6 +19,7 @@ interface Row extends BaseRow {
   permanent: boolean;
   statusOverride: '' | Status;
   refNo: string;
+  certificate?: CertificateAttachment | null;
   remarks: string;
 }
 
@@ -71,7 +72,7 @@ const MASTER: [string, string][] = [
 
 const blankRow = (): Row => ({
   id: uid(), selected: true, name: '', authority: '', issueDate: '', validUpTo: '',
-  permanent: false, statusOverride: '', refNo: '', remarks: '',
+  permanent: false, statusOverride: '', refNo: '', certificate: null, remarks: '',
 });
 const defaultRows = (): Row[] =>
   MASTER.map(([name, authority], i) => ({ ...blankRow(), id: `lic_${i + 1}`, name, authority }));
@@ -157,11 +158,11 @@ const LicenseRegister: React.FC<RegisterProps> = ({
       info: [`Unit: ${selectedUnit}`, `Last Updated: ${fmtDate(meta.lastUpdated) || '—'}`, `Status as on: ${fmtDate(today())}`],
       summary: `Total ${c.total} | Compliant ${c.ok} | Expiring Soon ${c.warn} | Non-Compliant / Expired ${c.bad} | N/A ${c.na} | Date Not Entered ${c.pending}`,
       heads: [
-        { label: 'SL No.', width: '4%' }, { label: 'License / Permit Name', width: '20%' },
-        { label: 'Issuing Authority / Category', width: '12%' }, { label: 'Date of Issue', width: '8%' },
-        { label: 'Valid Up To', width: '8%' }, { label: 'Days Remaining', width: '10%' },
-        { label: 'Compliance Status', width: '11%' }, { label: 'Reference / Certificate No.', width: '13%' },
-        { label: 'Remarks', width: '14%' },
+        { label: 'SL No.', width: '4%' }, { label: 'License / Permit Name', width: '18%' },
+        { label: 'Issuing Authority / Category', width: '11%' }, { label: 'Date of Issue', width: '7%' },
+        { label: 'Valid Up To', width: '7%' }, { label: 'Days Remaining', width: '9%' },
+        { label: 'Compliance Status', width: '10%' }, { label: 'Reference / Certificate No.', width: '11%' },
+        { label: 'Certificate / Document', width: '11%' }, { label: 'Remarks', width: '12%' },
       ],
       rows: picked.map((r, i) => {
         const s = effStatus(r);
@@ -170,7 +171,7 @@ const LicenseRegister: React.FC<RegisterProps> = ({
           { text: fmtDate(r.issueDate) }, { text: r.permanent ? 'Permanent' : fmtDate(r.validUpTo) },
           { text: daysText(r) },
           { text: s ? `${s}${r.statusOverride ? ' (Manual)' : ''}` : '—', bg: STATUS_BG[s] },
-          { text: r.refNo }, { text: r.remarks },
+          { text: r.refNo }, { text: r.certificate?.fileName || '' }, { text: r.remarks },
         ];
       }),
       fileName: `License_Permit_Register_${selectedUnit}_${today()}`,
@@ -239,6 +240,7 @@ const LicenseRegister: React.FC<RegisterProps> = ({
                   <th className="px-2 py-3 min-w-[130px]">Days Remaining</th>
                   <th className="px-2 py-3 min-w-[180px]">Compliance Status</th>
                   <th className="px-2 py-3 min-w-[150px]">Reference / Certificate No.</th>
+                  <th className="px-2 py-3 min-w-[220px]">Certificate / Document</th>
                   <th className="px-2 py-3 min-w-[170px]">Remarks</th>
                   {!isViewer && <th className="px-2 py-3 w-10" />}
                 </tr>
@@ -283,6 +285,19 @@ const LicenseRegister: React.FC<RegisterProps> = ({
                         )}
                       </td>
                       <td className="px-2 py-2"><input disabled={locked} value={r.refNo} onChange={e => reg.updateRow(r.id, { refNo: e.target.value })} className={inp} /></td>
+                      <td className="px-2 py-2">
+                        <CertificateUploadControl
+                          attachment={r.certificate}
+                          disabled={locked}
+                          unit={selectedUnit}
+                          year={selectedYear}
+                          moduleId="license_permit_register"
+                          rowId={r.id}
+                          restGet={restGet}
+                          restSet={restSet}
+                          onUploaded={certificate => reg.updateRow(r.id, { certificate })}
+                        />
+                      </td>
                       <td className="px-2 py-2"><input disabled={locked} value={r.remarks} onChange={e => reg.updateRow(r.id, { remarks: e.target.value })} className={inp} /></td>
                       {!isViewer && (
                         <td className="px-2 py-2">

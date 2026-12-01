@@ -3,6 +3,8 @@ import {
   Scale, Plus, Save, Printer, FileSpreadsheet, ExternalLink, Trash2,
   ShieldCheck, AlertTriangle, XCircle, ListChecks,
 } from 'lucide-react';
+import type { CertificateAttachment } from './registerShared';
+import { CertificateUploadControl } from './registerShared';
 
 // ============================================================
 // TYPES & PROPS
@@ -38,6 +40,7 @@ interface Row {
   evidence: string;
   preparedBy: string;
   reviewedBy: string;
+  certificate?: CertificateAttachment | null;
   remarks: string;
 }
 
@@ -95,7 +98,7 @@ const uid = () => `r_${Date.now().toString(36)}_${Math.random().toString(36).sli
 const blankRow = (): Row => ({
   id: uid(), selected: true, category: CATEGORIES[0], name: '', law: '', authority: '', url: '',
   frequency: 'Annually', lastVisit: '', nextReview: '', update: 'No Update',
-  status: '', evidence: '', preparedBy: '', reviewedBy: '', remarks: '',
+  status: '', evidence: '', preparedBy: '', reviewedBy: '', certificate: null, remarks: '',
 });
 
 const buildDefaultRows = (): Row[] =>
@@ -162,7 +165,7 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     const apply = (d: any) => {
       if (cancelled) return;
       if (d && Array.isArray(d.rows) && d.rows.length) {
-        setRows(d.rows.map((row: Row) => ({ ...row, selected: row.selected !== false })));
+        setRows(d.rows.map((row: Row) => ({ ...row, selected: row.selected !== false, certificate: row.certificate || null })));
         setMeta({ issueDate: '', nextRevisionDate: '', lastUpdated: '', ...(d.meta || {}) });
       } else {
         setRows(buildDefaultRows());
@@ -233,12 +236,12 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
   const heads = ['SL. No.', 'Area of Concern / Category', 'Legal & Other Requirement / Permit', 'Complying Law / Act / Rules',
     'Regulatory Authority', 'Official Monitoring Website URL', 'Monitoring Frequency', 'Last Visit / Verification Date',
     'Next Review / Expiry Date', 'Due Days', 'Any Regulatory Update?', 'Compliance Status',
-    'Evidence / Screenshot Note or Link', 'Visited / Prepared By', 'Reviewed By', 'Remarks'];
+    'Evidence / Screenshot Note or Link', 'Visited / Prepared By', 'Reviewed By', 'Certificate / Document', 'Remarks'];
 
   const rowCells = (r: Row, i: number) => {
     const d = dueDays(r.nextReview);
     return [i + 1, r.category, r.name, r.law, r.authority, r.url, r.frequency, r.lastVisit, r.nextReview,
-      d === null ? '' : d, r.update, effStatus(r) || '', r.evidence, r.preparedBy, r.reviewedBy, r.remarks];
+      d === null ? '' : d, r.update, effStatus(r) || '', r.evidence, r.preparedBy, r.reviewedBy, r.certificate?.fileName || '', r.remarks];
   };
 
   const headerBlockHtml = (withLogo: boolean) => `
@@ -397,6 +400,7 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
                 <th className="px-2 py-3 min-w-[160px]">Compliance Status</th>
                 <th className="px-2 py-3 min-w-[200px]">Evidence / Website Screenshot Note or Link</th>
                 <th className="px-2 py-3 min-w-[160px]">Visited / Prepared By &amp; Reviewed By</th>
+                <th className="px-2 py-3 min-w-[220px]">Certificate / Document</th>
                 <th className="px-2 py-3 min-w-[180px]">Remarks</th>
                 {!isViewer && <th className="px-2 py-3 w-10" />}
               </tr>
@@ -467,6 +471,19 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
                     <td className="px-2 py-2 space-y-1">
                       <input disabled={isViewer} value={r.preparedBy} placeholder="Prepared by" onChange={e => upd(r.id, { preparedBy: e.target.value })} className={inp} />
                       <input disabled={isViewer} value={r.reviewedBy} placeholder="Reviewed by" onChange={e => upd(r.id, { reviewedBy: e.target.value })} className={inp} />
+                    </td>
+                    <td className="px-2 py-2">
+                      <CertificateUploadControl
+                        attachment={r.certificate}
+                        disabled={isViewer || !loaded}
+                        unit={selectedUnit}
+                        year={selectedYear}
+                        moduleId="legal_monitoring"
+                        rowId={r.id}
+                        restGet={restGet}
+                        restSet={restSet}
+                        onUploaded={certificate => upd(r.id, { certificate })}
+                      />
                     </td>
                     <td className="px-2 py-2"><textarea rows={2} disabled={isViewer} value={r.remarks} onChange={e => upd(r.id, { remarks: e.target.value })} className={`${inp} resize-none`} /></td>
                     {!isViewer && (

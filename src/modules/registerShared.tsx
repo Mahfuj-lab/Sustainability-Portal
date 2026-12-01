@@ -1,7 +1,7 @@
 // Shared engine for the License & Permit registers:
 // dual save (auto + manual), row selection, Print/PDF, Excel export and common UI.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Save, Printer, FileSpreadsheet, CheckCircle2, CloudOff, Loader2, AlertTriangle } from 'lucide-react';
+import { Save, Printer, FileSpreadsheet, CheckCircle2, CloudOff, Loader2, AlertTriangle, Download, Eye, Upload } from 'lucide-react';
 
 // ============================================================
 // TYPES
@@ -24,6 +24,13 @@ export interface RegisterProps {
 
 export interface BaseRow { id: string; selected: boolean }
 export interface BaseMeta { address: string; lastUpdated: string }
+export interface CertificateAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  chunkCount: number;
+}
 interface RegisterDoc<R, M> { rows: R[]; meta: M }
 
 export type SaveStatus = 'loading' | 'ready' | 'unsaved' | 'saving' | 'saved' | 'local' | 'error' | 'conflict' | 'blocked';
@@ -66,6 +73,164 @@ export const resolveUnit = (dir: UnitDirectory | undefined, unit: string, fallba
 };
 
 export const inp = 'w-full px-2 py-1 text-xs border border-gray-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:bg-gray-50 disabled:text-gray-600';
+
+const CERTIFICATE_MAX_BYTES = 3 * 1024 * 1024;
+const CERTIFICATE_CHUNK_SIZE = 512 * 1024;
+
+const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read the selected file.'));
+  reader.onerror = () => reject(reader.error || new Error('Could not read the selected file.'));
+  reader.readAsDataURL(file);
+});
+
+export const storeCertificate = async (
+  file: File,
+  unit: string,
+  year: string,
+  moduleId: string,
+  rowId: string,
+  restSet?: RestSet,
+): Promise<CertificateAttachment> => {
+  if (file.size > CERTIFICATE_MAX_BYTES) throw new Error('File exceeds 3 MB limit. Please upload a file under 3 MB.');
+  if (!restSet) throw new Error('Cloud storage is unavailable. Please try again when connected.');
+
+  const dataUrl = await readFileAsDataUrl(file);
+  const attachmentId = `cert_${moduleId}_${unit}_${rowId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const chunks = Array.from(
+    { length: Math.ceil(dataUrl.length / CERTIFICATE_CHUNK_SIZE) },
+    (_, index) => dataUrl.slice(index * CERTIFICATE_CHUNK_SIZE, (index + 1) * CERTIFICATE_CHUNK_SIZE),
+  );
+  await Promise.all(chunks.map((content, index) => restSet('inventory_data', `${attachmentId}_${index}`, {
+    unit,
+    year,
+    moduleId: `${moduleId}_certificate`,
+    attachmentId,
+    index,
+    chunkCount: chunks.length,
+    content,
+    updatedAt: new Date().toISOString(),
+  })));
+
+  return { id: attachmentId, fileName: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, chunkCount: chunks.length };
+};
+
+const loadCertificateDataUrl = async (attachment: CertificateAttachment, restGet?: RestGet): Promise<string> => {
+  if (!restGet) throw new Error('Cloud storage is unavailable. Please try again when connected.');
+  const docs = await Promise.all(Array.from({ length: attachment.chunkCount }, (_, index) =>
+    restGet(`inventory_data/${attachment.id}_${index}`),
+  ));
+  const parts = docs.map(doc => doc?.content);
+  if (parts.some(part => typeof part !== 'string')) throw new Error('The saved certificate could not be loaded.');
+  return (parts as string[]).join('');
+};
+
+const fileBlobFromDataUrl = async (dataUrl: string): Promise<Blob> => {
+  const response = await fetch(dataUrl);
+  if (!response.ok) throw new Error('The saved certificate could not be opened.');
+  return response.blob();
+};
+
+export const CertificateUploadControl: React.FC<{
+  attachment?: CertificateAttachment | null;
+  disabled: boolean;
+  unit: string;
+  year: string;
+  moduleId: string;
+  rowId: string;
+  restGet?: RestGet;
+  restSet?: RestSet;
+  onUploaded: (attachment: CertificateAttachment) => void;
+}> = ({ attachment, disabled, unit, year, moduleId, rowId, restGet, restSet, onUploaded }) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const actionClass = 'inline-flex items-center gap-1 rounded border border-gray-300 bg-white px-2 py-1 text-[10px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50';
+
+  const handleUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    if (file.size > CERTIFICATE_MAX_BYTES) {
+      setError('File exceeds 3 MB limit. Please upload a file under 3 MB.');
+      return;
+    }
+    const validType = file.type === 'application/pdf' || file.type.startsWith('image/')
+      || /\.(pdf|png|jpe?g|gif|webp|bmp|tiff?)$/i.test(file.name);
+    if (!validType) {
+      setError('Please upload a PDF or image file.');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      const saved = await storeCertificate(file, unit, year, moduleId, rowId, restSet);
+      onUploaded(saved);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Certificate upload failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openCertificate = async (download: boolean) => {
+    const popup = download ? null : window.open('about:blank', '_blank');
+    if (!download && !popup) {
+      setError('Please allow pop-ups to view this certificate.');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      if (!attachment) throw new Error('No certificate is attached to this row.');
+      const dataUrl = await loadCertificateDataUrl(attachment, restGet);
+      const blob = await fileBlobFromDataUrl(dataUrl);
+      const url = URL.createObjectURL(blob);
+      if (download) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = attachment.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } else if (popup) {
+        popup.opener = null;
+        popup.location.href = url;
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      popup?.close();
+      setError(e instanceof Error ? e.message : 'Certificate could not be opened.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-w-[155px] space-y-1">
+      <input ref={inputRef} type="file" accept="application/pdf,image/*" className="hidden" disabled={disabled || busy}
+        onChange={handleUpload} aria-label="Upload certificate PDF or image" />
+      <div className="flex flex-wrap items-center gap-1">
+        <button type="button" disabled={disabled || busy || !restSet} onClick={() => inputRef.current?.click()} className={actionClass}>
+          <Upload size={12} /> {busy ? 'Working…' : attachment ? 'Replace' : 'Upload PDF/Image'}
+        </button>
+        {attachment && (
+          <>
+            <button type="button" disabled={busy || !restGet} onClick={() => void openCertificate(false)} className={actionClass} title="View certificate">
+              <Eye size={12} /> View
+            </button>
+            <button type="button" disabled={busy || !restGet} onClick={() => void openCertificate(true)} className={actionClass} title="Download certificate">
+              <Download size={12} /> Download
+            </button>
+          </>
+        )}
+      </div>
+      {attachment && <div className="max-w-[200px] truncate text-[10px] text-gray-600" title={attachment.fileName}>{attachment.fileName}</div>}
+      <div className="text-[10px] text-gray-400">Maximum 3 MB</div>
+      {error && <div role="alert" className="text-[10px] font-semibold text-red-600">{error}</div>}
+    </div>
+  );
+};
 
 // Writes are serialised per document, even across unmount/remount (e.g. fast unit switching).
 const writeQueues = new Map<string, Promise<void>>();

@@ -1,6 +1,6 @@
 {
-  "name": "Epyllion Sustainability Portal",
-  "short_name": "ESG Portal",
+  "name": "Sustainability Portal",
+  "short_name": "Sustainability Portal",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -11,13 +11,13 @@
       "src": "/epyllion-logo.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/epyllion-logo.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }
