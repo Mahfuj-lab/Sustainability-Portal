@@ -13,7 +13,7 @@ interface LegalRequirementMonitoringProps {
   selectedYear: string;
   userRole: string;
   restGet?: (path: string) => Promise<any>;
-  restSet?: (path: string, data: any) => Promise<any>;
+  restSet?: (collectionId: string, documentId: string, data: any) => Promise<any>;
   UNIT_DIRECTORY?: Record<string, { name?: string; fullName?: string; address?: string; [k: string]: any }>;
   logoSrc?: string;
 }
@@ -24,6 +24,7 @@ type Status = '' | 'In-Compliance' | 'Expiring Soon' | 'Non-Compliant / Expired'
 
 interface Row {
   id: string;
+  selected: boolean;
   category: string;
   name: string;
   law: string;
@@ -92,7 +93,7 @@ const MASTER: [string, string, string, string, string, Freq][] = [
 const uid = () => `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 const blankRow = (): Row => ({
-  id: uid(), category: CATEGORIES[0], name: '', law: '', authority: '', url: '',
+  id: uid(), selected: true, category: CATEGORIES[0], name: '', law: '', authority: '', url: '',
   frequency: 'Annually', lastVisit: '', nextReview: '', update: 'No Update',
   status: '', evidence: '', preparedBy: '', reviewedBy: '', remarks: '',
 });
@@ -161,7 +162,7 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     const apply = (d: any) => {
       if (cancelled) return;
       if (d && Array.isArray(d.rows) && d.rows.length) {
-        setRows(d.rows);
+        setRows(d.rows.map((row: Row) => ({ ...row, selected: row.selected !== false })));
         setMeta({ issueDate: '', nextRevisionDate: '', lastUpdated: '', ...(d.meta || {}) });
       } else {
         setRows(buildDefaultRows());
@@ -187,7 +188,7 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     setMeta(payload.meta);
     try { localStorage.setItem(storeKey, JSON.stringify(payload)); } catch { /* ignore */ }
     try {
-      if (restSet) await restSet(restPath, payload);
+      if (restSet) await restSet('inventory_data', storeKey, payload);
       setMsg('Saved successfully');
     } catch {
       setMsg('Saved locally (server sync failed)');
@@ -215,6 +216,18 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     });
     return { total: rows.length, ok, warn, bad };
   }, [rows]);
+  const exportRows = useMemo(() => rows.filter(r => r.selected), [rows]);
+  const exportKpi = useMemo(() => {
+    let ok = 0, warn = 0, bad = 0;
+    exportRows.forEach(r => {
+      const s = effStatus(r);
+      if (s === 'In-Compliance') ok++;
+      else if (s === 'Expiring Soon' || r.update === 'Action Required') { if (s !== 'Non-Compliant / Expired') warn++; else bad++; }
+      else if (s === 'Non-Compliant / Expired') bad++;
+    });
+    return { total: exportRows.length, ok, warn, bad };
+  }, [exportRows]);
+  const allRowsSelected = rows.length > 0 && rows.every(r => r.selected);
 
   // ---------- EXPORT ----------
   const heads = ['SL. No.', 'Area of Concern / Category', 'Legal & Other Requirement / Permit', 'Complying Law / Act / Rules',
@@ -250,7 +263,7 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body>
       ${headerBlockHtml(false)}
       <table border="1"><thead><tr>${heads.map(h => `<th style="background:#047857;color:#fff">${esc(h)}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map((r, i) => `<tr>${rowCells(r, i).map(c => `<td>${esc(String(c))}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <tbody>${exportRows.map((r, i) => `<tr>${rowCells(r, i).map(c => `<td>${esc(String(c))}</td>`).join('')}</tr>`).join('')}</tbody></table>
       </body></html>`;
     const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel' });
     const a = document.createElement('a');
@@ -272,9 +285,9 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
       .sig div{width:28%;text-align:center;border-top:1px solid #000;padding-top:4px;font-weight:bold;font-size:11px}
       thead{display:table-header-group}tr{page-break-inside:avoid}</style></head><body>
       ${headerBlockHtml(true)}
-      <div style="font-size:10px;margin-bottom:6px"><b>Summary:</b> Total ${kpi.total} | In-Compliance ${kpi.ok} | Update Required / Expiring ${kpi.warn} | Overdue / Expired ${kpi.bad}</div>
+      <div style="font-size:10px;margin-bottom:6px"><b>Summary:</b> Total ${exportKpi.total} | In-Compliance ${exportKpi.ok} | Update Required / Expiring ${exportKpi.warn} | Overdue / Expired ${exportKpi.bad}</div>
       <table class="g"><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>
-      ${rows.map((r, i) => {
+      ${exportRows.map((r, i) => {
         const c = rowCells(r, i);
         return `<tr>${c.map((v, j) => `<td${j === 11 ? ` style="background:${colored(String(v))}"` : ''}>${esc(String(v))}</td>`).join('')}</tr>`;
       }).join('')}</tbody></table>
@@ -360,6 +373,17 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
           <table className="w-full text-sm text-left border-collapse">
             <thead className="bg-emerald-700 text-white text-[11px] uppercase tracking-wide">
               <tr>
+                <th className="px-2 py-3 w-16 text-center">
+                  <label className="flex flex-col items-center gap-1">
+                    <span>Print?</span>
+                    <input
+                      type="checkbox"
+                      checked={allRowsSelected}
+                      onChange={e => setRows(rs => rs.map(r => ({ ...r, selected: e.target.checked })))}
+                      aria-label="Select or deselect all rows for export"
+                    />
+                  </label>
+                </th>
                 <th className="px-2 py-3 w-12 text-center">SL. No.</th>
                 <th className="px-2 py-3 min-w-[170px]">Area of Concern / Category</th>
                 <th className="px-2 py-3 min-w-[240px]">Legal &amp; Other Requirements / Permit Name</th>
@@ -384,6 +408,14 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
                 const es = effStatus(r);
                 return (
                   <tr key={r.id} className="hover:bg-gray-50/60 align-top">
+                    <td className="px-2 py-2 text-center align-middle">
+                      <input
+                        type="checkbox"
+                        checked={r.selected}
+                        onChange={e => upd(r.id, { selected: e.target.checked })}
+                        aria-label={`Include ${r.name || 'requirement row'} in exports`}
+                      />
+                    </td>
                     <td className="px-2 py-2 text-center text-gray-500 font-semibold">{i + 1}</td>
                     <td className="px-2 py-2">
                       <select disabled={isViewer} value={r.category} onChange={e => upd(r.id, { category: e.target.value })} className={inp}>

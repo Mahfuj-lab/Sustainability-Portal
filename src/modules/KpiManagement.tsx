@@ -4,7 +4,7 @@ import {
   Save, Target, Trash2, TrendingDown, TrendingUp, Unlock, Wind, Zap,
 } from 'lucide-react';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
-import { InventorySaveStatus, loadInventoryPayload, useHybridAutoSave } from '../utils/inventoryDataEntry';
+import { extractInventoryPayload, InventorySaveStatus, loadInventoryPayload, useHybridAutoSave } from '../utils/inventoryDataEntry';
 
 // ============================================================
 // PROPS & SHARED TYPES
@@ -495,19 +495,16 @@ const buildMonths = (b: Buckets): Comp[] => {
 };
 
 // ---------- Data fetch (Firestore inventory_data first, localStorage draft fallback) ----------
-type RestGetFn = (path: string) => Promise<any>;
-
 const fetchModule = async (
   unit: string, year: number, fsIds: string[], lsPrefixes: string[], restGet?: InventoryRestGet,
 ): Promise<{ moduleId: string; payload: any } | null> => {
   if (restGet) {
-    const get = restGet as unknown as RestGetFn;
     const docs = await Promise.all(fsIds.map(async id => {
-      try { return await get(`inventory_data/${unit}_${year}_${id}`); } catch { return null; }
+      try { return await restGet(`inventory_data/${unit}_${year}_${id}`); } catch { return null; }
     }));
     for (let i = 0; i < fsIds.length; i += 1) {
-      const d = docs[i];
-      if (d && d.data !== undefined && d.data !== null) return { moduleId: fsIds[i], payload: d.data };
+      const payload = extractInventoryPayload(docs[i]);
+      if (payload !== null && payload !== undefined) return { moduleId: fsIds[i], payload };
     }
   }
   for (const prefix of lsPrefixes) {
@@ -587,10 +584,9 @@ const loadUnitYear = async (unit: string, year: number, restGet?: InventoryRestG
 
   // Legacy collections fallback
   if (restGet && (!b.elec.length || !b.fuel.length || !b.prod.length)) {
-    const get = restGet as unknown as RestGetFn;
     const [e, p] = await Promise.all([
-      get(`energy_data/${unit}_${year}`).catch(() => null),
-      get(`production_data/${unit}_${year}`).catch(() => null),
+      restGet(`energy_data/${unit}_${year}`).catch(() => null),
+      restGet(`production_data/${unit}_${year}`).catch(() => null),
     ]);
     const eRows = flattenRows(e?.rows);
     const pRows = flattenRows(p?.rows);
@@ -1053,9 +1049,8 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
   // Emission factors & NCV (same sources as the dashboard)
   useEffect(() => {
     let off = false;
-    const get = restGet as unknown as RestGetFn | undefined;
-    if (!get) return undefined;
-    get('settings/emission_factors').then(ef => {
+    if (!restGet) return undefined;
+    restGet('settings/emission_factors').then(ef => {
       if (off || !ef) return;
       setFactors({
         grid_electricity: n(ef.grid_electricity) || DEFAULT_FACTORS.grid_electricity,
@@ -1073,7 +1068,7 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
     };
     const local = pick(safeParse(lsGet(`ncv_factors_${year}`))) || pick(safeParse(lsGet('ncv_factors')));
     if (local) setNcv(local);
-    else get('settings/ncv_factors').then(r => { if (!off) { const p = pick(r); if (p) setNcv(p); } }).catch(() => undefined);
+    else restGet('settings/ncv_factors').then(r => { if (!off) { const p = pick(r); if (p) setNcv(p); } }).catch(() => undefined);
     return () => { off = true; };
   }, [restGet, year]);
 

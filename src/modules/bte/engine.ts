@@ -198,7 +198,7 @@ const MODULES: Record<string, string[]> = {
   ww: ['wastewater_etp', 'wastewater'],
   waste: ['waste_mgmt', 'solid_waste', 'waste'],
   refrigerant: ['refrigerant_ods'],
-  chemical: ['chemical_zdhc', 'chemical'],
+  chemical: ['chemical_zdhc', 'chemical', 'chemical_inventory'],
   commuting: ['commuting_logistics'],
 };
 export const MODULE_LABELS: Record<string, string> = {

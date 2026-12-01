@@ -23,11 +23,13 @@ import BaselineTargetEvaluation from './modules/BaselineTargetEvaluation';
 import LongTermStrategy from './modules/LongTermStrategy';
 import LicensePermitTracking from './modules/LicensePermitTracking';
 import LegalRequirementMonitoring from './modules/LegalRequirementMonitoring';
+import MrslRslMonitoring from './modules/MrslRslMonitoring';
 import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
 import HumanResource from './modules/HumanResource';
 import DocumentsModule from './modules/DocumentsModule';
 import CustomExcelExport from './modules/CustomExcelExport';
+import { UNIT_DIRECTORY as FACTORY_DIRECTORY } from './utils/unitDirectory';
 import {
   auth,
   firestoreRequest,
@@ -398,6 +400,7 @@ const MODULES = [
     icon: FileCheck,
     subModules: [
       { id: 'lp_tracking', label: 'License & Permit Tracking' },
+      { id: 'mrsl_rsl_monitoring', label: 'MRSL / RSL Monitoring' },
       { id: 'legal_main', label: 'Legal Requirement Monitoring' },
     ],
   },
@@ -3613,11 +3616,27 @@ const App: React.FC = () => {
 
           {activeModule === 'lp_tracking' && (
             <LicensePermitTracking
-              activeSubModule="lp_social"
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={user?.role || 'viewer'}
+              restGet={restGet}
+              restSet={restSet}
+              UNIT_DIRECTORY={FACTORY_DIRECTORY}
+              logoSrc="/epyllion-logo.png"
+            />
+          )}
+
+          {activeModule === 'mrsl_rsl_monitoring' && (
+            <MrslRslMonitoring
+              selectedUnit={factory}
+              unitFullName={UNIT_FULL_NAMES[factory] || factory}
+              selectedYear={year.toString()}
+              userRole={user?.role || 'viewer'}
+              restGet={restGet}
+              restSet={restSet}
+              UNIT_DIRECTORY={FACTORY_DIRECTORY}
+              logoSrc="/epyllion-logo.png"
             />
           )}
 
@@ -3627,15 +3646,22 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={user?.role || 'viewer'}
+              restGet={restGet}
+              restSet={restSet}
+              UNIT_DIRECTORY={FACTORY_DIRECTORY}
+              logoSrc="/epyllion-logo.png"
             />
           )}
 
           {activeModule === 'sus_summary_main' && (
             <SustainabilitySummary
+              activeSubModule={activeModule}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={user?.role || 'viewer'}
+              restGet={restGet}
+              restSet={restSet}
             />
           )}
 
