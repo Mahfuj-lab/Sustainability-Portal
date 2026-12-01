@@ -1572,7 +1572,7 @@ const KpiSpark: React.FC<{ data: number[]; color: string; c2: string; variant: '
   }, [sig]);
   const W = 240, H = 40, P = 4, cnt = data.length;
   if (!data.some(v => v > 0)) {
-    return <div className="h-9 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
+    return <div className="h-16 flex items-end" title="No monthly breakdown available yet"><div className="w-full border-t-2 border-dashed" style={{ borderColor: `${color}66` }} /></div>;
   }
   const min = Math.min(...data), max = Math.max(...data), range = max - min || 1;
   const pts = data.map((v, i) => [
@@ -1589,7 +1589,7 @@ const KpiSpark: React.FC<{ data: number[]; color: string; c2: string; variant: '
     <div className="relative"
       onMouseMove={e => { const r = e.currentTarget.getBoundingClientRect(); setHi(Math.max(0, Math.min(cnt - 1, Math.round(((e.clientX - r.left) / r.width) * (cnt - 1))))); }}
       onMouseLeave={() => setHi(null)}>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-9 block overflow-visible">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-16 block overflow-visible">
         <defs>
           <linearGradient id={`ks-a-${uid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity="0.45" /><stop offset="100%" stopColor={c2} stopOpacity="0" /></linearGradient>
           <linearGradient id={`ks-l-${uid}`} x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor={color} /><stop offset="100%" stopColor={c2} /></linearGradient>
@@ -1669,7 +1669,7 @@ const KpiCard: React.FC<{
     <div ref={ref} onMouseMove={onMove} onMouseLeave={onLeave}
       className="esg-fade-up group relative rounded-[22px] p-[1.5px] transition-transform duration-200 ease-out will-change-transform"
       style={{ animationDelay: `${index * 70}ms`, background: `linear-gradient(140deg, ${opt.color}, ${st.c2}66 45%, ${opt.color}30)`, boxShadow: `0 22px 44px -24px ${opt.color}aa, 0 0 0 1px ${opt.color}18` }}>
-      <div className="relative rounded-[21px] overflow-hidden p-3"
+      <div className="relative rounded-[21px] overflow-hidden p-6"
         style={{ background: dark ? `linear-gradient(150deg, ${opt.color}26, #0b1220 58%, ${st.c2}12)` : `linear-gradient(150deg, ${opt.color}1f, #ffffff 46%, ${st.c2}14)` }}>
         <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full blur-3xl opacity-40 group-hover:opacity-70 transition-opacity" style={{ background: opt.color }} />
         <div className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full blur-3xl opacity-20" style={{ background: st.c2 }} />
@@ -1693,7 +1693,7 @@ const KpiCard: React.FC<{
         </div>
         <div className="relative mt-3 flex items-end justify-between gap-2">
           <div className="min-w-0">
-            <p className={`text-xl font-extrabold tracking-tight tabular-nums truncate ${t.title}`} title={`${fmt(value, opt.decimals)} ${opt.unit}`}>{fmtSmart(shown, opt.decimals)}</p>
+            <p className={`text-3xl font-extrabold tracking-tight tabular-nums truncate ${t.title}`} title={`${fmt(value, opt.decimals)} ${opt.unit}`}>{fmtSmart(shown, opt.decimals)}</p>
             <p className={`text-[11px] font-semibold ${t.sub}`}>{opt.unit}</p>
           </div>
           {delta !== null && (
@@ -1702,7 +1702,7 @@ const KpiCard: React.FC<{
             </span>
           )}
         </div>
-        <div className="relative mt-2.5 h-9"><KpiSpark data={series} color={opt.color} c2={st.c2} variant={st.spark} decimals={opt.decimals} /></div>
+        <div className="relative mt-2.5 h-16"><KpiSpark data={series} color={opt.color} c2={st.c2} variant={st.spark} decimals={opt.decimals} /></div>
         <p className={`relative text-[9px] font-medium mt-1 ${t.sub}`}>Monthly trend • FY {year}{delta !== null ? ` • vs FY ${year - 1}` : ''}</p>
       </div>
     </div>
@@ -2271,14 +2271,14 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
         </div>
         {loading && !model ? (
-          <div className="mx-auto grid max-w-5xl grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="w-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {kpiSelection.map(id => (
-              <div key={id} className={`h-40 rounded-[22px] border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
+              <div key={id} className={`h-56 rounded-[22px] border esg-shimmer ${dark ? 'border-white/10' : 'border-slate-200'}`}
                 style={{ backgroundImage: `linear-gradient(90deg, ${dark ? 'rgba(255,255,255,.04), rgba(255,255,255,.10), rgba(255,255,255,.04)' : 'rgba(148,163,184,.12), rgba(148,163,184,.28), rgba(148,163,184,.12)'})` }} />
             ))}
           </div>
         ) : (
-          <div className="mx-auto grid max-w-5xl grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="w-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {kpiSelection.map((id, i) => {
               const opt = KPI_OPTIONS.find(o => o.id === id) || KPI_OPTIONS[0];
               return (
