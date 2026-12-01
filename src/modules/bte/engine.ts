@@ -59,9 +59,18 @@ export const PLAN_STATUSES = ['Implemented', 'Partially Implemented', 'In progre
 
 export interface Selection {
   resource: ResourceId; unitOpt: string; category: Category;
+  ghgScope: GhgScope;
   wasteType: typeof WASTE_TYPES[number]; wasteItem: string; waterSource: string;
   disposal: string; denom: 'Pcs' | 'Kg' | 'SAM';
 }
+export type GhgScope = 'total' | 'scope12' | 'scope1' | 'scope2' | 'scope3';
+export const GHG_SCOPES: { value: GhgScope; label: string }[] = [
+  { value: 'total', label: 'Total GHG (Scope 1 + 2 + 3)' },
+  { value: 'scope12', label: 'Scope 1 & 2 (Operational)' },
+  { value: 'scope1', label: 'Scope 1 (Direct Emissions)' },
+  { value: 'scope2', label: 'Scope 2 (Purchased Electricity)' },
+  { value: 'scope3', label: 'Scope 3 (Value Chain)' },
+];
 export interface Factors { grid_electricity: number; natural_gas: number; diesel: number; petrol_octane: number; cng: number }
 export const DEFAULT_FACTORS: Factors = { grid_electricity: 0.62, natural_gas: 2.02, diesel: 2.68, petrol_octane: 2.31, cng: 2.02 };
 export interface Customs { sources: string[]; wasteNon: string[]; wasteHaz: string[] }
@@ -177,6 +186,7 @@ export const monthRows = (payload: any): (any | null)[] => {
 // ============================================================
 export interface Bundle {
   elec: any; fuel: any; boiler: any; prod: any; water: any; ww: any; waste: any;
+  refrigerant: any; chemical: any; commuting: any;
   src: Record<string, 'firestore' | 'local' | 'legacy' | 'none'>;
 }
 const MODULES: Record<string, string[]> = {
@@ -187,10 +197,14 @@ const MODULES: Record<string, string[]> = {
   water: ['water_withdrawal', 'water'],
   ww: ['wastewater_etp', 'wastewater'],
   waste: ['waste_mgmt', 'solid_waste', 'waste'],
+  refrigerant: ['refrigerant_ods'],
+  chemical: ['chemical_zdhc', 'chemical'],
+  commuting: ['commuting_logistics'],
 };
 export const MODULE_LABELS: Record<string, string> = {
   elec: 'Electricity & Solar', fuel: 'NG / Diesel / Vehicles', boiler: 'Boiler & Generator',
   prod: 'Production & Operations', water: 'Water Withdrawal', ww: 'Wastewater & ETP', waste: 'Waste Management',
+  refrigerant: 'Refrigerant & ODS', chemical: 'Chemical Inventory', commuting: 'Commuting & Logistics',
 };
 
 const readLocal = (prefixes: string[], unit: string, year: number): any => {
@@ -204,7 +218,7 @@ const readLocal = (prefixes: string[], unit: string, year: number): any => {
 };
 
 export const loadBundle = async (unit: string, year: number, restGet?: InventoryRestGet): Promise<Bundle> => {
-  const bundle: Bundle = { elec: null, fuel: null, boiler: null, prod: null, water: null, ww: null, waste: null, src: {} };
+  const bundle: Bundle = { elec: null, fuel: null, boiler: null, prod: null, water: null, ww: null, waste: null, refrigerant: null, chemical: null, commuting: null, src: {} };
   await Promise.all(Object.keys(MODULES).map(async key => {
     let payload: any = null;
     let source: Bundle['src'][string] = 'none';
@@ -374,16 +388,52 @@ const denomMonth = (row: any, kind: DenomKind): number => {
   return pickMetric(row, /man.?power|worker|employee|headcount|staff/i, /total/i, /absent|leave|overtime|(^|[._])ot($|[._])|turnover|new|resign/i);
 };
 
+const refrigerantScope1 = (row: any, payload: any, year?: number): number => {
+  if (!row) return 0;
+  const explicitTotal = num(row.totalGhg ?? row.totalGhgEmission);
+  if (explicitTotal) return explicitTotal;
+  const gwp: Record<string, number> = { r22: 1810, r407c: 1774, r410a: 2088, r134a: 1430, r32: 675 };
+  try {
+    const factors = JSON.parse(window.localStorage.getItem('sustainability_factors_by_year') || '{}');
+    const yearFactors = year === undefined ? {} : factors[String(year)] || {};
+    Object.entries(yearFactors).forEach(([name, value]) => {
+      const factor = num(value);
+      if (factor > 0) gwp[name.toLowerCase().replace(/[^a-z0-9]/g, '')] = factor;
+    });
+  } catch {
+    // Keep documented GWP defaults when browser storage is unavailable.
+  }
+  const customRefs = Array.isArray(payload?.customRefs) ? payload.customRefs : [];
+  customRefs.forEach((ref: any) => {
+    if (ref?.name && num(ref.gwp) > 0) gwp[String(ref.name).toLowerCase().replace(/[^a-z0-9]/g, '')] = num(ref.gwp);
+  });
+  const values = isObj(row.values) ? row.values : {};
+  return Object.entries(values).reduce((total, [name, amount]) => {
+    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return total + num(amount) * (gwp[key] || 0);
+  }, 0);
+};
+
+const directScopeEmissions = (row: any, scope: 1 | 3): number => {
+  if (!row) return 0;
+  const matching = leaves(row).filter(({ path }) =>
+    new RegExp(`scope[\\s_.-]*${scope}.*(ghg|co2|emission)|(ghg|co2|emission).*scope[\\s_.-]*${scope}`, 'i').test(path)
+  );
+  const totals = matching.filter(({ path }) => /total|sum/i.test(path));
+  return sum(totals.length ? totals : matching);
+};
+
 // ============================================================
 // Series construction
 // ============================================================
 export interface YearSeries { actual: number[]; denom: number[] }
 export interface Ctx { factors: Factors; customs: Customs }
 
-export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx): YearSeries | null => {
+export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx, year?: number): YearSeries | null => {
   if (!b) return null;
   const rE = monthRows(b.elec), rF = monthRows(b.fuel), rB = monthRows(b.boiler);
   const rP = monthRows(b.prod), rW = monthRows(b.water), rWW = monthRows(b.ww), rWS = monthRows(b.waste);
+  const rR = monthRows(b.refrigerant), rC = monthRows(b.chemical), rCommute = monthRows(b.commuting);
   const f = ctx.factors;
   const kind = denominatorOf(sel);
   const pick = (v: { p: number; d: number }) => (sel.category === 'Domestic' ? v.d : v.p);
@@ -397,10 +447,18 @@ export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx): Ye
       case 'diesel': return pick(fu.diesel);
       case 'total_energy': return (e.p + e.d) * KWH_TO_MJ + (fu.ng.p + fu.ng.d) * M3_TO_MJ + (fu.diesel.p + fu.diesel.d) * L_TO_MJ;
       case 'ghg': {
-        const prodShare = e.p * f.grid_electricity + fu.ng.p * f.natural_gas + fu.diesel.p * f.diesel
-          + fu.vDiesel * f.diesel + fu.vCng * f.cng + fu.vOct * f.petrol_octane;
-        const domShare = e.d * f.grid_electricity + fu.ng.d * f.natural_gas + fu.diesel.d * f.diesel;
-        return sel.category === 'Domestic' ? domShare : prodShare;
+        const scope1 = (fu.ng.p + fu.ng.d) * f.natural_gas + (fu.diesel.p + fu.diesel.d) * f.diesel
+          + fu.vDiesel * f.diesel + fu.vCng * f.cng + fu.vOct * f.petrol_octane
+          + refrigerantScope1(rR[m], b.refrigerant, year)
+          + directScopeEmissions(rR[m], 1);
+        const scope2 = (e.p + e.d) * f.grid_electricity;
+        const scope3 = [rWS[m], rWW[m], rW[m], rP[m], rF[m], rB[m], rE[m], rC[m], rCommute[m]]
+          .reduce((total, row) => total + directScopeEmissions(row, 3), 0);
+        if (sel.ghgScope === 'scope1') return scope1;
+        if (sel.ghgScope === 'scope2') return scope2;
+        if (sel.ghgScope === 'scope3') return scope3;
+        if (sel.ghgScope === 'scope12') return scope1 + scope2;
+        return scope1 + scope2 + scope3;
       }
       case 'total_water': { const w = waterMonth(rW[m], 'All Sources', ctx.customs); return w.p + w.d; }
       case 'water_withdrawal': return pick(waterMonth(rW[m], sel.waterSource || 'All Sources', ctx.customs));

@@ -1121,7 +1121,7 @@ export const WaterWithdrawalForm = ({
 
       {/* ---------- Table ---------- */}
       <div className="wwf-scroll">
-        <table className="wwf-table">
+        <table className="inventory-compact-table wwf-table">
           <thead>
             <tr>
               <th rowSpan={2} className="wwf-month">

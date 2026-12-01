@@ -776,7 +776,7 @@ const RefrigerantOdsForm: React.FC<RefrigerantOdsFormProps> = ({ selectedUnit, s
 
       {/* Table */}
       <div className="max-h-[70vh] overflow-auto rounded-xl border border-slate-300 bg-white shadow-sm">
-        <table className="min-w-full border-separate border-spacing-0 text-sm">
+        <table className="inventory-compact-table min-w-full border-separate border-spacing-0 text-sm">
           <thead>
             <tr>
               {columns.map((col) => {

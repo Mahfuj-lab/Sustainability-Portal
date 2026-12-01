@@ -780,7 +780,7 @@ const stmtCode = (s: string): string => /^[HP]\d{3}[A-Za-z+]*/.exec(s)?.[0] ?? s
 // SMALL UI ATOMS
 // ============================================================
 const cellBase =
-  'w-full h-8 px-1.5 text-[11px] text-slate-800 bg-transparent border-0 rounded-none focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed disabled:text-slate-500';
+  'w-full h-8 max-w-[66px] px-1 text-xs text-center text-slate-800 bg-transparent border-0 rounded-none focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed disabled:text-slate-500';
 
 const BADGE_CLS: Record<AlertState, string> = {
   na: 'bg-slate-100 text-slate-500 border-slate-200',
@@ -1155,27 +1155,27 @@ const RowView = React.memo(function RowView({ row, index, columns, readOnly, tod
   return (
     <tr className="hover:bg-slate-50/70">
       <td
-        className="sticky left-0 z-10 bg-white border-b border-r border-slate-200 text-center text-[11px] font-semibold text-slate-600"
+        className="sticky left-0 z-10 bg-white border-b border-r border-slate-200 text-center align-middle justify-center items-center text-[11px] font-semibold text-slate-600"
         style={{ borderLeft: `4px solid ${STATE_BORDER[st.overall]}` }}
       >
         {index + 1}
       </td>
       {columns.map((col) => {
         const state = cellState(col);
-        const sticky = col.key === 'name' ? 'sticky left-[44px] z-10 shadow-[2px_0_0_0_#e2e8f0] ' : '';
+        const sticky = col.key === 'name' ? 'sticky left-[72px] z-10 shadow-[2px_0_0_0_#e2e8f0] ' : '';
         return (
           <td
             key={col.key}
-            className={`${sticky}${STATE_CELL_BG[state] || (col.key === 'name' ? 'bg-white' : '')} border-b border-r border-slate-200 p-0 align-middle`}
+            className={`${sticky}${STATE_CELL_BG[state] || (col.key === 'name' ? 'bg-white' : '')} border-b border-r border-slate-200 p-0 align-middle text-center justify-center items-center`}
           >
             {renderCell(col)}
           </td>
         );
       })}
-      <td className="border-b border-r border-slate-200 px-1.5 align-middle">
+      <td className="border-b border-r border-slate-200 px-1.5 align-middle text-center justify-center items-center">
         <StatusBadge state={st.overall} title={st.reasons.join('\n')} />
       </td>
-      <td className="border-b border-slate-200 text-center align-middle">
+      <td className="border-b border-slate-200 text-center align-middle justify-center items-center">
         {!readOnly && (
           <button
             type="button"
@@ -1225,7 +1225,7 @@ const SectionTable: React.FC<SectionTableProps> = ({ section, rows, tiers, readO
   );
   const tierRuns = useMemo(() => makeRuns(columns, (c) => c.tier), [columns]);
   const groupRuns = useMemo(() => makeRuns(columns, (c) => c.group), [columns]);
-  const totalWidth = 44 + columns.reduce((a, c) => a + c.width, 0) + 170 + 40;
+  const totalWidth = (columns.length + 3) * 72;
 
   const handleCell = useCallback(
     (id: string, key: string, value: CellValue) => onCell(section.id, id, key, value),
@@ -1236,33 +1236,33 @@ const SectionTable: React.FC<SectionTableProps> = ({ section, rows, tiers, readO
   return (
     <div>
       <div className="max-h-[68vh] overflow-auto border border-slate-300 rounded-lg bg-white">
-        <table className="border-separate border-spacing-0 text-[11px]" style={{ width: totalWidth, tableLayout: 'fixed' }}>
+        <table className="inventory-compact-table border-separate border-spacing-0 text-[11px]" style={{ width: totalWidth, tableLayout: 'fixed' }}>
           <colgroup>
-            <col style={{ width: 44 }} />
-            {columns.map((c) => <col key={c.key} style={{ width: c.width }} />)}
-            <col style={{ width: 170 }} />
-            <col style={{ width: 40 }} />
+            <col style={{ width: 72 }} />
+            {columns.map((c) => <col key={c.key} style={{ width: 72 }} />)}
+            <col style={{ width: 72 }} />
+            <col style={{ width: 72 }} />
           </colgroup>
           <thead>
             <tr>
-              <th rowSpan={3} className="sticky left-0 top-0 z-40 bg-slate-800 text-white border-b border-r border-slate-600 text-[10px] font-bold">SL No.</th>
+              <th rowSpan={3} className="sticky left-0 top-0 z-40 bg-slate-800 text-white border-b border-r border-slate-600 text-[10px] font-bold align-middle text-center justify-center items-center">SL No.</th>
               {tierRuns.map((r, i) => (
                 <th
                   key={`t${i}`} colSpan={r.span}
-                  className={`sticky z-30 h-7 border-b border-r border-white/30 text-[11px] font-extrabold tracking-widest ${TIER_STYLE[r.tier].headCls}`}
+                  className={`sticky z-30 h-7 border-b border-r border-white/30 text-[11px] font-extrabold tracking-widest align-middle text-center justify-center items-center ${TIER_STYLE[r.tier].headCls}`}
                   style={{ top: 0 }}
                 >
                   {r.label}
                 </th>
               ))}
-              <th rowSpan={3} className="sticky top-0 z-30 bg-slate-800 text-white border-b border-r border-slate-600 text-[10px] font-bold">Expiry / SDS Alert Status</th>
-              <th rowSpan={3} className="sticky top-0 z-30 bg-slate-800 text-white border-b border-slate-600" />
+              <th rowSpan={3} className="sticky top-0 z-30 bg-slate-800 text-white border-b border-r border-slate-600 text-[10px] font-bold align-middle text-center justify-center items-center">Expiry / SDS Alert Status</th>
+              <th rowSpan={3} className="sticky top-0 z-30 bg-slate-800 text-white border-b border-slate-600 align-middle text-center justify-center items-center" />
             </tr>
             <tr>
               {groupRuns.map((r, i) => (
                 <th
                   key={`g${i}`} colSpan={r.span}
-                  className={`sticky z-30 h-7 border-b border-r border-slate-300 text-[10px] font-bold px-1 ${TIER_STYLE[r.tier].groupCls}`}
+                  className={`sticky z-30 h-7 border-b border-r border-slate-300 text-[10px] font-bold px-1 align-middle text-center justify-center items-center ${TIER_STYLE[r.tier].groupCls}`}
                   style={{ top: 28 }}
                 >
                   {r.label}
@@ -1273,7 +1273,7 @@ const SectionTable: React.FC<SectionTableProps> = ({ section, rows, tiers, readO
               {columns.map((c) => (
                 <th
                   key={c.key}
-                  className={`sticky z-30 top-[56px] bg-slate-50 text-slate-700 border-b-2 border-r border-slate-300 px-1 py-1 text-[10px] font-semibold leading-tight align-bottom ${c.key === 'name' ? 'left-[44px] z-40 shadow-[2px_0_0_0_#e2e8f0]' : ''}`}
+                  className={`sticky z-30 top-[56px] bg-slate-50 text-slate-700 border-b-2 border-r border-slate-300 px-1 py-1 text-[10px] font-semibold leading-tight align-middle text-center justify-center items-center ${c.key === 'name' ? 'left-[72px] z-40 shadow-[2px_0_0_0_#e2e8f0]' : ''}`}
                   style={{ top: 56 }}
                 >
                   {c.label}

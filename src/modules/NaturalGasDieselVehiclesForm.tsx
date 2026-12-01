@@ -1001,7 +1001,7 @@ export default function NaturalGasDieselVehiclesForm({
       )}
 
       <div className="overflow-x-auto border border-slate-300 rounded-lg shadow-sm">
-        <table className="w-full text-sm text-left border-collapse">
+        <table className="inventory-compact-table w-full text-sm text-left border-collapse">
           <thead>
             <tr>
               <th rowSpan={2} className="px-2 py-2 sticky left-0 z-30 bg-slate-700 text-white border border-slate-600 w-28 min-w-[112px] text-center text-xs font-bold uppercase tracking-wider shadow-[2px_0_0_0_rgba(15,23,42,0.15)]">

@@ -719,7 +719,7 @@ export default function ProductionOperationsForm({
       )}
 
       <div className="overflow-x-auto border-2 border-slate-300 rounded-lg shadow-sm">
-        <table className="w-full text-sm text-left border-collapse">
+        <table className="inventory-compact-table w-full text-sm text-left border-collapse">
           <thead className="text-xs font-semibold">
             <tr>
               <th rowSpan={2} className="px-3 py-2 sticky left-0 bg-slate-200 text-slate-900 z-20 border border-slate-400 w-28 text-center font-bold uppercase tracking-wider">

@@ -4,8 +4,9 @@ import {
   Target, TrendingUp, Lock, Unlock, Plus, Trash2, Printer, FileSpreadsheet, RefreshCw, Users, Factory, Calculator, BarChart3,
 } from 'lucide-react';
 import type { InventoryRestGet, InventoryRestSet } from '../utils/inventoryDataEntry';
+import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 import {
-  MONTHS, YEARS, UNIT_NAMES, UNIT_CODES, RESOURCES, getResource, WATER_SOURCES, WASTE_TYPES, NONHAZ_ITEMS, HAZ_ITEMS,
+  MONTHS, YEARS, UNIT_NAMES, UNIT_CODES, RESOURCES, getResource, GHG_SCOPES, WATER_SOURCES, WASTE_TYPES, NONHAZ_ITEMS, HAZ_ITEMS,
   DISPOSAL_METHODS, DEFAULT_PROCESSES, PLAN_STATUSES, DEFAULT_FACTORS, MODULE_LABELS,
   loadBundle, buildSeries, withOverrides, baselineSummary, assess, yearlyReview, manpowerAverage, denominatorOf, denomLabel,
   fmt, fmtPct, fin, num, addYearsISO, yearsBetweenISO,
@@ -31,6 +32,7 @@ interface Profile {
 }
 interface Config {
   targetName: string; reviewFrequency: string; ltPct: string; duration: string; startDate: string; endDate: string;
+  shortTermStartYear: string; shortTermEndYear: string;
   plan: PlanRow[]; ovActual: (number | null)[]; ovDenom: (number | null)[]; customs: Customs;
 }
 
@@ -48,11 +50,12 @@ const td = 'px-2 py-1.5 text-xs text-gray-800 border-b border-gray-100 align-top
 
 const defaultSelection = (): Selection => ({
   resource: 'elec', unitOpt: 'kWh', category: 'Production', wasteType: 'All Waste', wasteItem: 'All Items',
-  waterSource: 'All Sources', disposal: 'Recycled / Reused', denom: 'Pcs',
+  ghgScope: 'total', waterSource: 'All Sources', disposal: 'Recycled / Reused', denom: 'Pcs',
 });
 const defaultConfig = (baseYear: number, name: string): Config => ({
   targetName: name, reviewFrequency: 'Annual', ltPct: '5', duration: '5',
   startDate: `${baseYear + 1}-01-01`, endDate: addYearsISO(`${baseYear + 1}-01-01`, 5),
+  shortTermStartYear: String(baseYear + 1), shortTermEndYear: String(baseYear + 1),
   plan: [blankPlan()], ovActual: Array(12).fill(null), ovDenom: Array(12).fill(null),
   customs: { sources: [], wasteNon: [], wasteHaz: [] },
 });
@@ -90,20 +93,19 @@ const devCls = (v: number | null) => (v === null ? 'text-gray-400' : v <= 0 ? 'b
 // ============================================================
 // MAIN COMPONENT
 // ============================================================
-const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUnit, unitFullName, selectedYear, userRole, restGet, restSet }) => {
+const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUnit, unitFullName, userRole, restGet, restSet }) => {
   const isGroup = !UNIT_CODES.includes(selectedUnit);
   const canEdit = userRole !== 'viewer';
   const isSuper = userRole === 'super_admin';
 
   // ---------- control bar state ----------
   const [unit, setUnit] = useState(isGroup ? UNIT_CODES[0] : selectedUnit);
-  const [assessYear, setAssessYear] = useState(Number(selectedYear) || new Date().getFullYear());
-  const [baseYear, setBaseYear] = useState((Number(selectedYear) || new Date().getFullYear()) - 1);
+  const [assessYear, setAssessYear] = useState(2025);
+  const [baseYear, setBaseYear] = useState(2024);
   const [mode, setMode] = useState<Mode>(activeSubModule === 'bte_absolute' ? 'Absolute' : 'Normalized');
   const [sel, setSel] = useState<Selection>(defaultSelection());
   useEffect(() => { setMode(activeSubModule === 'bte_absolute' ? 'Absolute' : 'Normalized'); }, [activeSubModule]);
   useEffect(() => { if (!isGroup) setUnit(selectedUnit); }, [selectedUnit, isGroup]);
-  useEffect(() => { const y = Number(selectedYear); if (y) { setAssessYear(y); setBaseYear(y - 1); } }, [selectedYear]);
 
   const def = getResource(sel.resource);
   const patch = (p: Partial<Selection>) => setSel(s => ({ ...s, ...p }));
@@ -117,6 +119,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
 
   // ---------- inventory bundles (live) ----------
   const reviewYears = useMemo(() => Array.from({ length: 7 }, (_, k) => baseYear + k), [baseYear]);
+  const inventoryYears = useMemo(() => [...new Set([...reviewYears, assessYear])], [reviewYears, assessYear]);
   const [bundles, setBundles] = useState<Record<number, Bundle>>({});
   const [tick, setTick] = useState(0);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
@@ -126,12 +129,12 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    Promise.all(reviewYears.map(async y => [y, await loadBundle(unit, y, restGet)] as const)).then(res => {
+    Promise.all(inventoryYears.map(async y => [y, await loadBundle(unit, y, restGet)] as const)).then(res => {
       if (cancelled) return;
       setBundles(Object.fromEntries(res)); setSyncedAt(new Date()); setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [unit, reviewYears, restGet, tick]);
+  }, [unit, inventoryYears, restGet, tick]);
 
   useEffect(() => {
     let t: number | undefined;
@@ -156,8 +159,12 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
 
   // ---------- profile (factory info + teams) ----------
   const profileKey = `bte_profile_${safeKey(unit)}`;
+  const unitInfo = UNIT_DIRECTORY[unit];
+  const defaultFactoryName = unitInfo?.fullName || UNIT_NAMES[unit] || unitFullName;
+  const defaultFactoryAddress = unitInfo?.address || '';
+  const defaultFactoryProcesses = unitInfo?.processes || DEFAULT_PROCESSES;
   const [profile, setProfile] = useState<Profile>({
-    factoryName: UNIT_NAMES[unit] || unitFullName, address: '', type: '', manpower: '', processes: [], customProcesses: [], advisory: [blankMember()], implementation: [blankMember()],
+    factoryName: defaultFactoryName, address: defaultFactoryAddress, type: '', manpower: '', processes: defaultFactoryProcesses, customProcesses: [], advisory: [blankMember()], implementation: [blankMember()],
   });
   const [profileLoaded, setProfileLoaded] = useState(false);
   useEffect(() => {
@@ -168,17 +175,23 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
       doc = doc || readLS(profileKey);
       if (off) return;
       setProfile({
-        factoryName: UNIT_NAMES[unit] || unitFullName, address: '', type: '', manpower: '', processes: [], customProcesses: [],
-        advisory: [blankMember()], implementation: [blankMember()], ...(doc || {}),
+        type: '', manpower: '',
+        customProcesses: [],
+        advisory: [blankMember()], implementation: [blankMember()],
+        ...(doc || {}),
+        factoryName: doc?.factoryName || defaultFactoryName,
+        address: doc?.address || defaultFactoryAddress,
+        processes: Array.isArray(doc?.processes) && doc.processes.length ? doc.processes : defaultFactoryProcesses,
       });
       setProfileLoaded(true);
     })();
     return () => { off = true; };
-  }, [unit, profileKey, restGet, unitFullName]);
+  }, [unit, profileKey, restGet, defaultFactoryName, defaultFactoryAddress, defaultFactoryProcesses]);
 
   // ---------- target config (per unit/base-year/resource/selection/mode) ----------
-  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.unitOpt}`);
-  const autoName = `${def.usesCategory ? sel.category + ' ' : ''}${def.label} ${mode === 'Normalized' ? 'Intensity' : 'Absolute'} Reduction Target`;
+  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.ghgScope}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.unitOpt}`);
+  const ghgScopeLabel = GHG_SCOPES.find(scope => scope.value === sel.ghgScope)?.label;
+  const autoName = `${sel.resource === 'ghg' ? `${ghgScopeLabel} ` : def.usesCategory ? `${sel.category} ` : ''}${def.label} ${mode === 'Normalized' ? 'Intensity' : 'Absolute'} Reduction Target`;
   const [cfg, setCfg] = useState<Config>(defaultConfig(baseYear, autoName));
   const [cfgLoaded, setCfgLoaded] = useState(false);
   const [saveState, setSaveState] = useState('');
@@ -231,13 +244,13 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const ctx = useMemo(() => ({ factors, customs: cfg.customs }), [factors, cfg.customs]);
   const [unlocked, setUnlocked] = useState(false);
   useEffect(() => { setUnlocked(false); }, [targetKey]);
-  const rawBase = useMemo(() => buildSeries(bundles[baseYear], sel, ctx), [bundles, baseYear, sel, ctx]);
+  const rawBase = useMemo(() => buildSeries(bundles[baseYear], sel, ctx, baseYear), [bundles, baseYear, sel, ctx]);
   const baseSeries: YearSeries | null = useMemo(() => withOverrides(rawBase, { actual: cfg.ovActual, denom: cfg.ovDenom }), [rawBase, cfg.ovActual, cfg.ovDenom]);
   const seriesByYear = useMemo(() => {
     const o: Record<number, YearSeries | null> = {};
-    reviewYears.forEach(y => { o[y] = y === baseYear ? baseSeries : buildSeries(bundles[y], sel, ctx); });
+    inventoryYears.forEach(y => { o[y] = y === baseYear ? baseSeries : buildSeries(bundles[y], sel, ctx, y); });
     return o;
-  }, [reviewYears, bundles, sel, ctx, baseYear, baseSeries]);
+  }, [inventoryYears, bundles, sel, ctx, baseYear, baseSeries]);
   const bs = useMemo(() => baselineSummary(baseSeries, mode), [baseSeries, mode]);
 
   const ltPct = num(cfg.ltPct), duration = num(cfg.duration);
@@ -404,7 +417,9 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const targetRows: [string, string][] = [
     ['Target Name', cfg.targetName], ['Target Type', mode], ['Normalized Matrix', mode === 'Normalized' ? `${def.usesCategory && sel.category === 'Domestic' ? 'Manpower (Per Person)' : sel.denom}` : 'N/A (Absolute)'],
     ['Base Year', String(baseYear)], ['Long-Term Target', `${cfg.ltPct}% reduction`], ['Target Duration', `${cfg.duration} years`],
-    ['Target Start / End', `${cfg.startDate} → ${cfg.endDate}`], ['Short-Term Yearly Reduction', `${yearlyPct.toFixed(2)}%`],
+    ['Long-Term Target Timeline', `${cfg.startDate} → ${cfg.endDate}`],
+    ['Short-Term Target Timeline', `${cfg.shortTermStartYear} → ${cfg.shortTermEndYear}`],
+    ['Short-Term Yearly Reduction', `${yearlyPct.toFixed(2)}%`],
     [`Baseline KPI (${kpiUnit})`, fmt(bs.kpi)], ['Target Final KPI', fmt(targetFinal)], ['Review Frequency', cfg.reviewFrequency],
   ];
   const KV: React.FC<{ rows: [string, string][] }> = ({ rows }) => (
@@ -463,7 +478,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Unit"><Sel value={unit} onChange={unitDirty} options={UNIT_CODES} /></Field>
           <Field label="Base Year"><Sel value={String(baseYear)} onChange={v => setBaseYear(Number(v))} options={YEARS.map(String)} /></Field>
-          <Field label="Assessment Year"><Sel value={String(assessYear)} onChange={v => setAssessYear(Number(v))} options={YEARS.filter(y => y > baseYear).map(String)} /></Field>
+          <Field label="Assessment Year"><Sel value={String(assessYear)} onChange={v => setAssessYear(Number(v))} options={YEARS.map(String)} /></Field>
           <Field label="Target Mode">
             <div className="flex rounded-lg border border-gray-300 overflow-hidden">
               {(['Normalized', 'Absolute'] as Mode[]).map(m => (
@@ -501,9 +516,13 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
             </Field>
           )}
           {def.usesCategory && (
-            <Field label={def.water ? 'Usage Category' : 'Category'}>
-              <Sel value={sel.category} onChange={v => patch({ category: v as any })}
-                options={sel.resource === 'wastewater' ? ['Domestic', 'Production'] : def.water ? ['Production', 'Domestic'] : ['Production', 'Domestic']} />
+            <Field label={sel.resource === 'ghg' ? 'GHG Scope' : def.water ? 'Usage Category' : 'Category'}>
+              {sel.resource === 'ghg'
+                ? <select className={inputCls} value={sel.ghgScope} onChange={e => patch({ ghgScope: e.target.value as Selection['ghgScope'] })}>
+                  {GHG_SCOPES.map(scope => <option key={scope.value} value={scope.value}>{scope.label}</option>)}
+                </select>
+                : <Sel value={sel.category} onChange={v => patch({ category: v as any })}
+                  options={sel.resource === 'wastewater' ? ['Domestic', 'Production'] : def.water ? ['Production', 'Domestic'] : ['Production', 'Domestic']} />}
             </Field>
           )}
           {mode === 'Normalized' && (
@@ -530,7 +549,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
         <div className="mt-4">
           <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-1">Factory Processes</span>
           <div className="flex flex-wrap gap-2">
-            {[...DEFAULT_PROCESSES, ...profile.customProcesses].map(p => {
+            {[...new Set([...defaultFactoryProcesses, ...DEFAULT_PROCESSES, ...profile.customProcesses])].map(p => {
               const on = profile.processes.includes(p);
               return <button key={p} disabled={!canEdit} onClick={() => setP({ processes: on ? profile.processes.filter(x => x !== p) : [...profile.processes, p] })}
                 className={`rounded-full border px-3 py-1 text-xs font-semibold ${on ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>{p}</button>;
@@ -570,9 +589,14 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
           <Field label="Target Duration (Years)"><input className={inputCls} inputMode="decimal" disabled={!canEdit} value={cfg.duration} onChange={e => durationEdit(e.target.value)} /></Field>
           <Field label="Start Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.startDate} onChange={e => startEdit(e.target.value)} /></Field>
           <Field label="End Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.endDate} onChange={e => endEdit(e.target.value)} /></Field>
+          <Field label="Short-Term Start Year"><input type="number" className={inputCls} disabled={!canEdit} value={cfg.shortTermStartYear} onChange={e => setC({ shortTermStartYear: e.target.value })} /></Field>
+          <Field label="Short-Term End Year"><input type="number" className={inputCls} disabled={!canEdit} value={cfg.shortTermEndYear} onChange={e => setC({ shortTermEndYear: e.target.value })} /></Field>
         </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          {[['Baseline KPI', `${fmt(bs.kpi)} ${kpiUnit}`], ['Target Final KPI', `${fmt(targetFinal)} ${kpiUnit}`], ['Short-Term Yearly Reduction', `${yearlyPct.toFixed(2)} % / year`]].map(([k, v]) => (
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {[['Baseline KPI', `${fmt(bs.kpi)} ${kpiUnit}`], ['Target Final KPI', `${fmt(targetFinal)} ${kpiUnit}`],
+            ['Long-Term Timeline', `${cfg.startDate} → ${cfg.endDate}`],
+            ['Short-Term Timeline', `${cfg.shortTermStartYear} → ${cfg.shortTermEndYear}`],
+            ['Short-Term Yearly Reduction', `${yearlyPct.toFixed(2)} % / year`]].map(([k, v]) => (
             <div key={k} className="rounded-lg border border-emerald-200 bg-gradient-to-br from-emerald-50 to-cyan-50 px-4 py-3">
               <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">{k}</div><div className="text-lg font-bold text-gray-800">{v}</div>
             </div>))}

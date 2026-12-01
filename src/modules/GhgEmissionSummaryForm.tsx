@@ -973,7 +973,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
 
       {/* ---------------------------- Table ---------------------------- */}
       <div className="max-h-[72vh] overflow-auto rounded-xl border border-slate-300 bg-white shadow-sm">
-        <table className="min-w-full border-separate border-spacing-0">
+        <table className="inventory-compact-table min-w-full border-separate border-spacing-0">
           <thead>
             <tr>
               <th

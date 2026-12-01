@@ -898,7 +898,7 @@ export default function PurchaseElectricitySolarForm({
 
       {/* Table */}
       <div className="overflow-x-auto border border-slate-300 rounded-xl shadow-sm">
-        <table className="w-full text-sm text-left border-separate border-spacing-0">
+        <table className="inventory-compact-table w-full text-sm text-left border-separate border-spacing-0">
           <thead>
             {/* Row 1 — section bands */}
             <tr>

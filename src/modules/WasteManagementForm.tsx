@@ -1082,7 +1082,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
 
       {/* Table */}
       <div className="max-h-[70vh] overflow-auto rounded-xl border border-slate-200">
-        <table className="min-w-max border-separate border-spacing-0 text-xs">
+        <table className="inventory-compact-table min-w-max border-separate border-spacing-0 text-xs">
           <thead>
             <tr>
               <th
