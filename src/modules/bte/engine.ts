@@ -294,13 +294,34 @@ const elecMonth = (row: any) => {
 const NG_RE = /(^|[._])(boiler)?ng(values|[_\d[.]|$)|natural.?gas/i;
 const DIESEL_RE = /diesel/i;
 const VEH_RE = /veh/i;
-const fuelMonth = (pr: any, bo: any) => {
+const sumStoredNumbers = (value: any): number => {
+  if (Array.isArray(value)) return value.reduce((total, item) => total + num(item), 0);
+  if (isObj(value)) return Object.values(value).reduce((total, item) => total + num(item), 0);
+  return num(value);
+};
+const fuelMonth = (pr: any, bo: any, elec: { p: number; d: number }) => {
+  const ngMeters = sumStoredNumbers(pr?.ngValues);
+  const boilerNg = sumStoredNumbers(bo?.ngValues);
   const ngP = pr ? split(pr, p => NG_RE.test(p) && !/cng|veh/i.test(p)) : { p: 0, d: 0 };
   const ngB = bo ? split(bo, p => NG_RE.test(p) && !/cng|veh/i.test(p)) : { p: 0, d: 0 };
-  const dP = pr ? split(pr, p => DIESEL_RE.test(p) && !VEH_RE.test(p)) : { p: 0, d: 0 };
-  const dB = bo ? split(bo, p => DIESEL_RE.test(p) && !VEH_RE.test(p)) : { p: 0, d: 0 };
-  const ng = ngP.p + ngP.d > 0 ? ngP : ngB;
-  const diesel = dP.p + dP.d > 0 ? dP : dB;
+  const ng = ngMeters || boilerNg
+    ? { p: ngMeters || boilerNg, d: 0 }
+    : ngP.p + ngP.d > 0 ? ngP : ngB;
+
+  const generatorDiesel = sumStoredNumbers(pr?.genDieselValues);
+  const boilerDiesel = sumStoredNumbers(pr?.boilerDieselValues) || sumStoredNumbers(bo?.boilerDieselValues);
+  const exactDiesel = generatorDiesel + boilerDiesel;
+  const dieselLeaves = (pr ? leaves(pr) : []).concat(bo ? leaves(bo) : [])
+    .filter(({ path }) => DIESEL_RE.test(path) && !VEH_RE.test(path) && !/(mj|bdt|tk|cost|price|percent|efficiency)/i.test(path));
+  const fallbackDiesel = sum(dieselLeaves.filter(({ path }) => /total.*diesel|diesel.*total/i.test(path)));
+  const generator = generatorDiesel || (exactDiesel ? 0 : fallbackDiesel);
+  const boiler = boilerDiesel || (exactDiesel ? 0 : Math.max(sum(dieselLeaves) - generator, 0));
+  const generatorTotal = generatorDiesel || generator;
+  const electricityTotal = elec.p + elec.d;
+  const domesticShare = electricityTotal > 0 ? elec.d / electricityTotal : 0;
+  const diesel = exactDiesel || generator || boiler
+    ? { p: generatorTotal * (1 - domesticShare) + boiler, d: generatorTotal * domesticShare }
+    : split(pr, p => DIESEL_RE.test(p) && !VEH_RE.test(p));
   const vl = pr ? leaves(pr) : [];
   return {
     ng, diesel,
@@ -320,6 +341,40 @@ const SRC_RE: Record<string, RegExp> = {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const waterMonth = (row: any, source: string, customs: Customs) => {
   if (!row) return { p: 0, d: 0 };
+  const sumField = (field: string) => sumStoredNumbers(row[field]);
+  const municipalTotal = sumField('municipal');
+  const groundTotal = sumField('ground');
+  const municipalDomestic = num(row.mDomestic);
+  const municipalProduction = num(row.mProduction);
+  const groundDomestic = num(row.gDomestic);
+  const groundProduction = num(row.gProduction);
+  const hasExactSplit = municipalDomestic + municipalProduction + groundDomestic + groundProduction > 0;
+  if (source === 'Municipal Water' && (municipalTotal || hasExactSplit)) {
+    return {
+      p: municipalProduction || Math.max(municipalTotal - municipalDomestic, 0),
+      d: municipalDomestic,
+    };
+  }
+  if (source === 'Ground Water' && (groundTotal || hasExactSplit)) {
+    return {
+      p: groundProduction || Math.max(groundTotal - groundDomestic, 0),
+      d: groundDomestic,
+    };
+  }
+  if (source === 'Rain Water' && ('rainCollect' in row || 'rainUse' in row)) {
+    return { p: num(row.rainCollect), d: 0 };
+  }
+  if (source === 'Gray Water' && ('reuse' in row || 'condensate' in row)) {
+    return { p: sumField('reuse') + num(row.condensate), d: 0 };
+  }
+  if (source === 'All Sources' && (municipalTotal || groundTotal || hasExactSplit)) {
+    return {
+      p: (municipalProduction || Math.max(municipalTotal - municipalDomestic, 0))
+        + (groundProduction || Math.max(groundTotal - groundDomestic, 0))
+        + num(row.rainCollect) + sumField('surface') + sumField('surfaceWater'),
+      d: municipalDomestic + groundDomestic,
+    };
+  }
   const ls = leaves(row).filter(l => !/recycl|reuse|reclaim|condensate/i.test(l.path) || /gr[ae]y/i.test(l.path));
   const known = [...Object.values(SRC_RE), ...customs.sources.map(s => new RegExp(escapeRe(s), 'i'))];
   const pred = (path: string) => {
@@ -347,6 +402,13 @@ const ITEM_RE: Record<string, RegExp> = {
   'Electronics Waste (E-Waste)': /electronic|e.?waste/i, 'Electrical Waste': /electrical/i,
   'Chemical Drum': /chem|drum/i, 'Burn Oil / Used Oil': /oil/i, 'ETP Sludge': /sludge|etp/i,
 };
+const ITEM_ID_RE: Record<string, RegExp> = {
+  'Textile Waste / Jhut': /^textile_1$/i,
+  Carton: /^othernonhaz_carton$/i,
+  'Plastic / Poly': /^plastic_/i,
+  'Electronics Waste (E-Waste)': /^electronics_/i,
+  'Chemical Drum': /^chemdrum_/i,
+};
 const NONHAZ_PFX = /^(textile|plastic|othernonhaz|carton|paper|metal|food|jhut|nonhaz)/i;
 const HAZ_PFX = /^(electronics|electrical|chemdrum|hazother|etp|sludge|oil|burn|chemical|haz)/i;
 const NONHAZ_GROUPS = ['textile', 'plastic', 'othernonhaz'];
@@ -365,6 +427,7 @@ const wasteMonth = (row: any, payload: any, sel: Selection, customs: Customs, mo
 
   const itemRe = sel.wasteItem && !/^All/.test(sel.wasteItem)
     ? (ITEM_RE[sel.wasteItem] || new RegExp(escapeRe(sel.wasteItem), 'i')) : null;
+  const itemIdRe = sel.wasteItem && !/^All/.test(sel.wasteItem) ? ITEM_ID_RE[sel.wasteItem] : null;
   let total = 0; let classified = false;
   ls.forEach(l => {
     const seg = l.path.split(/[.[]/)[0];
@@ -378,10 +441,10 @@ const wasteMonth = (row: any, payload: any, sel: Selection, customs: Customs, mo
     classified = true;
     if (sel.wasteType === 'Non-Hazardous Waste' && kind !== 'non') return;
     if (sel.wasteType === 'Hazardous Waste' && kind !== 'haz') return;
-    if (itemRe && !itemRe.test(`${id} ${cm?.label || ''}`)) return;
+    if (itemIdRe ? !itemIdRe.test(id) : itemRe && !itemRe.test(`${id} ${cm?.label || ''}`)) return;
     total += l.value;
   });
-  if (!classified && !itemRe) {
+  if (!classified && !itemRe && !itemIdRe) {
     const haz = num(row.dashboardHazardous); const non = num(row.dashboardNonHazardous);
     if (mode === 'recycled') return num(row.dashboardRecycled ?? row.sum_rec);
     if (sel.wasteType === 'Hazardous Waste') return haz;
@@ -465,7 +528,7 @@ export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx, yea
 
   const actual = MONTHS.map((_, m) => {
     const e = elecMonth(rE[m]);
-    const fu = fuelMonth(rF[m], rB[m]);
+    const fu = fuelMonth(rF[m], rB[m], e);
     switch (sel.resource) {
       case 'elec': return pick(e);
       case 'ng': return pick(fu.ng);
@@ -574,7 +637,7 @@ export interface YearReviewRow {
 }
 export const yearlyReview = (
   mode: Mode, baseYear: number, count: number, base: YearSeries | null,
-  seriesByYear: Record<number, YearSeries | null>, yearlyPct: number, duration: number,
+  seriesByYear: Record<number, YearSeries | null>, yearlyPct: number, duration: number, reductionStartYear = baseYear + 1,
 ): YearReviewRow[] => {
   const bs = baselineSummary(base, mode);
   const out: YearReviewRow[] = [];
@@ -585,7 +648,8 @@ export const yearlyReview = (
       continue;
     }
     const a = assess(mode, base, seriesByYear[year] || null).total;
-    const steps = Math.min(k, duration > 0 ? duration : k);
+    const elapsedYears = Math.max(0, year - reductionStartYear + 1);
+    const steps = Math.min(elapsedYears, duration > 0 ? duration : elapsedYears);
     const factor = 1 - (yearlyPct * steps) / 100;
     const baseRef = a?.baseKpi ?? null;
     const target = baseRef !== null ? fin(baseRef * factor) : null;

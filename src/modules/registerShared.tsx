@@ -267,6 +267,9 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
   const versionRef = useRef(0);
   const conflictRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pageEditingRef = useRef(false);
+  const hasUnsavedEditRef = useRef(false);
+  const editBaseline = useRef<string | null>(null);
 
   const writeLocal = useCallback((pending: boolean) => {
     try {
@@ -275,13 +278,15 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
     } catch { return false; }
   }, [lsKey]);
 
-  const flush = useCallback((force = false, overwrite = false): Promise<void> => {
+  const flush = useCallback((force = false, overwrite = false): Promise<boolean> => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
-    const task = async () => {
-      if (o.readOnly || (!force && !dirtyRef.current)) return;
-      if (conflictRef.current && !overwrite) { setStatus('conflict'); return; }
+    const task = async (): Promise<boolean> => {
+      if (o.readOnly) return false;
+      if (!force && (pageEditingRef.current || hasUnsavedEditRef.current)) return false;
+      if (!force && !dirtyRef.current) return true;
+      if (conflictRef.current && !overwrite) { setStatus('conflict'); return false; }
       const localOk = writeLocal(true);
-      if (!o.restSet) { setStatus('local'); return; }
+      if (!o.restSet) { setStatus('local'); return false; }
       const version = versionRef.current;
       const snapshot = docRef.current;
       setStatus('saving');
@@ -291,7 +296,7 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
           if (remote?.updatedAt && remote.updatedAt !== baseRef.current) {
             conflictRef.current = true;
             setStatus('conflict');
-            return;
+            return false;
           }
         }
         const updatedAt = new Date().toISOString();
@@ -309,14 +314,16 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
           writeLocal(true);      // newer edits are waiting for their own timer
           setStatus('unsaved');
         }
+        return true;
       } catch (e) {
         console.error(`Cloud save failed for ${docId}`, e);
         setStatus('error');
         if (!localOk) setNotice('Could not save to the cloud OR to this browser. Keep this tab open and try Save Data again.');
+        return false;
       }
     };
     const next = (writeQueues.get(docId) || Promise.resolve()).then(task);
-    writeQueues.set(docId, next);
+    writeQueues.set(docId, next.then(() => undefined));
     return next;
   }, [o, docId, writeLocal]);
 
@@ -324,6 +331,52 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => { void flush(); }, AUTOSAVE_DELAY_MS);
   }, [flush]);
+
+  const saveNow = useCallback(async () => {
+    const saved = await flush(true);
+    if (saved) {
+      hasUnsavedEditRef.current = false;
+      editBaseline.current = JSON.stringify({ data: docRef.current, base: baseRef.current, pending: false });
+    }
+    return saved;
+  }, [flush]);
+
+  useEffect(() => {
+    const onEditingChange = (event: Event) => {
+      const editing = (event as CustomEvent<boolean>).detail === true;
+      if (editing && !pageEditingRef.current) {
+        editBaseline.current = JSON.stringify({ data: docRef.current, base: baseRef.current, pending: false });
+      }
+      pageEditingRef.current = editing;
+    };
+    const onCancel = (event: Event) => {
+      const request = (event as CustomEvent<{ restore: Array<() => void> }>).detail;
+      const baseline = editBaseline.current;
+      if (!request || !baseline) return;
+      request.restore.push(() => {
+        try { localStorage.setItem(lsKey, baseline); }
+        catch (storageError) { console.error(`Failed to restore register draft "${lsKey}"`, storageError); }
+        if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+        dirtyRef.current = false;
+        hasUnsavedEditRef.current = false;
+        pageEditingRef.current = false;
+      });
+    };
+    const onSaveRequest = (event: Event) => {
+      const request = (event as CustomEvent<{ promises: Promise<boolean>[] }>).detail;
+      if (request && !o.readOnly && status !== 'loading' && status !== 'blocked') {
+        request.promises.push(saveNow());
+      }
+    };
+    window.addEventListener('portal-page-editing-changed', onEditingChange);
+    window.addEventListener('portal-page-cancel', onCancel);
+    window.addEventListener('portal-save-request', onSaveRequest);
+    return () => {
+      window.removeEventListener('portal-page-editing-changed', onEditingChange);
+      window.removeEventListener('portal-page-cancel', onCancel);
+      window.removeEventListener('portal-save-request', onSaveRequest);
+    };
+  }, [lsKey, o.readOnly, saveNow, status]);
 
   // ---------- LOAD ----------
   useEffect(() => {
@@ -419,6 +472,7 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
     docRef.current = next;
     setDoc(next);
     if (o.readOnly) return;            // viewers may tick rows for printing, but nothing is saved
+    if (pageEditingRef.current) hasUnsavedEditRef.current = true;
     dirtyRef.current = true;
     versionRef.current += 1;
     writeLocal(true);                  // instant local auto-save
@@ -441,7 +495,7 @@ export function useRegister<R extends BaseRow, M extends BaseMeta>(opts: Options
       change(d => ({ ...d, rows: d.rows.map(r => (r.id === id ? { ...r, selected } : r)) }), false),
     toggleAll: (selected: boolean) =>
       change(d => ({ ...d, rows: d.rows.map(r => ({ ...r, selected })) }), false),
-    saveNow: () => flush(true),
+    saveNow,
     overwriteCloud: () => flush(true, true),
     reload: () => {
       if (conflictRef.current) {

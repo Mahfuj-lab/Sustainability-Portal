@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Plus, Trash2, Save, CheckCircle2, Factory, Layers, Download, Building2, Users,
   Camera, Link2, MapPin, Stethoscope, Flame, Clock, Wallet, Award, Search, Droplets,
@@ -116,6 +116,7 @@ const DEFAULT_COMMITTEES = [
 interface AreaDef { key: string; label: string; prod: boolean; inTotal?: boolean; }
 const DEFAULT_AREAS: AreaDef[] = [
   { key: 'knitting', label: 'Knitting', prod: true },
+  { key: 'weaving', label: 'Weaving', prod: true },
   { key: 'dyeing', label: 'Dyeing', prod: true },
   { key: 'washing', label: 'Washing', prod: true },
   { key: 'printing', label: 'Printing', prod: true },
@@ -141,6 +142,11 @@ const LEGACY_AREA_KEYS: Record<string, string> = {
   cutting: 'cutArea', sewing: 'sewArea', finishing: 'finishArea', warehouse: 'warehouseArea',
   fabricsStore: 'fabricsWHArea', finishedGoodsStore: 'finishedWHArea', accessoriesStore: 'accWHArea',
   workerDining: 'diningArea', utility: 'utilityArea',
+};
+const AREA_PROCESS: Record<string, string> = {
+  knitting: 'knitting', weaving: 'weaving', dyeing: 'dyeing', washing: 'washing',
+  printing: 'printing', embroidery: 'embroidery', cutting: 'cutting', sewing: 'sewing',
+  finishing: 'finishing',
 };
 
 // ============================================================
@@ -241,17 +247,25 @@ const normBasic = (raw: any) => {
   };
 };
 
-const normPremises = (raw: any) => {
+const normPremises = (raw: any, processes: string[] = []) => {
   const r = obj(raw);
   const p = obj(r.premises);
+  const activeProcesses = new Set(processes.map(process => process.trim().toLowerCase()));
+  const relevantAreas = DEFAULT_AREAS.filter(area => {
+    const process = AREA_PROCESS[area.key];
+    return !process || activeProcesses.has(process);
+  });
   let areas: any[];
   if (Array.isArray(r.areas)) {
-    areas = r.areas.map((a: any) => ({
+    areas = r.areas.filter((a: any) => {
+      const process = AREA_PROCESS[obj(a).key];
+      return obj(a).custom || !process || activeProcesses.has(process);
+    }).map((a: any) => ({
       id: obj(a).id || uid(), key: obj(a).key || '', label: obj(a).label || '', sft: obj(a).sft ?? '',
       prod: !!obj(a).prod, inTotal: obj(a).inTotal !== false, custom: !!obj(a).custom,
     }));
   } else {
-    areas = DEFAULT_AREAS.map(d => {
+    areas = relevantAreas.map(d => {
       const legacy = p[LEGACY_AREA_KEYS[d.key]];
       return {
         id: `area_${d.key}`, key: d.key, label: d.label, sft: hasVal(legacy) ? String(legacy) : '',
@@ -676,29 +690,29 @@ const PhotoSlot: React.FC<{
         )}
         {!disabled && (
           <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-1.5 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-100 transition md:opacity-0 md:group-hover:opacity-100">
-            <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white">
+            <button type="button" disabled={disabled || busy} onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white disabled:opacity-50">
               <Upload size={12} /> Upload
             </button>
-            <button type="button" onClick={() => setUrlMode(v => !v)} className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white">
+            <button type="button" disabled={disabled} onClick={() => setUrlMode(v => !v)} className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white disabled:opacity-50">
               <Link2 size={12} /> Link URL
             </button>
             {photo.src && (
-              <button type="button" onClick={() => onChange({ src: '' })} className="inline-flex items-center gap-1 rounded-lg bg-rose-500/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500">
+              <button type="button" disabled={disabled} onClick={() => onChange({ src: '' })} className="inline-flex items-center gap-1 rounded-lg bg-rose-500/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50">
                 <Trash2 size={12} /> Clear
               </button>
             )}
           </div>
         )}
-        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => handleFile(e.target.files?.[0])} />
+        <input ref={fileRef} type="file" accept="image/*" disabled={disabled} className="hidden" onChange={e => handleFile(e.target.files?.[0])} />
       </div>
       <div className="space-y-2 p-3">
         <input disabled={disabled} value={photo.label} placeholder="Photo caption (e.g. Front Gate)" onChange={e => onChange({ label: e.target.value })}
           className="w-full bg-transparent text-xs font-semibold text-slate-700 outline-none placeholder:font-normal placeholder:text-slate-400" />
         {urlMode && !disabled && (
           <div className="flex gap-2">
-            <input value={urlText} placeholder="https://…/photo.jpg" onChange={e => setUrlText(e.target.value)} className={`${INPUT} !py-1.5 text-xs`} />
-            <button type="button" onClick={() => { if (urlText.trim()) { onChange({ src: urlText.trim() }); setUrlText(''); setUrlMode(false); } }}
-              className="rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700">Use</button>
+            <input disabled={disabled} value={urlText} placeholder="https://…/photo.jpg" onChange={e => setUrlText(e.target.value)} className={`${INPUT} !py-1.5 text-xs`} />
+            <button type="button" disabled={disabled} onClick={() => { if (urlText.trim()) { onChange({ src: urlText.trim() }); setUrlText(''); setUrlMode(false); } }}
+              className="rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">Use</button>
           </div>
         )}
         {canRemove && !disabled && (
@@ -727,7 +741,7 @@ interface PdfInput {
   basic: any; premises: any; working: any; floors: any; machines: any;
 }
 
-const buildProfileHTML = (d: PdfInput): string => {
+const buildProfileHTML = (d: PdfInput, included: Record<ModuleId, boolean>): string => {
   const b = obj(d.basic.basicInfo);
   const man = calcManpower(b);
   const toi = calcToilets(b, man);
@@ -804,9 +818,11 @@ const buildProfileHTML = (d: PdfInput): string => {
       <div class="contents">
         <div class="ct">Contents</div>
         <ol>
-          <li>Basic Information</li><li>Health, Welfare &amp; Sanitation</li><li>Fire Safety &amp; Emergency Preparedness</li>
-          <li>Factory Premises</li><li>Working Hour &amp; Payment System</li><li>Machinery List</li>
-          <li>Certifications &amp; Audit Status</li><li>Floor Description</li>
+          ${included.fp_basic_info ? '<li>Basic Information, Health &amp; Fire Safety</li>' : ''}
+          ${included.fp_premises ? '<li>Factory Premises</li>' : ''}
+          ${included.fp_working_hour ? '<li>Working Hour &amp; Compliance</li>' : ''}
+          ${included.fp_floor_glance ? '<li>Floor at a Glance</li>' : ''}
+          ${included.fp_machinery_list ? '<li>Machinery List</li>' : ''}
         </ol>
       </div>
       <div class="stds">Audit index reference: ${STANDARDS.map(esc).join(' · ')}</div>
@@ -919,7 +935,7 @@ const buildProfileHTML = (d: PdfInput): string => {
         ['Total Number of Floors', p.floors || bdCalc.floors || ''],
         ['Centralized Fire Detection', p.fireDetect],
         ['Fire Hydrant System', p.hydrant],
-        ['Water Reserve Tank', yn(p.reserveTank, [p.tankUnderground ? `Underground: ${p.tankUnderground} L` : '', p.tankOverhead ? `Overhead: ${p.tankOverhead} L` : '', p.reserveTankCapacity].filter(Boolean).join(', '))],
+        ['Fire Water Reserve Tank Capacity', yn(p.reserveTank, [p.tankUnderground ? `${p.tankUnderground} L` : '', p.tankOverhead ? `Overhead: ${p.tankOverhead} L` : '', p.reserveTankCapacity].filter(Boolean).join(', '))],
         ['Fire Door Status', yn(p.fireDoor, p.fireDoorQty ? `Qty: ${p.fireDoorQty}` : '')],
         ['Number of Exits (Each Floor)', p.exits],
         ['Eye Wash Station', yn(p.eyeWash, p.eyeWashLocations)],
@@ -1015,22 +1031,22 @@ const buildProfileHTML = (d: PdfInput): string => {
   const css = `
     @page { size: A4; margin: 13mm 12mm 15mm 12mm; @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 8px; color: #94a3b8; } }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; margin: 0; color: #0f172a; font-size: 10px; line-height: 1.45; }
+    body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; margin: 0; color: #0f172a; font-size: 10.5pt; line-height: 1.4; }
     .page { break-after: page; page-break-after: always; }
     .page.last { break-after: auto; page-break-after: auto; }
     .runhead { display: flex; align-items: center; gap: 10px; padding-bottom: 7px; border-bottom: 1.5px solid #10b981; margin-bottom: 12px; }
     .runhead img { height: 34px; width: auto; object-fit: contain; }
     .runhead div { display: flex; flex-direction: column; }
-    .runhead b { font-size: 10.5px; color: #065f46; text-transform: uppercase; letter-spacing: .4px; }
-    .runhead span { font-size: 8.5px; color: #64748b; }
-    .section-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 800; color: #064e3b; background: linear-gradient(90deg,#ecfdf5,#fff); padding: 6px 10px; border-left: 4px solid #10b981; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .4px; }
+    .runhead b { font-size: 11pt; color: #065f46; text-transform: uppercase; letter-spacing: .4px; }
+    .runhead span { font-size: 10pt; color: #64748b; }
+    .section-title { display: flex; align-items: center; gap: 8px; font-size: 14pt; font-weight: 800; color: #064e3b; background: linear-gradient(90deg,#ecfdf5,#fff); padding: 6px 10px; border-left: 4px solid #10b981; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .4px; }
     .section-title span { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; background: #10b981; color: #fff; font-size: 10px; }
-    .sub { font-weight: 800; font-size: 10.5px; color: #334155; margin: 14px 0 5px; text-transform: uppercase; letter-spacing: .5px; }
+    .sub { font-weight: 800; font-size: 12pt; color: #334155; margin: 12px 0 5px; text-transform: uppercase; letter-spacing: .5px; }
     table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
     tr { break-inside: avoid; page-break-inside: avoid; }
     thead { display: table-header-group; }
-    th, td { border: 1px solid #cbd5e1; padding: 5px 8px; font-size: 9.5px; text-align: left; vertical-align: top; }
-    table.grid th { background: #f1f5f9; color: #475569; font-size: 9px; text-transform: uppercase; letter-spacing: .3px; }
+    th, td { border: 1px solid #cbd5e1; padding: 4px 6px; font-size: 10pt; text-align: left; vertical-align: top; }
+    table.grid th { background: #f1f5f9; color: #475569; font-size: 10pt; text-transform: uppercase; letter-spacing: .3px; }
     table.kv th.k { width: 36%; background: #f8fafc; color: #334155; font-weight: 700; }
     table.kv td.v { color: #1e293b; }
     td.empty { text-align: center; color: #94a3b8; padding: 9px; }
@@ -1041,7 +1057,7 @@ const buildProfileHTML = (d: PdfInput): string => {
     .cats span { flex: 1; border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 6px; padding: 5px 8px; font-size: 9px; color: #065f46; }
     .cats b { font-size: 13px; margin-right: 3px; }
     .endnote { margin-top: 26px; text-align: center; font-size: 9px; color: #94a3b8; }
-    .cover { display: flex; flex-direction: column; min-height: 265mm; }
+    .cover { display: flex; flex-direction: column; min-height: 0; }
     .cover-top { display: flex; justify-content: space-between; align-items: flex-start; }
     .cover-logo { height: 70px; width: auto; object-fit: contain; }
     .cover-meta { text-align: right; font-size: 8.5px; color: #64748b; }
@@ -1057,22 +1073,29 @@ const buildProfileHTML = (d: PdfInput): string => {
     .photos figure { margin: 0; position: relative; overflow: hidden; border-radius: 2.5mm; background: #e2e8f0; min-height: 0; }
     .photos img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     .photos figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 9px 5px; font-size: 8.5px; font-weight: 700; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
-    .photos-empty { height: 40mm; border: 1.5px dashed #cbd5e1; border-radius: 2.5mm; display: flex; align-items: center; justify-content: center; color: #94a3b8; margin-bottom: 10px; }
+    .photos-empty { min-height: 14mm; border: 1.5px dashed #cbd5e1; border-radius: 2.5mm; display: flex; align-items: center; justify-content: center; color: #94a3b8; margin-bottom: 10px; }
     .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
     .facts div { border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 6px; padding: 7px 10px; }
     .facts b { display: block; font-size: 13px; color: #064e3b; }
     .facts span { font-size: 8px; text-transform: uppercase; letter-spacing: .6px; color: #64748b; font-weight: 700; }
     .procs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
     .procs i { font-style: normal; font-size: 8.5px; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: #d1fae5; color: #065f46; }
-    .contents { margin-top: auto; border-top: 1px solid #e2e8f0; padding-top: 8px; }
+    .contents { margin-top: 12px; border-top: 1px solid #e2e8f0; padding-top: 8px; }
     .ct { font-size: 9px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #334155; margin-bottom: 3px; }
     .contents ol { columns: 2; margin: 0; padding-left: 16px; font-size: 9.5px; color: #475569; }
     .stds { margin-top: 8px; text-align: center; font-size: 8.5px; color: #94a3b8; letter-spacing: .3px; }
   `;
 
+  const reportSections = [
+    included.fp_basic_info ? s1 + s2 + s3 : '',
+    included.fp_premises ? s4 : '',
+    included.fp_working_hour ? s5 + s7 : '',
+    included.fp_machinery_list ? s6 : '',
+    included.fp_floor_glance ? s8 : '',
+  ].join('');
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8" /><title>Factory Profile - ${esc(d.unitCode)}</title><style>${css}</style></head>
-<body>${cover}${s1}${s2}${s3}${s4}${s5}${s6}${s7}${s8}
+<body>${cover}${reportSections}
 <script>window.addEventListener('load', function () { setTimeout(function () { window.focus(); window.print(); }, 500); });</script>
 </body></html>`;
 };
@@ -1083,7 +1106,11 @@ const buildProfileHTML = (d: PdfInput): string => {
 const FactoryProfile: React.FC<FactoryProfileProps> = ({
   activeSubModule, selectedUnit, unitFullName, userRole, restGet, restSet
 }) => {
-  const isViewer = userRole === 'viewer';
+  const [pageEditing, setPageEditing] = useState(false);
+  const isViewer = userRole === 'viewer' || !pageEditing;
+  const [pdfSections, setPdfSections] = useState<Record<ModuleId, boolean>>({
+    fp_basic_info: true, fp_premises: true, fp_working_hour: true, fp_floor_glance: true, fp_machinery_list: true,
+  });
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -1100,6 +1127,12 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
 
   const doc = store.module === activeSubModule ? store.doc : null;
   const isKnown = (MODULE_IDS as string[]).includes(activeSubModule);
+
+  useEffect(() => {
+    const onEditingChange = (event: Event) => setPageEditing((event as CustomEvent<boolean>).detail === true);
+    window.addEventListener('portal-page-editing-changed', onEditingChange);
+    return () => window.removeEventListener('portal-page-editing-changed', onEditingChange);
+  }, []);
 
   // ---------- load ----------
   useEffect(() => {
@@ -1118,7 +1151,9 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
           mod !== 'fp_basic_info' ? restGet(`${base}/fp_basic_info`).catch(() => null) : Promise.resolve(null),
         ]);
         if (!alive) return;
-        const d = NORMALIZERS[mod](raw);
+        const d = mod === 'fp_premises'
+          ? normPremises(raw, arr(obj(basicRaw).basicInfo?.processes))
+          : NORMALIZERS[mod](raw);
         setStore({ module: mod, doc: d });
         setSavedSnap(JSON.stringify(toPayload(mod, d)));
         if (mod === 'fp_basic_info') setCachedPhotos(d.coverPhotos);
@@ -1186,8 +1221,8 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
   );
 
   // ---------- save ----------
-  const handleSave = async () => {
-    if (!doc || isViewer || !isKnown) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!doc || isViewer || !isKnown) return false;
     setSaving(true);
     try {
       const path = `units/${selectedUnit}/factory_profile/${activeSubModule}`;
@@ -1198,16 +1233,33 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
       if (activeSubModule === 'fp_basic_info') setCachedPhotos(doc.coverPhotos);
       setToast('Saved successfully!');
       setTimeout(() => setToast(''), 3000);
+      return true;
     } catch (err: any) {
       console.error(err);
       alert('Save failed: ' + (err.message || 'Unknown error'));
+      return false;
     } finally {
       setSaving(false);
     }
-  };
+  }, [doc, isViewer, isKnown, selectedUnit, activeSubModule, restSet]);
+
+  useEffect(() => {
+    const onSaveRequest = (event: Event) => {
+      const request = (event as CustomEvent<{ promises: Promise<boolean>[] }>).detail;
+      if (request && !isViewer && isKnown && doc && !loadError) {
+        request.promises.push(handleSave());
+      }
+    };
+    window.addEventListener('portal-save-request', onSaveRequest);
+    return () => window.removeEventListener('portal-save-request', onSaveRequest);
+  }, [doc, handleSave, isKnown, isViewer, loadError]);
 
   // ---------- PDF ----------
   const generatePDF = async () => {
+    if (!Object.values(pdfSections).some(Boolean)) {
+      alert('Select at least one Factory Profile section to include in the PDF.');
+      return;
+    }
     // open synchronously so popup blockers allow it
     const printWindow = window.open('', '_blank');
     if (!printWindow) { alert('Please allow pop-ups to download the profile PDF.'); return; }
@@ -1222,17 +1274,18 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
       const pick = (m: ModuleId, raw: any) => (activeSubModule === m && doc ? doc : NORMALIZERS[m](raw));
 
       const dir: any = (UNIT_DIRECTORY || {})[selectedUnit] || {};
+      const processes = arr(obj(basicData).basicInfo?.processes);
       const html = buildProfileHTML({
         unitCode: selectedUnit,
         fullName: dir.fullName || unitFullName || selectedUnit,
         address: dir.address || '',
         logoSrc: window.location.origin + '/epyllion-logo.png',
         basic: pick('fp_basic_info', basicData),
-        premises: pick('fp_premises', premisesData),
+        premises: activeSubModule === 'fp_premises' && doc ? doc : normPremises(premisesData, processes),
         working: pick('fp_working_hour', workingData),
         floors: pick('fp_floor_glance', floorsData),
         machines: pick('fp_machinery_list', machinesData),
-      });
+      }, pdfSections);
       printWindow.document.open();
       printWindow.document.write(html);
       printWindow.document.close();
@@ -1602,7 +1655,7 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
           </div>
           <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
             {YN('premises', 'reserveTank', 'Water Reserve Tank')}
-            {T('premises', 'tankUnderground', 'Underground Capacity', { suffix: 'Liters', mode: 'decimal' })}
+            {T('premises', 'tankUnderground', 'Fire Water Reserve Tank Capacity', { suffix: 'Liters', mode: 'decimal' })}
             {T('premises', 'tankOverhead', 'Overhead Capacity', { suffix: 'Liters', mode: 'decimal' })}
             {T('premises', 'reserveTankCapacity', 'Tank Capacity — total / notes')}
           </div>
@@ -1624,7 +1677,7 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
         </Card>
 
         <Card icon={Layers} title="Department-wise Area Breakdown" subtitle="Totals update automatically · untick “Count” for overlapping areas (e.g. Needle Free Zone)" tone="violet" progress={pr.areas}
-          action={!isViewer ? <AddBtn onClick={() => addTo('areas', { id: uid(), key: '', label: '', sft: '', prod: false, inTotal: true, custom: true })}>Add Custom Area</AddBtn> : undefined}>
+          action={!isViewer ? <AddBtn onClick={() => addTo('areas', { id: uid(), key: '', label: '', sft: '', prod: false, inTotal: true, custom: true })}>Add Department / Area</AddBtn> : undefined}>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
               <thead>
@@ -1984,7 +2037,7 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
             <div className="flex flex-wrap gap-2">
               <button onClick={generatePDF} disabled={exporting || !isKnown}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/30 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-md transition hover:bg-white/25 active:scale-95 disabled:opacity-50">
-                <Download size={16} /> {exporting ? 'Generating...' : 'Download Full Profile (PDF)'}
+                <Download size={16} /> {exporting ? 'Generating...' : 'Download Profile (PDF)'}
               </button>
               {!isViewer && (
                 <button onClick={handleSave} disabled={saving || !doc || !!loadError}
@@ -1994,6 +2047,22 @@ const FactoryProfile: React.FC<FactoryProfileProps> = ({
                 </button>
               )}
             </div>
+            <fieldset className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-xl border border-white/20 bg-black/10 p-2 text-left text-[11px] text-emerald-50 sm:grid-cols-3">
+              <legend className="px-1 font-bold">PDF sections</legend>
+              {MODULE_IDS.map(id => (
+                <label key={id} className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={pdfSections[id]}
+                    onChange={event => setPdfSections(previous => ({ ...previous, [id]: event.target.checked }))}
+                    className="accent-emerald-400"
+                  />
+                  {id === 'fp_basic_info' ? 'Basic Info' : id === 'fp_premises' ? 'Factory Premises'
+                    : id === 'fp_working_hour' ? 'Working Hour & Compliance'
+                      : id === 'fp_floor_glance' ? 'Floor at a Glance' : 'Machinery List'}
+                </label>
+              ))}
+            </fieldset>
           </div>
         </div>
 

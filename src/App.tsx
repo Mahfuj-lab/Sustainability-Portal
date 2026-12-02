@@ -149,6 +149,15 @@ const restSet = async (collectionId: string, docId: string, data: any) => {
   });
   if (!r.ok) throw new Error(`SET failed: ${r.status} ${await r.text()}`);
   await logWriteWithNotification(collectionId, data);
+  if (collectionId === 'inventory_data' || collectionId === 'esg_data') {
+    try {
+      await recordPortalActivity(data, docId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('The data was saved, but its portal activity event could not be recorded.', error);
+      window.dispatchEvent(new CustomEvent('portal-audit-error', { detail: message }));
+    }
+  }
   return true;
 };
 
@@ -174,6 +183,53 @@ const logWriteWithNotification = async (collectionId: string, data: Record<strin
       window.dispatchEvent(new CustomEvent('portal-audit-error', { detail: message }));
     }
   }
+};
+
+const recordPortalActivity = async (data: Record<string, any>, documentId: string) => {
+  const session = safeParse(localStorage.getItem('sp_session')) || {};
+  const payload = data.data && typeof data.data === 'object' ? data.data : data.config && typeof data.config === 'object' ? data.config : data;
+  const changedPaths: string[] = [];
+  const collectPaths = (value: any, path = '') => {
+    if (changedPaths.length >= 12 || value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        if (changedPaths.length < 12) collectPaths(item, `${path}[${index + 1}]`);
+      });
+    } else if (typeof value === 'object') {
+      Object.entries(value).forEach(([key, child]) => {
+        if (changedPaths.length < 12 && !['updatedAt', 'unit', 'year', 'moduleId', 'subModule'].includes(key)) {
+          collectPaths(child, path ? `${path}.${key}` : key);
+        }
+      });
+    } else if (path) {
+      changedPaths.push(path);
+    }
+  };
+  collectPaths(payload);
+  const eventId = `data_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const event = {
+    id: eventId,
+    timestamp: new Date().toISOString(),
+    userName: session.full_name || session.name || session.email || 'Unknown user',
+    userEmail: session.email || '',
+    role: session.role || '',
+    unit: data.unit || data.factory || session.allowedUnits?.[0] || '',
+    module: data.moduleId || data.subModule || documentId,
+    year: String(data.year || ''),
+    action: 'Data Update',
+    summary: changedPaths.length ? `Updated fields/rows: ${changedPaths.join(', ')}` : 'Updated saved records.',
+    device: typeof navigator === 'undefined' ? '' : navigator.userAgent,
+    status: 'Completed',
+  };
+  await persistPortalActivityEvent(event);
+};
+
+const persistPortalActivityEvent = async (event: Record<string, any>) => {
+  const stored = safeParse(localStorage.getItem('portal_activity_logs'));
+  const events = Array.isArray(stored) ? stored : [];
+  const next = [event, ...events.filter(item => item?.id !== event.id)].slice(0, 5000);
+  localStorage.setItem('portal_activity_logs', JSON.stringify(next));
+  await restSet('portal_activity_logs', event.id, event);
 };
 
 const restQuery = async (collectionId: string, filters: { field: string; value: string }[]) => {
@@ -212,7 +268,8 @@ const restQuery = async (collectionId: string, filters: { field: string; value: 
 // ============================================================
 // TYPES & CONSTANTS
 // ============================================================
-type Role = 'super_admin' | 'editor' | 'viewer';
+type Role = 'super_admin' | 'admin' | 'editor' | 'viewer';
+type ModulePermission = 'editor' | 'viewer';
 type UserStatus = 'pending' | 'approved' | 'rejected';
 interface UserRecord {
   id?: string;
@@ -223,6 +280,7 @@ interface UserRecord {
   status: UserStatus;
   allowedModules: string[];
   allowedUnits: string[];
+  modulePermissions: Record<string, ModulePermission>;
 }
 
 // Backward-compatible permission aliases (old module ids -> restructured ids)
@@ -247,17 +305,30 @@ const normalizeUser = (raw: any): UserRecord => {
   const allowedModules: string[] = Array.from(new Set(
     storedModules.flatMap((id: string) => [id, ...(LEGACY_PERMISSION_MAP[id] || [])]),
   ));
+  const rawPermissions = raw?.modulePermissions && typeof raw.modulePermissions === 'object'
+    ? raw.modulePermissions
+    : raw?.module_permissions && typeof raw.module_permissions === 'object' ? raw.module_permissions : {};
+  const modulePermissions = Object.fromEntries(
+    Object.entries(rawPermissions).filter(([id, permission]) =>
+      MODULE_PERMISSION_OPTIONS.some(option => option.id === id)
+      && (permission === 'editor' || permission === 'viewer')),
+  ) as Record<string, ModulePermission>;
   const allowedUnits = Array.isArray(raw?.allowedUnits) ? raw.allowedUnits
     : Array.isArray(raw?.allowed_factories) ? raw.allowed_factories : [];
   return {
     ...safeRaw,
-    role: raw?.role === 'super_admin' ? 'super_admin' : raw?.role === 'editor' || raw?.role === 'entry_user' ? 'editor' : 'viewer',
+    role: raw?.role === 'super_admin' ? 'super_admin'
+      : raw?.role === 'admin' || raw?.role === 'unit_admin' ? 'admin'
+        : raw?.role === 'editor' || raw?.role === 'entry_user' ? 'editor' : 'viewer',
     status: raw?.role === 'super_admin' || raw?.status === 'active' || raw?.status === 'approved'
       ? 'approved'
       : raw?.status === 'pending' ? 'pending' : raw?.status === 'rejected' ? 'rejected' : 'approved',
-    allowedModules: allowedModules.filter((id: unknown) =>
-      id === 'dashboard' || MODULE_PERMISSION_OPTIONS.some(option => option.id === id)),
+    allowedModules: Array.from(new Set([
+      ...allowedModules.filter((id: unknown) => id === 'dashboard' || MODULE_PERMISSION_OPTIONS.some(option => option.id === id)),
+      ...Object.keys(modulePermissions),
+    ])),
     allowedUnits: allowedUnits.filter((unit: unknown) => typeof unit === 'string' && FACTORIES.includes(unit)),
+    modulePermissions,
   };
 };
 
@@ -2556,6 +2627,40 @@ const App: React.FC = () => {
   
   // Home Dashboard is the landing page; accordions start collapsed
   const [activeModule, setActiveModule] = useState<string>('dashboard');
+  const [pageEditing, setPageEditing] = useState(false);
+  const [pageContentVersion, setPageContentVersion] = useState(0);
+  const [pageSaving, setPageSaving] = useState(false);
+  const [pageSavedAt, setPageSavedAt] = useState('');
+  const [pageSaveError, setPageSaveError] = useState('');
+  const [portalAuditError, setPortalAuditError] = useState('');
+  const [settingsStartTab, setSettingsStartTab] = useState('theme');
+  const [gridSelection, setGridSelection] = useState<{ kind: 'row' | 'column'; count: number; rowCount: number } | null>(null);
+  const isDataEntryPage = activeModule.startsWith('inv_') || activeModule.startsWith('fp_')
+    || activeModule.startsWith('kpi_') || activeModule.startsWith('bte_')
+    || activeModule.startsWith('legal_') || activeModule.startsWith('license_')
+    || activeModule.startsWith('mrsl_') || activeModule.startsWith('hr_')
+    || activeModule.startsWith('mcd_') || activeModule.startsWith('esg_')
+    || activeModule.startsWith('lts_') || activeModule.startsWith('doc_')
+    || activeModule === 'lp_tracking' || activeModule === 'sus_summary_main';
+  useEffect(() => {
+    setPageEditing(false);
+    setPageSavedAt('');
+    setPageSaveError('');
+    setGridSelection(null);
+  }, [activeModule, factory, year]);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('portal-page-editing-changed', {
+      detail: isDataEntryPage && pageEditing,
+    }));
+  }, [activeModule, isDataEntryPage, pageEditing]);
+  useEffect(() => {
+    const showAuditError = (event: Event) => {
+      const message = (event as CustomEvent<string>).detail;
+      setPortalAuditError(message || 'A portal audit event could not be saved.');
+    };
+    window.addEventListener('portal-audit-error', showAuditError);
+    return () => window.removeEventListener('portal-audit-error', showAuditError);
+  }, []);
   const moduleHistory = useRef<string[]>([]);
   const trackedModule = useRef(activeModule);
   const backNavigation = useRef(false);
@@ -2664,22 +2769,134 @@ const App: React.FC = () => {
   }, [user]);
 
   const isSuper = user?.role === 'super_admin';
+  const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
-  const canEdit = !isViewer;
+  const activeParentModule = MODULES.find(module => module.subModules.some(sub => sub.id === activeModule));
+  const activeModulePermission = user?.modulePermissions?.[activeModule]
+    ?? (activeParentModule ? user?.modulePermissions?.[activeParentModule.id] : undefined);
+  const activeModuleAssigned = !!user && (
+    user.allowedModules.includes(activeModule)
+    || (!!activeParentModule && user.allowedModules.includes(activeParentModule.id))
+  );
+  const canEdit = isSuper
+    || (isAdmin && activeModule !== 'settings' && activeModule !== 'user_management')
+    || activeModulePermission === 'editor'
+    || (!activeModulePermission && user?.role === 'editor' && activeModuleAssigned);
+  const effectiveModuleRole = canEdit
+    ? (user?.role === 'super_admin' || user?.role === 'admin' ? user.role : 'editor')
+    : 'viewer';
+  const loginActivityId = useRef('');
+
+  useEffect(() => {
+    if (!user || user.status !== 'approved') return;
+    const id = `login_${user.id || user.email}_${Date.now()}`;
+    loginActivityId.current = id;
+    const timestamp = new Date().toISOString();
+    const updateHeartbeat = () => {
+      void persistPortalActivityEvent({
+        id,
+        timestamp,
+        lastSeenAt: new Date().toISOString(),
+        userName: user.full_name,
+        userEmail: user.email,
+        role: user.role,
+        unit: user.allowedUnits?.[0] || '',
+        module: 'Login',
+        year: '',
+        action: 'Login',
+        summary: 'User session started.',
+        device: navigator.userAgent,
+        status: 'Active',
+      }).catch(error => {
+        console.error('Failed to update the active-session heartbeat.', error);
+        window.dispatchEvent(new CustomEvent('portal-audit-error', { detail: 'Active-session heartbeat could not be saved.' }));
+      });
+    };
+    updateHeartbeat();
+    const interval = window.setInterval(updateHeartbeat, 30000);
+    return () => {
+      window.clearInterval(interval);
+      if (loginActivityId.current === id) loginActivityId.current = '';
+    };
+  }, [user]);
+
+  useEffect(() => {
+    const onSelection = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind: 'row' | 'column'; count: number; rowCount: number } | null>).detail;
+      setGridSelection(detail);
+    };
+    window.addEventListener('portal-grid-selection', onSelection);
+    return () => window.removeEventListener('portal-grid-selection', onSelection);
+  }, []);
+
+  const saveCurrentPage = async () => {
+    if (!isDataEntryPage || !pageEditing || !canEdit) return;
+    setPageSaving(true);
+    setPageSaveError('');
+    const request = new CustomEvent<{ promises: Promise<boolean>[] }>('portal-save-request', {
+      detail: { promises: [] },
+    });
+    window.dispatchEvent(request);
+    try {
+      if (!request.detail.promises.length) {
+        throw new Error('This page does not expose a manual cloud save operation.');
+      }
+      const results = await Promise.all(request.detail.promises);
+      if (results.some(saved => !saved)) throw new Error('One or more sections could not be saved to the cloud.');
+      setPageSavedAt(new Date().toLocaleString());
+      setPageEditing(false);
+    } catch (error) {
+      setPageSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPageSaving(false);
+    }
+  };
+
+  const cancelCurrentPage = () => {
+    const request = new CustomEvent<{ restore: Array<() => void> }>('portal-page-cancel', {
+      detail: { restore: [] },
+    });
+    window.dispatchEvent(request);
+    request.detail.restore.forEach(restore => restore());
+    setPageEditing(false);
+    setPageSavedAt('');
+    setPageSaveError('');
+    setGridSelection(null);
+    setPageContentVersion(version => version + 1);
+  };
+
+  const runGridAction = async (action: 'copy' | 'clear' | 'delete') => {
+    const request = new CustomEvent<{ action: 'copy' | 'clear' | 'delete'; promises: Promise<boolean>[] }>('portal-grid-action', {
+      detail: { action, promises: [] },
+    });
+    window.dispatchEvent(request);
+    if (action === 'copy') {
+      try {
+        if (!request.detail.promises.length || (await Promise.all(request.detail.promises)).some(result => !result)) {
+          setPageSaveError('Unable to copy the selected cells.');
+        }
+      } catch (error) {
+        setPageSaveError(error instanceof Error ? error.message : String(error));
+      }
+    }
+  };
 
   const userAllowedModules = useMemo(() => {
     if (!user) return [];
     return isSuper ? [
       ...MODULES.flatMap(m => [m.id, ...m.subModules.map(s => s.id)]),
       'settings', 'excel_export',
-    ] : user.allowedModules;
-  }, [user, isSuper]);
+    ] : isAdmin ? [
+      ...MODULES.flatMap(m => [m.id, ...m.subModules.map(s => s.id)]),
+      'excel_export',
+    ] : [...new Set([...user.allowedModules, ...Object.keys(user.modulePermissions || {})])];
+  }, [user, isSuper, isAdmin]);
 
   const userAllowedFactories = useMemo(() => {
     if (!user) return [];
-    if (isSuper) return [...FACTORIES];
+    if (isSuper || isAdmin) return [...FACTORIES];
     return user.allowedUnits || [];
-  }, [user, isSuper]);
+  }, [user, isSuper, isAdmin]);
 
   const migratedInventoryDocuments = useRef(new Set<string>());
   useEffect(() => {
@@ -2733,8 +2950,8 @@ const App: React.FC = () => {
   }, [user, isViewer, userAllowedFactories]);
 
   const canViewGroup = useMemo(
-    () => !!user && (isSuper || FACTORIES.every(f => (user.allowedUnits || []).includes(f))),
-    [user, isSuper],
+    () => !!user && (isSuper || isAdmin || FACTORIES.every(f => (user.allowedUnits || []).includes(f))),
+    [user, isSuper, isAdmin],
   );
   const isGroup = factory === GROUP_UNIT;
   const unitSelectorOptions = useMemo(
@@ -2751,12 +2968,13 @@ const App: React.FC = () => {
 
   const canAccessModule = useCallback((moduleId: string) => {
     if (isSuper) return true;
+    if (isAdmin) return moduleId !== 'settings' && moduleId !== 'user_management';
     if (userAllowedModules.includes(moduleId)) return true;
     const parent = MODULES.find(m => m.subModules.some(s => s.id === moduleId));
     return Boolean(parent && userAllowedModules.includes(parent.id));
-  }, [isSuper, userAllowedModules]);
+  }, [isSuper, isAdmin, userAllowedModules]);
 
-  const hasUnitAccess = isGroup ? canViewGroup : (isSuper || userAllowedFactories.includes(factory));
+  const hasUnitAccess = isGroup ? canViewGroup : (isSuper || isAdmin || userAllowedFactories.includes(factory));
 
   useEffect(() => {
     if (!user) return;
@@ -2833,6 +3051,19 @@ const App: React.FC = () => {
   };
 
   const logout = useCallback(async () => {
+    const activeId = loginActivityId.current;
+    if (activeId) {
+      const events = safeParse(localStorage.getItem('portal_activity_logs'));
+      const current = Array.isArray(events) ? events.find((entry: any) => entry?.id === activeId) : null;
+      if (current) {
+        try {
+          await persistPortalActivityEvent({ ...current, lastSeenAt: new Date().toISOString(), status: 'Logged out' });
+        } catch (error) {
+          console.error('Could not mark the activity session as logged out.', error);
+          window.dispatchEvent(new CustomEvent('portal-audit-error', { detail: 'The logout event could not be saved to the activity log.' }));
+        }
+      }
+    }
     try {
       await signOut(auth);
     } catch (error) {
@@ -3075,7 +3306,7 @@ const App: React.FC = () => {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditLogError, setAuditLogError] = useState('');
   const [newUser, setNewUser] = useState<Omit<UserRecord,'id'>>({
-    email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [],
+    email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [], modulePermissions: {},
   });
   const [backupLoading, setBackupLoading] = useState(false);
 
@@ -3124,7 +3355,7 @@ const App: React.FC = () => {
       delete userData.password;
       await restSet('users', credential.user.uid, { ...userData, email });
       setNewUserOpen(false);
-      setNewUser({ email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [] });
+      setNewUser({ email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [], modulePermissions: {} });
       await loadUsers();
     } catch (error) {
       if (credential) {
@@ -3406,6 +3637,12 @@ const App: React.FC = () => {
 
         {/* MAIN CONTENT AREA */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 overflow-y-auto">
+          {portalAuditError && (
+            <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              <span>Audit logging warning: {portalAuditError}</span>
+              <button type="button" onClick={() => setPortalAuditError('')} aria-label="Dismiss audit warning"><X size={14} /></button>
+            </div>
+          )}
           {!hasUnitAccess ? (
             <div className="max-w-xl mx-auto mt-12 rounded-xl border border-amber-200 bg-amber-50 p-6 text-center">
               <h2 className="text-lg font-bold text-amber-900">No Units Assigned</h2>
@@ -3429,6 +3666,41 @@ const App: React.FC = () => {
               <button onClick={() => setActiveModule('dashboard')} className="mt-4 text-xs font-semibold text-emerald-700 hover:underline">Back to Consolidated Dashboard</button>
             </div>
           ) : <>
+          {isDataEntryPage && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full border px-3 py-1 text-xs font-bold ${pageEditing ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+                  {pageEditing ? '✏️ Editing Enabled' : '🔒 View Mode (Locked)'}
+                </span>
+                {pageSavedAt && <span className="text-xs font-semibold text-emerald-700">Saved to Cloud! {pageSavedAt}</span>}
+                {pageSaveError && <span role="alert" className="text-xs font-semibold text-red-600">{pageSaveError}</span>}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {gridSelection && pageEditing && localStorage.getItem('portal_bulk_operations') === 'true' && (
+                  <>
+                    <span className="text-[11px] text-slate-500">{gridSelection.kind === 'row' ? `${gridSelection.rowCount} row(s) selected` : `${gridSelection.count} cells selected`}</span>
+                    <button type="button" onClick={() => void runGridAction('copy')} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy {gridSelection.kind}</button>
+                    <button type="button" onClick={() => void runGridAction('clear')} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50">Clear {gridSelection.kind}</button>
+                    {gridSelection.kind === 'row' && <button type="button" onClick={() => void runGridAction('delete')} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">Delete Selected Rows</button>}
+                  </>
+                )}
+                <button type="button" onClick={() => { setSettingsStartTab('bulk'); setActiveModule('settings'); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <Settings size={14} /> Settings
+                </button>
+                {!pageEditing ? (
+                  <button type="button" disabled={!canEdit} onClick={() => { setPageSaveError(''); setPageEditing(true); }} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50">Edit</button>
+                ) : (
+                  <>
+                    <button type="button" disabled={pageSaving} onClick={() => void saveCurrentPage()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
+                      <Save size={14} /> {pageSaving ? 'Saving…' : 'Save Data'}
+                    </button>
+                    <button type="button" disabled={pageSaving} onClick={cancelCurrentPage} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+          <fieldset key={`${activeModule}-${factory}-${year}-${pageContentVersion}`} disabled={isDataEntryPage && (!pageEditing || !canEdit) && !activeModule.startsWith('bte_') && !activeModule.startsWith('fp_')} className="min-w-0 border-0 p-0 m-0">
           {activeModule === 'dashboard' ? (
             <DashboardHome
               unit={factory}
@@ -3587,7 +3859,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
             />
@@ -3599,7 +3871,7 @@ const App: React.FC = () => {
                 selectedUnit={factory}
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
-                userRole={user?.role || 'viewer'}
+                userRole={effectiveModuleRole}
                 restGet={restGet}
                 restSet={restSet}
               />
@@ -3610,7 +3882,7 @@ const App: React.FC = () => {
                 selectedUnit={factory}
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
-                userRole={user?.role || 'viewer'}
+                userRole={effectiveModuleRole}
               />
           )}
 
@@ -3619,7 +3891,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
               UNIT_DIRECTORY={FACTORY_DIRECTORY}
@@ -3632,7 +3904,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
               UNIT_DIRECTORY={FACTORY_DIRECTORY}
@@ -3645,7 +3917,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
               UNIT_DIRECTORY={FACTORY_DIRECTORY}
@@ -3659,7 +3931,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
             />
@@ -3681,7 +3953,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
             />
           )}
 
@@ -3691,7 +3963,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
             />
           )}
 
@@ -3701,7 +3973,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
             />
           )}
 
@@ -3711,7 +3983,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
             />
           )}
 
@@ -3721,7 +3993,7 @@ const App: React.FC = () => {
                 selectedUnit={factory}
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
-                userRole={user?.role || 'viewer'}
+                userRole={effectiveModuleRole}
               />
           )}
 
@@ -3729,7 +4001,7 @@ const App: React.FC = () => {
             <CustomExcelExport
               selectedUnit={factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               allowedUnits={userAllowedFactories}
               restGet={restGet}
             />
@@ -3740,7 +4012,7 @@ const App: React.FC = () => {
               activeSubModule={activeModule}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
               
@@ -3754,7 +4026,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
               restSet={restSet}
             />
@@ -3768,10 +4040,18 @@ const App: React.FC = () => {
                 localStorage.setItem('portal_theme', id);
                 window.location.reload();
               }}
-              userRole={user?.role || 'viewer'}
+              userRole={effectiveModuleRole}
               restGet={restGet}
+              restList={restList}
+              savePortalSetting={async (key: string, value: unknown) => {
+                const existing = await restGet('settings/portal_preferences');
+                if (existing) return restPatch('settings', 'portal_preferences', { [key]: value });
+                return restSet('settings', 'portal_preferences', { [key]: value });
+              }}
+              initialTab={settingsStartTab}
             />
           )}
+          </fieldset>
           </>}
         </main>
       </div>
@@ -3793,6 +4073,7 @@ const App: React.FC = () => {
                 <label className="block font-semibold text-gray-600 mb-1">Role</label>
                 <select value={editingUser.role} onChange={e => setEditingUser({ ...editingUser, role: e.target.value as Role })} className="w-full px-2 py-1.5 border border-gray-200 rounded-lg">
                   <option value="super_admin">super_admin</option>
+                  <option value="admin">Admin</option>
                   <option value="editor">editor</option>
                   <option value="viewer">viewer</option>
                 </select>
@@ -3801,11 +4082,38 @@ const App: React.FC = () => {
                 <label className="block font-semibold text-gray-600 mb-1">Modules</label>
                 <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto">
                   {MODULE_PERMISSION_OPTIONS.map(option => (
-                    <label key={option.id} className="flex items-center gap-2 text-[11px]">
-                      <input type="checkbox" checked={editingUser.allowedModules.includes(option.id)}
-                        onChange={e => setEditingUser({ ...editingUser, allowedModules: e.target.checked ? [...editingUser.allowedModules, option.id] : editingUser.allowedModules.filter(x => x !== option.id) })} />
-                      {option.label}
-                    </label>
+                    <div key={option.id} className="flex items-center justify-between gap-2 text-[11px]">
+                      <label className="flex min-w-0 items-center gap-2">
+                        <input type="checkbox" checked={editingUser.allowedModules.includes(option.id)}
+                          onChange={e => {
+                            const modulePermissions = { ...(editingUser.modulePermissions || {}) };
+                            if (e.target.checked) {
+                              modulePermissions[option.id] = modulePermissions[option.id] || (editingUser.role === 'editor' ? 'editor' : 'viewer');
+                            } else {
+                              delete modulePermissions[option.id];
+                            }
+                            setEditingUser({
+                              ...editingUser,
+                              allowedModules: e.target.checked
+                                ? [...editingUser.allowedModules, option.id]
+                                : editingUser.allowedModules.filter(x => x !== option.id),
+                              modulePermissions,
+                            });
+                          }} />
+                        <span className="truncate">{option.label}</span>
+                      </label>
+                      {editingUser.allowedModules.includes(option.id) && (
+                        <select aria-label={`${option.label} permission`} value={editingUser.modulePermissions?.[option.id] || (editingUser.role === 'editor' ? 'editor' : 'viewer')}
+                          onChange={e => setEditingUser({
+                            ...editingUser,
+                            modulePermissions: { ...(editingUser.modulePermissions || {}), [option.id]: e.target.value as ModulePermission },
+                          })}
+                          className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px]">
+                          <option value="viewer">Viewer</option>
+                          <option value="editor">Editor</option>
+                        </select>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -3898,6 +4206,7 @@ const App: React.FC = () => {
                 <label className="block font-semibold text-gray-600 mb-1">Role</label>
                 <select value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value as Role })} className="w-full px-2 py-1.5 border border-gray-200 rounded-lg">
                   <option value="super_admin">super_admin</option>
+                  <option value="admin">Admin</option>
                   <option value="editor">editor</option>
                   <option value="viewer">viewer</option>
                 </select>
@@ -3906,11 +4215,38 @@ const App: React.FC = () => {
                 <label className="block font-semibold text-gray-600 mb-1">Modules</label>
                 <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto">
                   {MODULE_PERMISSION_OPTIONS.map(option => (
-                    <label key={option.id} className="flex items-center gap-2 text-[11px]">
-                      <input type="checkbox" checked={newUser.allowedModules.includes(option.id)}
-                        onChange={e => setNewUser({ ...newUser, allowedModules: e.target.checked ? [...newUser.allowedModules, option.id] : newUser.allowedModules.filter(x => x !== option.id) })} />
-                      {option.label}
-                    </label>
+                    <div key={option.id} className="flex items-center justify-between gap-2 text-[11px]">
+                      <label className="flex min-w-0 items-center gap-2">
+                        <input type="checkbox" checked={newUser.allowedModules.includes(option.id)}
+                          onChange={e => {
+                            const modulePermissions = { ...(newUser.modulePermissions || {}) };
+                            if (e.target.checked) {
+                              modulePermissions[option.id] = modulePermissions[option.id] || (newUser.role === 'editor' ? 'editor' : 'viewer');
+                            } else {
+                              delete modulePermissions[option.id];
+                            }
+                            setNewUser({
+                              ...newUser,
+                              allowedModules: e.target.checked
+                                ? [...newUser.allowedModules, option.id]
+                                : newUser.allowedModules.filter(x => x !== option.id),
+                              modulePermissions,
+                            });
+                          }} />
+                        <span className="truncate">{option.label}</span>
+                      </label>
+                      {newUser.allowedModules.includes(option.id) && (
+                        <select aria-label={`${option.label} permission`} value={newUser.modulePermissions?.[option.id] || (newUser.role === 'editor' ? 'editor' : 'viewer')}
+                          onChange={e => setNewUser({
+                            ...newUser,
+                            modulePermissions: { ...(newUser.modulePermissions || {}), [option.id]: e.target.value as ModulePermission },
+                          })}
+                          className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px]">
+                          <option value="viewer">Viewer</option>
+                          <option value="editor">Editor</option>
+                        </select>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -4026,6 +4362,7 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
         status: 'pending',
         allowedModules: [],
         allowedUnits: [],
+        modulePermissions: {},
       };
       try {
         await restSet('users', credential.user.uid, newUser);

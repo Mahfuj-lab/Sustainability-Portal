@@ -790,8 +790,8 @@ const CSS = `
 .wwf-table td{white-space:nowrap}
 .wwf-month{position:sticky;left:0;z-index:2;background:#f3f4f6;min-width:100px;text-align:left!important;font-weight:600}
 .wwf-table thead .wwf-month{z-index:4;background:#e5e7eb}
-.wwf-in{width:64px;text-align:right;padding:3px 5px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;font-variant-numeric:tabular-nums;font-size:12px}
-.wwf-name{width:96px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;font-size:11px;font-weight:700;text-align:center}
+.wwf-in{width:100%;min-width:96px;text-align:right;padding:4px 10px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;font-variant-numeric:tabular-nums;font-size:12px}
+.wwf-name{width:100%;min-width:125px;padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;font-size:11px;font-weight:700;text-align:center}
 .wwf-lock{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;color:#374151;cursor:not-allowed}
 .wwf-rem{width:200px;text-align:left;padding:3px 5px;border:1px solid #cbd5e1;border-radius:4px;font-size:12px}
 .wwf-x{margin-left:4px;border:none;background:transparent;color:#b91c1c;font-size:15px;font-weight:700;cursor:pointer;line-height:1}

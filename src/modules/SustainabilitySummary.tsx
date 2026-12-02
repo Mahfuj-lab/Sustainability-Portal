@@ -1034,19 +1034,52 @@ const Section: React.FC<{ icon: React.ReactNode; title: string; sub?: string; ba
     <div className="p-5">{children}</div>
   </section>
 );
-const Tile: React.FC<{ label: string; value: string; unit?: string; sub?: string; icon?: React.ElementType; color?: string; dev?: number | null }> = ({ label, value, unit, sub, icon: Icon, color = P.emerald, dev }) => (
-  <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-col justify-between" style={{ borderTop: `3px solid ${color}` }}>
-    <div className="flex items-start justify-between gap-2 mb-2">
-      <p className="text-[11px] font-semibold text-gray-500 leading-tight">{label}</p>
-      {Icon && <Icon size={16} style={{ color }} />}
+const Tile: React.FC<{
+  label: string; value: string; unit?: string; sub?: string; icon?: React.ElementType;
+  color?: string; dev?: number | null; progress?: number | null; sparkline?: number[];
+}> = ({ label, value, unit, sub, icon: Icon, color = P.emerald, dev, progress, sparkline }) => {
+  const points = sparkline && sparkline.length > 1
+    ? sparkline.map((v, i) => `${(i / (sparkline.length - 1)) * 56},${18 - (Math.max(0, v) / Math.max(1, ...sparkline)) * 16}`).join(' ')
+    : '';
+  const progressValue = progress === null || progress === undefined ? null : clamp(progress, 0, 100);
+  return (
+    <div className="rounded-xl p-px shadow-sm transition-shadow hover:shadow-md" style={{
+      background: `linear-gradient(135deg, ${color}a8, ${color}20 58%, #e2e8f0)`,
+      boxShadow: `0 8px 24px ${color}12`,
+    }}>
+      <div className="relative flex h-full flex-col justify-between overflow-hidden rounded-[11px] border border-white/80 bg-white p-4">
+        <div className="pointer-events-none absolute -right-7 -top-8 h-24 w-24 rounded-full opacity-10 blur-2xl" style={{ backgroundColor: color }} />
+        <div className="relative mb-2 flex items-start justify-between gap-2">
+          <p className="text-[11px] font-semibold leading-tight text-gray-500">{label}</p>
+          {Icon && <span className="rounded-lg p-2" style={{ color, backgroundColor: `${color}14`, boxShadow: `0 0 16px ${color}25` }}><Icon size={16} /></span>}
+        </div>
+        <div className="relative flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-1.5">
+            <span className="text-2xl font-black text-gray-800 tabular-nums">{value}</span>
+            {unit && <span className="text-[11px] font-semibold text-gray-400">{unit}</span>}
+          </div>
+          {progressValue !== null && (
+            <div className="relative h-10 w-10 shrink-0" role="img" aria-label={`${Math.round(progressValue)}% progress`}>
+              <svg viewBox="0 0 40 40" className="-rotate-90">
+                <circle cx="20" cy="20" r="16" fill="none" stroke="#e5e7eb" strokeWidth="4" />
+                <circle cx="20" cy="20" r="16" fill="none" stroke={color} strokeWidth="4" strokeLinecap="round"
+                  strokeDasharray={`${(progressValue / 100) * 100.53} 100.53`} />
+              </svg>
+              <span className="absolute inset-0 grid place-items-center text-[9px] font-bold text-gray-600">{Math.round(progressValue)}%</span>
+            </div>
+          )}
+        </div>
+        <div className="relative mt-1.5 flex min-h-5 items-center justify-between gap-2">
+          {sub ? <span className="text-[10px] text-gray-500">{sub}</span> : <span />}
+          {dev !== undefined && <DevBadge dev={dev} />}
+          {points && <svg viewBox="0 0 56 20" className="h-5 w-14 shrink-0 overflow-visible" aria-hidden="true">
+            <polyline points={points} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" opacity=".8" />
+          </svg>}
+        </div>
+      </div>
     </div>
-    <div className="flex items-baseline gap-1.5 flex-wrap"><span className="text-2xl font-black text-gray-800 tabular-nums">{value}</span>{unit && <span className="text-[11px] font-semibold text-gray-400">{unit}</span>}</div>
-    <div className="flex items-center justify-between mt-1.5 gap-2">
-      {sub ? <span className="text-[10px] text-gray-500">{sub}</span> : <span />}
-      {dev !== undefined && <DevBadge dev={dev} />}
-    </div>
-  </div>
-);
+  );
+};
 const DevBadge: React.FC<{ dev: number | null | undefined }> = ({ dev }) => {
   if (dev === null || dev === undefined || !Number.isFinite(dev)) return <span className="text-[10px] text-gray-400">no baseline</span>;
   const good = dev <= 0;
@@ -1515,12 +1548,12 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
       <div className="space-y-6">
         {noData && <Pending text={`No saved inventory data found for ${scopeName} in ${year}. Values below stay at 0 until Production, Energy, Water and Waste modules are saved.`} />}
         <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-          <Tile label="Total Production" value={fmtA(cur.pcs)} unit="Pcs" icon={Factory} color={P.emerald} sub={`${fmtA(cur.kg)} Kg • SMV ${fmt(cur.smv, 2)}`} />
-          <Tile label="Total Energy" value={fmtA(cur.energyMJ)} unit="MJ" icon={Zap} color={P.amber} dev={kpiRows[0].dev} sub={`${fmt(cur.renewPct, 1)}% renewable`} />
-          <Tile label="Total GHG (S1+2+3)" value={fmtA(cur.ghg)} unit="tCO₂e" icon={Wind} color={P.blue} dev={g.dev} sub={`S1 ${fmtA(cur.s1)} • S2 ${fmtA(cur.s2)}`} />
-          <Tile label="Water Withdrawal" value={fmtA(cur.waterTotal)} unit="m³" icon={Droplets} color={P.cyan} dev={model.rowOf('water').dev} sub={`${fmt(cur.reusePct, 1)}% reused`} />
-          <Tile label="Solid Waste" value={fmtA(cur.wasteGen)} unit="kg" icon={Trash2} color={P.rose} dev={model.rowOf('waste').dev} sub={`${fmt(cur.recPct, 1)}% recycled`} />
-          <Tile label="Chemicals Used" value={fmtA(cur.chemKg)} unit="kg" icon={Beaker} color={P.violet} dev={model.rowOf('chem').dev} sub={`ZDHC ${model.zdhcConf === null ? '—' : fmt(model.zdhcConf, 0)}%`} />
+          <Tile label="Total Production" value={fmtA(cur.pcs)} unit="Pcs" icon={Factory} color={P.emerald} sub={`${fmtA(cur.kg)} Kg • SMV ${fmt(cur.smv, 2)}`} sparkline={model.m12.map(m => m.pcs)} />
+          <Tile label="Total Energy" value={fmtA(cur.energyMJ)} unit="MJ" icon={Zap} color={P.amber} dev={kpiRows[0].dev} sub={`${fmt(cur.renewPct, 1)}% renewable`} progress={cur.renewPct} sparkline={model.m12.map(m => m.energyMJ)} />
+          <Tile label="Total GHG (S1+2+3)" value={fmtA(cur.ghg)} unit="tCO₂e" icon={Wind} color={P.blue} dev={g.dev} sub={`S1 ${fmtA(cur.s1)} • S2 ${fmtA(cur.s2)}`} sparkline={model.m12.map(m => m.ghg)} />
+          <Tile label="Water Withdrawal" value={fmtA(cur.waterTotal)} unit="m³" icon={Droplets} color={P.cyan} dev={model.rowOf('water').dev} sub={`${fmt(cur.reusePct, 1)}% reused`} progress={cur.reusePct} sparkline={model.m12.map(m => m.waterTotal)} />
+          <Tile label="Solid Waste" value={fmtA(cur.wasteGen)} unit="kg" icon={Trash2} color={P.rose} dev={model.rowOf('waste').dev} sub={`${fmt(cur.recPct, 1)}% recycled`} progress={cur.recPct} sparkline={model.m12.map(m => m.wasteGen)} />
+          <Tile label="Chemicals Used" value={fmtA(cur.chemKg)} unit="kg" icon={Beaker} color={P.violet} dev={model.rowOf('chem').dev} sub={`ZDHC ${model.zdhcConf === null ? '—' : fmt(model.zdhcConf, 0)}%`} progress={model.zdhcConf} sparkline={model.m12.map(m => m.chemKg)} />
         </div>
         <ScoreCard />
         <Section icon={<Gauge size={16} />} title="Intensity Metrics — per Pcs and per Kg" sub={`Compared with ${baseYear} baseline • ${periodTxt}`}>
@@ -1633,7 +1666,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
         {!compSummary.loaded && <Pending text="Loading compliance records…" />}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <Tile label="Total Legal Requirements" value={fmtA(L.total)} icon={ShieldCheck} color={P.cyan} sub="Benchmark: 27+ per unit" />
-          <Tile label="In-Compliance" value={compSummary.legalPct === null ? '—' : fmt(compSummary.legalPct, 1)} unit="%" icon={CheckCircle2} color={GOOD} sub={`${L.ok} compliant`} />
+          <Tile label="In-Compliance" value={compSummary.legalPct === null ? '—' : fmt(compSummary.legalPct, 1)} unit="%" icon={CheckCircle2} color={GOOD} sub={`${L.ok} compliant`} progress={compSummary.legalPct} />
           <Tile label="Expiring Soon (≤60 d)" value={fmtA(L.soon)} icon={AlertTriangle} color={P.amber} sub="Yellow watch-list" />
           <Tile label="Overdue / Expired / Non-compliant" value={fmtA(L.overdue + L.non)} icon={AlertTriangle} color={BAD} sub="Red — action needed" />
         </div>
@@ -1689,8 +1722,8 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
     <div className="space-y-6">
       {hr.status === 'none' && <Pending text={`Awaiting HR Module Sync — all values show 0. When inventory_data/{unit}_{year}_hr is saved they populate automatically. Total manpower from Production module: ${fmtA(hr.prodMan)}.`} />}
       <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-        <Tile label="Total Manpower" value={fmtA(hr.total || 0)} icon={Users} color={P.cyan} sub={`${fmt(hr.femalePct, 1)}% female`} />
-        <Tile label="Staff : Worker" value={`${fmt(hr.staffPct, 0)} : ${fmt(hr.total > 0 ? 100 - hr.staffPct : 0, 0)}`} unit="%" icon={Users} color={P.violet} />
+        <Tile label="Total Manpower" value={fmtA(hr.total || 0)} icon={Users} color={P.cyan} sub={`${fmt(hr.femalePct, 1)}% female`} progress={hr.femalePct} />
+        <Tile label="Staff : Worker" value={`${fmt(hr.staffPct, 0)} : ${fmt(hr.total > 0 ? 100 - hr.staffPct : 0, 0)}`} unit="%" icon={Users} color={P.violet} progress={hr.staffPct} />
         <Tile label="New Joiners" value={fmtA(hr.joiners)} icon={Users} color={P.emerald} />
         <Tile label="Turnover / Attrition" value={fmt(hr.turnover, 2)} unit="%" icon={TrendingDown} color={P.amber} sub="period basis" />
         <Tile label="Absenteeism" value={fmt(hr.absRate, 2)} unit="%" icon={Users} color={P.rose} />
@@ -1774,12 +1807,12 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
       <div className="space-y-6">
         {noData && <Pending text={`No saved inventory data found for ${scopeName} in ${year}.`} />}
         <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-4">
-          <Tile label="Production" value={fmtA(cur.pcs)} unit="Pcs" icon={Factory} color={P.emerald} />
-          <Tile label="Energy" value={fmtA(cur.energyMJ)} unit="MJ" icon={Zap} color={P.amber} dev={kpiRows[0].dev} />
-          <Tile label="GHG" value={fmtA(cur.ghg)} unit="tCO₂e" icon={Wind} color={P.blue} dev={model.rowOf('ghg').dev} />
-          <Tile label="Water" value={fmtA(cur.waterTotal)} unit="m³" icon={Droplets} color={P.cyan} dev={model.rowOf('water').dev} />
-          <Tile label="Waste Recycled" value={fmt(cur.recPct, 1)} unit="%" icon={Recycle} color={P.rose} />
-          <Tile label="Legal Compliance" value={compSummary.legalPct === null ? '—' : fmt(compSummary.legalPct, 0)} unit="%" icon={ShieldCheck} color={P.violet} />
+          <Tile label="Production" value={fmtA(cur.pcs)} unit="Pcs" icon={Factory} color={P.emerald} sparkline={model.m12.map(m => m.pcs)} />
+          <Tile label="Energy" value={fmtA(cur.energyMJ)} unit="MJ" icon={Zap} color={P.amber} dev={kpiRows[0].dev} progress={cur.renewPct} sparkline={model.m12.map(m => m.energyMJ)} />
+          <Tile label="GHG" value={fmtA(cur.ghg)} unit="tCO₂e" icon={Wind} color={P.blue} dev={model.rowOf('ghg').dev} sparkline={model.m12.map(m => m.ghg)} />
+          <Tile label="Water" value={fmtA(cur.waterTotal)} unit="m³" icon={Droplets} color={P.cyan} dev={model.rowOf('water').dev} progress={cur.reusePct} sparkline={model.m12.map(m => m.waterTotal)} />
+          <Tile label="Waste Recycled" value={fmt(cur.recPct, 1)} unit="%" icon={Recycle} color={P.rose} progress={cur.recPct} sparkline={model.m12.map(m => m.wasteRec)} />
+          <Tile label="Legal Compliance" value={compSummary.legalPct === null ? '—' : fmt(compSummary.legalPct, 0)} unit="%" icon={ShieldCheck} color={P.violet} progress={compSummary.legalPct} />
           <Tile label="Manpower" value={hr.status === 'none' ? '—' : fmtA(hr.total)} icon={Users} color={P.cyan} sub={hr.status === 'none' ? 'Awaiting HR' : undefined} />
           <Tile label="Net Cost / Pcs" value={fmt(cost.perPcs, 2)} unit="TK" icon={Wallet} color={P.amber} dev={model.costDev} />
         </div>

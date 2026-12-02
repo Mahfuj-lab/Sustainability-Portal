@@ -144,7 +144,7 @@ const THEME: Record<'ng' | 'gen' | 'pct' | 'boiler' | 'total' | 'veh' | 'rem', S
 };
 
 const INPUT_BASE =
-  'border border-slate-300 bg-white rounded px-2 py-1 text-right outline-none transition text-xs disabled:bg-slate-50 disabled:text-slate-600 disabled:cursor-not-allowed';
+  'w-full min-w-[96px] border border-slate-300 bg-white rounded px-2.5 py-1 text-right outline-none transition text-xs disabled:bg-slate-50 disabled:text-slate-600 disabled:cursor-not-allowed';
 
 const n = (val: any): number => {
   const num = parseFloat(val);
@@ -881,7 +881,7 @@ export default function NaturalGasDieselVehiclesForm({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={isViewer}
-        className={`w-16 ${INPUT_BASE} ${theme.input}`}
+        className={`${INPUT_BASE} ${theme.input}`}
       />
     </td>
   );

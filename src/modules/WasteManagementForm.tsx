@@ -870,7 +870,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
           <div
             aria-readonly="true"
             title="Auto-calculated (locked)"
-            className={`min-w-[64px] cursor-not-allowed rounded-md border border-slate-200 px-2 py-1 text-right text-xs font-semibold ${t.locked}`}
+            className={`min-w-[96px] cursor-not-allowed rounded-md border border-slate-200 px-2.5 py-1 text-right text-xs font-semibold ${t.locked}`}
           >
             {fmt(monthCalcs[mi][col.calcKey as string])}
           </div>
@@ -900,7 +900,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
           disabled={isViewer}
           onChange={(e) => handleNumChange(mi, col.id, e.target.value)}
           placeholder="0.00"
-          className={`w-[64px] rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs shadow-sm outline-none focus:ring-2 ${t.ring}`}
+          className={`w-full min-w-[96px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-right text-xs shadow-sm outline-none focus:ring-2 ${t.ring}`}
         />
       </td>
     );
@@ -1108,7 +1108,7 @@ const WasteManagementForm: React.FC<WasteManagementFormProps> = ({ selectedUnit,
                     disabled={isViewer}
                     onChange={(e) => setVendorNames((prev) => ({ ...prev, [col.id]: e.target.value }))}
                     aria-label={`${col.label} 3rd Party / Vendor Name`}
-                    className="w-[84px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs shadow-sm outline-none focus:ring-2 focus:ring-emerald-300"
+                    className="w-full min-w-[150px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs shadow-sm outline-none focus:ring-2 focus:ring-emerald-300"
                   />
                 </td>
               ))}

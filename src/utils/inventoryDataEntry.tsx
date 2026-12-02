@@ -65,8 +65,14 @@ export async function loadInventoryPayload({
   return null;
 }
 
-const isNumericInput = (input: HTMLInputElement): boolean =>
-  input.type === 'number' || input.inputMode === 'decimal' || input.dataset.numeric === 'true';
+type GridControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+const GRID_EDITABLE_CONTROL_SELECTOR =
+  'input:not([disabled]):not([readonly]):not([type="checkbox"]):not([type="radio"]):not([type="button"]),textarea:not([disabled]):not([readonly]),select:not([disabled])';
+const isGridControl = (target: EventTarget | null): target is GridControl =>
+  target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+const isNumericInput = (input: GridControl): input is HTMLInputElement =>
+  input instanceof HTMLInputElement
+  && (input.type === 'number' || input.inputMode === 'decimal' || input.dataset.numeric === 'true');
 
 export const normalizeNumericInput = (raw: string, precision = 2): string | null => {
   const trimmed = raw.trim();
@@ -91,17 +97,28 @@ export const normalizeNumericInput = (raw: string, precision = 2): string | null
   return cleaned.startsWith('.') ? `0${cleaned}` : cleaned;
 };
 
-const setNativeInputValue = (input: HTMLInputElement, value: string): void => {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+const setNativeInputValue = (input: GridControl, value: string): void => {
+  const prototype = input instanceof HTMLInputElement
+    ? HTMLInputElement.prototype
+    : input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLSelectElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
+  if (input instanceof HTMLSelectElement) input.dispatchEvent(new Event('change', { bubbles: true }));
 };
 
 export function useInventoryGrid() {
   const [error, setError] = useState('');
+  const [pageEditing, setPageEditing] = useState(false);
+  const [bulkOperationsEnabled, setBulkOperationsEnabled] = useState(() => {
+    try { return localStorage.getItem('portal_bulk_operations') === 'true'; } catch { return false; }
+  });
   const errorTimer = useRef<number | undefined>(undefined);
-  const selection = useRef<{ table: HTMLTableElement; inputs: HTMLInputElement[]; kind: 'row' | 'column' } | null>(null);
+  const selection = useRef<{ table: HTMLTableElement; inputs: GridControl[]; kind: 'row' | 'column'; rows: HTMLTableRowElement[] } | null>(null);
   const highlightedCells = useRef<HTMLElement[]>([]);
+  const bulkEditingEnabled = bulkOperationsEnabled && pageEditing;
 
   const reportError = useCallback((message: string) => {
     setError(message);
@@ -114,10 +131,31 @@ export function useInventoryGrid() {
     highlightedCells.current.forEach((element) => { element.style.boxShadow = ''; });
   }, []);
 
+  useEffect(() => {
+    const updateSetting = () => {
+      try { setBulkOperationsEnabled(localStorage.getItem('portal_bulk_operations') === 'true'); } catch { setBulkOperationsEnabled(false); }
+    };
+    const updateEditing = (event: Event) => {
+      setPageEditing((event as CustomEvent<boolean>).detail === true);
+      setSelection(null);
+    };
+    window.addEventListener('storage', updateSetting);
+    window.addEventListener('portal-bulk-operations-changed', updateSetting);
+    window.addEventListener('portal-page-editing-changed', updateEditing);
+    return () => {
+      window.removeEventListener('storage', updateSetting);
+      window.removeEventListener('portal-bulk-operations-changed', updateSetting);
+      window.removeEventListener('portal-page-editing-changed', updateEditing);
+    };
+  }, []);
+
   const setSelection = useCallback((next: typeof selection.current) => {
     highlightedCells.current.forEach((element) => { element.style.boxShadow = ''; });
     selection.current = next;
     highlightedCells.current = [];
+    window.dispatchEvent(new CustomEvent('portal-grid-selection', {
+      detail: next ? { kind: next.kind, count: next.inputs.length, rowCount: next.rows.length } : null,
+    }));
     if (!next) return;
     next.inputs.forEach((input) => {
       const cell = input.closest<HTMLElement>('td, th');
@@ -129,6 +167,7 @@ export function useInventoryGrid() {
   }, []);
 
   const onClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
+    if (!bulkEditingEnabled) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest('button, input, select, textarea')) {
@@ -141,14 +180,14 @@ export function useInventoryGrid() {
 
     if (cell instanceof HTMLTableCellElement && cell.tagName === 'TH') {
       const { left, right } = cell.getBoundingClientRect();
-      const inputs = Array.from(table.querySelectorAll<HTMLInputElement>('tbody input:not([disabled]):not([readonly])'))
+      const inputs = Array.from(table.querySelectorAll<GridControl>(`tbody ${GRID_EDITABLE_CONTROL_SELECTOR}`))
         .filter((input) => {
           const rect = input.getBoundingClientRect();
           const center = rect.left + rect.width / 2;
           return center >= left && center <= right;
         });
       if (inputs.length) {
-        setSelection({ table, inputs, kind: 'column' });
+        setSelection({ table, inputs, kind: 'column', rows: [] });
         cell.tabIndex = 0;
         cell.focus();
       }
@@ -157,33 +196,54 @@ export function useInventoryGrid() {
 
     if (cell.tagName === 'TD' && !target.closest('input, button, select, textarea')) {
       const row = cell.closest('tr');
-      const inputs = row
-        ? Array.from(row.querySelectorAll<HTMLInputElement>('input:not([disabled]):not([readonly])'))
-        : [];
-      if (inputs.length && cell instanceof HTMLElement) {
-        setSelection({ table, inputs, kind: 'row' });
+      if (row && cell instanceof HTMLElement) {
+        const current = selection.current;
+        const rows = event.ctrlKey || event.metaKey
+          ? current?.kind === 'row' && current.table === table
+            ? current.rows.includes(row) ? current.rows.filter(item => item !== row) : [...current.rows, row]
+            : [row]
+          : [row];
+        const inputs = rows.flatMap(selectedRow =>
+          Array.from(selectedRow.querySelectorAll<GridControl>(GRID_EDITABLE_CONTROL_SELECTOR)),
+        );
+        if (inputs.length) {
+          setSelection({ table, inputs, kind: 'row', rows });
+        } else {
+          setSelection(null);
+        }
         cell.tabIndex = 0;
         cell.focus();
       }
     }
-  }, [setSelection]);
+  }, [bulkEditingEnabled, setSelection]);
 
   const onCopy = useCallback((event: React.ClipboardEvent<HTMLElement>) => {
     const current = selection.current;
-    if (!current) return;
+    if (!bulkEditingEnabled || !current) return;
     event.preventDefault();
+    if (current.kind === 'row' && current.rows.length > 1) {
+      const values = current.rows.map(row =>
+        Array.from(row.querySelectorAll<GridControl>(GRID_EDITABLE_CONTROL_SELECTOR)).map(input => input.value).join('\t'),
+      );
+      event.clipboardData.setData('text/plain', values.join('\n'));
+      return;
+    }
     const values = current.inputs.map((input) => input.value);
     event.clipboardData.setData('text/plain', current.kind === 'column' ? values.join('\n') : values.join('\t'));
-  }, []);
+  }, [bulkEditingEnabled]);
 
   const onPaste = useCallback((event: React.ClipboardEvent<HTMLElement>) => {
     const text = event.clipboardData.getData('text/plain');
+    if (!bulkEditingEnabled) {
+      // Leave native paste intact so line breaks and tabs stay in the focused cell.
+      return;
+    }
     const target = event.target;
     const current = selection.current;
-    const inputTarget = target instanceof HTMLInputElement ? target : null;
-    const table = current?.table ?? inputTarget?.closest('table') ?? null;
-    const cell = inputTarget?.closest('td, th') ?? null;
-    if (!table || (!current && (!inputTarget || !cell)) || (!current && !/[\t\r\n]/.test(text))) return;
+    const controlTarget = isGridControl(target) ? target : null;
+    const table = current?.table ?? controlTarget?.closest('table') ?? null;
+    const cell = controlTarget?.closest('td, th') ?? null;
+    if (!table || (!current && (!controlTarget || !cell)) || (!current && !/[\t\r\n]/.test(text))) return;
 
     event.preventDefault();
     const matrix = text.replace(/\r/g, '').split('\n');
@@ -209,7 +269,7 @@ export function useInventoryGrid() {
     }
 
     if (current?.kind === 'row') {
-      const values = matrix[0]?.split('\t') ?? [];
+      const values = matrix.flatMap(row => row.split('\t'));
       current.inputs.forEach((destination, index) => {
         const value = values[index];
         if (value === undefined) return;
@@ -228,17 +288,17 @@ export function useInventoryGrid() {
       return;
     }
 
-    if (!inputTarget || !cell) return;
+    if (!controlTarget || !cell) return;
     const startRow = (cell.parentElement as HTMLTableRowElement).rowIndex;
     const startColumn = (cell as HTMLTableCellElement).cellIndex;
-    const pastedInputs: HTMLInputElement[] = [];
+    const pastedInputs: GridControl[] = [];
 
     matrix.forEach((rowText, rowOffset) => {
       const row = table.rows[startRow + rowOffset];
       if (!row) return;
       rowText.split('\t').forEach((value, columnOffset) => {
-        const destination = row.cells[startColumn + columnOffset]?.querySelector('input');
-        if (!destination || destination.disabled || destination.readOnly) return;
+        const destination = row.cells[startColumn + columnOffset]?.querySelector<GridControl>(GRID_EDITABLE_CONTROL_SELECTOR);
+        if (!destination || destination.disabled) return;
 
         let nextValue = value;
         if (isNumericInput(destination)) {
@@ -256,10 +316,10 @@ export function useInventoryGrid() {
       });
     });
     pastedInputs[pastedInputs.length - 1]?.focus();
-  }, [reportError]);
+  }, [bulkEditingEnabled, reportError]);
 
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if ((event.key === 'Delete' || event.key === 'Backspace') && selection.current) {
+    if (bulkEditingEnabled && (event.key === 'Delete' || event.key === 'Backspace') && selection.current) {
       event.preventDefault();
       selection.current.inputs.forEach((input) => setNativeInputValue(input, ''));
       return;
@@ -283,7 +343,52 @@ export function useInventoryGrid() {
         return;
       }
     }
-  }, []);
+  }, [bulkEditingEnabled]);
+
+  useEffect(() => {
+    const onGridAction = (event: Event) => {
+      const request = (event as CustomEvent<{ action: 'copy' | 'clear' | 'delete'; promises: Promise<boolean>[] }>).detail;
+      const current = selection.current;
+      if (!request || !current || !bulkEditingEnabled) return;
+      if (request.action === 'clear') {
+        current.inputs.forEach((input) => setNativeInputValue(input, ''));
+        return;
+      }
+      if (request.action === 'delete') {
+        const rows = current.kind === 'row' ? current.rows : [];
+        if (!rows.length) {
+          reportError('Select one or more table rows before deleting.');
+          return;
+        }
+        let deleted = 0;
+        rows.forEach(row => {
+          const deleteButton = row.querySelector<HTMLButtonElement>(
+            'button[title*="delete" i], button[aria-label*="delete" i], button[data-grid-row-delete]',
+          );
+          if (deleteButton && !deleteButton.disabled) {
+            deleteButton.click();
+            deleted += 1;
+          }
+        });
+        if (deleted !== rows.length) reportError('One or more selected rows cannot be deleted from this table.');
+        setSelection(null);
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        const text = current.kind === 'row' && current.rows.length > 1
+          ? current.rows.map(row =>
+            Array.from(row.querySelectorAll<GridControl>(GRID_EDITABLE_CONTROL_SELECTOR)).map(input => input.value).join('\t'),
+          ).join('\n')
+          : current.inputs.map((input) => input.value).join(current.kind === 'column' ? '\n' : '\t');
+        request.promises.push(navigator.clipboard.writeText(text).then(() => true));
+      } else {
+        reportError('Clipboard access is unavailable in this browser.');
+        request.promises.push(Promise.resolve(false));
+      }
+    };
+    window.addEventListener('portal-grid-action', onGridAction);
+    return () => window.removeEventListener('portal-grid-action', onGridAction);
+  }, [bulkEditingEnabled, reportError, setSelection]);
 
   return { gridHandlers: { onClick, onCopy, onPaste, onKeyDown }, gridError: error, reportGridError: reportError };
 }
@@ -313,8 +418,11 @@ export function useHybridAutoSave({
 }: HybridAutoSaveOptions) {
   const [status, setStatus] = useState('All changes auto-saved');
   const [error, setError] = useState('');
+  const [pageEditing, setPageEditing] = useState(false);
+  const pageEditingRef = useRef(false);
   const serializedPayload = useMemo(() => JSON.stringify(payload), [payload]);
   const latest = useRef({ payload, serializedPayload, storageKey, unit, year, moduleId });
+  const editBaseline = useRef<{ storageKey: string; serializedPayload: string } | null>(null);
   const lastSignature = useRef({ storageKey: '', signature: '' });
   const confirmedOverwrite = useRef(new Set<string>());
   const cancelledOverwrite = useRef(new Set<string>());
@@ -341,6 +449,7 @@ export function useHybridAutoSave({
   }, []);
 
   const syncToFirestore = useCallback(async (snapshot: typeof latest.current, manual = false): Promise<boolean> => {
+    if (pageEditingRef.current && !manual) return false;
     if (!restSet) {
       setStatus('Save failed');
       setError('Firestore sync is not configured for this module.');
@@ -415,10 +524,14 @@ export function useHybridAutoSave({
 
     lastSignature.current.signature = serializedPayload;
     persistLocal(snapshot, true);
+    if (pageEditing) {
+      setStatus('Unsaved changes');
+      return;
+    }
     setStatus('Saving...');
     const timer = window.setTimeout(() => { void syncToFirestore(snapshot); }, 2000);
     return () => window.clearTimeout(timer);
-  }, [enabled, ready, storageKey, serializedPayload, persistLocal, syncToFirestore]);
+  }, [enabled, ready, pageEditing, storageKey, serializedPayload, persistLocal, syncToFirestore]);
 
   useEffect(() => {
     if (!enabled || !ready) return;
@@ -428,7 +541,7 @@ export function useHybridAutoSave({
 
   useEffect(() => {
     const retry = () => {
-      if (enabled && ready && status.startsWith('Offline')) void syncToFirestore(latest.current);
+      if (enabled && ready && !pageEditingRef.current && status.startsWith('Offline')) void syncToFirestore(latest.current);
     };
     window.addEventListener('online', retry);
     return () => window.removeEventListener('online', retry);
@@ -438,8 +551,51 @@ export function useHybridAutoSave({
     const snapshot = latest.current;
     const savedLocally = persistLocal(snapshot, true);
     const synced = await syncToFirestore(snapshot, true);
+    if (savedLocally && synced) {
+      editBaseline.current = { storageKey: snapshot.storageKey, serializedPayload: snapshot.serializedPayload };
+    }
     return savedLocally && synced;
   }, [persistLocal, syncToFirestore]);
+
+  useEffect(() => {
+    const onEditingChange = (event: Event) => {
+      const editing = (event as CustomEvent<boolean>).detail === true;
+      if (editing && !pageEditingRef.current && enabled && ready) {
+        editBaseline.current = {
+          storageKey: latest.current.storageKey,
+          serializedPayload: latest.current.serializedPayload,
+        };
+      }
+      pageEditingRef.current = editing;
+      setPageEditing(editing);
+    };
+    const onCancel = (event: Event) => {
+      const request = (event as CustomEvent<{ restore: Array<() => void> }>).detail;
+      const baseline = editBaseline.current;
+      if (!request || !baseline) return;
+      request.restore.push(() => {
+        try { localStorage.setItem(baseline.storageKey, baseline.serializedPayload); }
+        catch (storageError) { console.error(`Failed to restore local draft "${baseline.storageKey}"`, storageError); }
+        pageEditingRef.current = false;
+        setPageEditing(false);
+      });
+    };
+    window.addEventListener('portal-page-editing-changed', onEditingChange);
+    window.addEventListener('portal-page-cancel', onCancel);
+    return () => {
+      window.removeEventListener('portal-page-editing-changed', onEditingChange);
+      window.removeEventListener('portal-page-cancel', onCancel);
+    };
+  }, [enabled, ready]);
+
+  useEffect(() => {
+    const onSaveRequest = (event: Event) => {
+      const request = (event as CustomEvent<{ promises: Promise<boolean>[] }>).detail;
+      if (request && enabled && ready) request.promises.push(saveNow());
+    };
+    window.addEventListener('portal-save-request', onSaveRequest);
+    return () => window.removeEventListener('portal-save-request', onSaveRequest);
+  }, [enabled, ready, saveNow]);
 
   return { status: enabled ? status : 'Read-only', error, saveNow };
 }

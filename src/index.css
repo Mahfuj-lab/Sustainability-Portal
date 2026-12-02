@@ -7,8 +7,8 @@
 
 .inventory-compact-table th,
 .inventory-compact-table td {
-  width: 72px !important;
-  max-width: 72px !important;
+  min-width: 105px !important;
+  max-width: none !important;
   padding-left: 0.25rem !important;
   padding-right: 0.25rem !important;
   vertical-align: middle;
@@ -26,9 +26,24 @@
 .inventory-compact-table select,
 .inventory-compact-table textarea {
   width: 100% !important;
-  max-width: 66px !important;
+  min-width: 105px !important;
+  max-width: none !important;
   padding-left: 0.25rem !important;
   padding-right: 0.25rem !important;
   font-size: 0.75rem !important;
   text-align: center;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="range"]),
+textarea {
+  min-width: 105px;
+  font-variant-numeric: tabular-nums;
+  field-sizing: content;
+  max-width: 100%;
+}
+
+textarea {
+  min-height: 2.5rem;
+  resize: vertical;
+  overflow-wrap: anywhere;
 }

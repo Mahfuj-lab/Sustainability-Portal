@@ -32,7 +32,7 @@ interface Profile {
 }
 interface Config {
   targetName: string; reviewFrequency: string; ltPct: string; duration: string; startDate: string; endDate: string;
-  shortTermStartYear: string; shortTermEndYear: string;
+  shortTermStartYear: string; shortTermEndYear: string; shortTermStartDate: string; shortTermEndDate: string;
   plan: PlanRow[]; ovActual: (number | null)[]; ovDenom: (number | null)[]; customs: Customs;
 }
 
@@ -56,6 +56,7 @@ const defaultConfig = (baseYear: number, name: string): Config => ({
   targetName: name, reviewFrequency: 'Annual', ltPct: '5', duration: '5',
   startDate: `${baseYear + 1}-01-01`, endDate: addYearsISO(`${baseYear + 1}-01-01`, 5),
   shortTermStartYear: String(baseYear + 1), shortTermEndYear: String(baseYear + 1),
+  shortTermStartDate: `${baseYear + 1}-01-01`, shortTermEndDate: `${baseYear + 1}-12-31`,
   plan: [blankPlan()], ovActual: Array(12).fill(null), ovDenom: Array(12).fill(null),
   customs: { sources: [], wasteNon: [], wasteHaz: [] },
 });
@@ -95,7 +96,9 @@ const devCls = (v: number | null) => (v === null ? 'text-gray-400' : v <= 0 ? 'b
 // ============================================================
 const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUnit, unitFullName, userRole, restGet, restSet }) => {
   const isGroup = !UNIT_CODES.includes(selectedUnit);
-  const canEdit = userRole !== 'viewer';
+  const [pageEditing, setPageEditing] = useState(false);
+  const roleCanEdit = userRole !== 'viewer';
+  const canEdit = roleCanEdit && pageEditing;
   const isSuper = userRole === 'super_admin';
 
   // ---------- control bar state ----------
@@ -118,36 +121,12 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const kpiUnit = mode === 'Normalized' ? `${unitLabel}/${denomLabel(denomKind)}` : unitLabel;
 
   // ---------- inventory bundles (live) ----------
-  const reviewYears = useMemo(() => Array.from({ length: 7 }, (_, k) => baseYear + k), [baseYear]);
-  const inventoryYears = useMemo(() => [...new Set([baseYear, assessYear, ...reviewYears])], [baseYear, assessYear, reviewYears]);
   const [bundles, setBundles] = useState<Record<number, Bundle>>({});
   const [tick, setTick] = useState(0);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
   const [loading, setLoading] = useState(false);
   const [inventoryError, setInventoryError] = useState('');
   const [factors, setFactors] = useState<Factors>(DEFAULT_FACTORS);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setInventoryError('');
-    const loadYears = async () => {
-      try {
-        const res = await Promise.all(inventoryYears.map(async year => [year, await loadBundle(unit, year, restGet)] as const));
-        if (cancelled) return;
-        setBundles(Object.fromEntries(res));
-        setSyncedAt(new Date());
-      } catch (error) {
-        if (cancelled) return;
-        console.error(`Failed to load inventory for ${unit} (${inventoryYears.join(', ')})`, error);
-        setInventoryError(error instanceof Error ? error.message : String(error));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    void loadYears();
-    return () => { cancelled = true; };
-  }, [unit, inventoryYears, restGet, tick]);
 
   useEffect(() => {
     let t: number | undefined;
@@ -209,6 +188,48 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const [cfgLoaded, setCfgLoaded] = useState(false);
   const [saveState, setSaveState] = useState('');
   useEffect(() => {
+    const onEditingChange = (event: Event) => {
+      setPageEditing((event as CustomEvent<boolean>).detail === true);
+    };
+    window.addEventListener('portal-page-editing-changed', onEditingChange);
+    return () => window.removeEventListener('portal-page-editing-changed', onEditingChange);
+  }, []);
+  const reviewStartYear = Number(cfg.shortTermStartYear) || baseYear + 1;
+  const reviewEndYear = Number(cfg.shortTermEndYear) || reviewStartYear;
+  const reviewYears = useMemo(
+    () => [...new Set([
+      baseYear,
+      ...Array.from(
+        { length: Math.max(0, reviewEndYear - reviewStartYear + 1) },
+        (_, k) => reviewStartYear + k,
+      ),
+    ])].sort((a, b) => a - b),
+    [baseYear, reviewStartYear, reviewEndYear],
+  );
+  const inventoryYears = useMemo(() => [...new Set([baseYear, assessYear, ...reviewYears])], [baseYear, assessYear, reviewYears]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setInventoryError('');
+    const loadYears = async () => {
+      try {
+        const res = await Promise.all(inventoryYears.map(async year => [year, await loadBundle(unit, year, restGet)] as const));
+        if (cancelled) return;
+        setBundles(Object.fromEntries(res));
+        setSyncedAt(new Date());
+      } catch (error) {
+        if (cancelled) return;
+        console.error(`Failed to load inventory for ${unit} (${inventoryYears.join(', ')})`, error);
+        setInventoryError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void loadYears();
+    return () => { cancelled = true; };
+  }, [unit, inventoryYears, restGet, tick]);
+  useEffect(() => {
     let off = false; setCfgLoaded(false);
     (async () => {
       let doc: any = null;
@@ -216,39 +237,50 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
       doc = doc || readLS(targetKey);
       if (off) return;
       const base = defaultConfig(baseYear, autoName);
-      setCfg(doc ? { ...base, ...doc, customs: { ...base.customs, ...(doc.customs || {}) } } : base);
+      setCfg(doc ? {
+        ...base,
+        ...doc,
+        shortTermStartDate: doc.shortTermStartDate || `${doc.shortTermStartYear || base.shortTermStartYear}-01-01`,
+        shortTermEndDate: doc.shortTermEndDate || `${doc.shortTermEndYear || base.shortTermEndYear}-12-31`,
+        customs: { ...base.customs, ...(doc.customs || {}) },
+      } : base);
       setCfgLoaded(true);
     })();
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey, restGet]);
 
-  const saveTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!canEdit || !cfgLoaded) return;
-    window.clearTimeout(saveTimer.current);
-    setSaveState('Saving…');
-    saveTimer.current = window.setTimeout(async () => {
-      writeLS(targetKey, cfg);
-      try {
-        if (restSet) await restSet(COLLECTION, targetKey, { unit, year: String(baseYear), subModule: 'bte_target', config: cfg, updatedAt: new Date().toISOString() });
-        setSaveState('All changes saved');
-      } catch (e: any) { setSaveState(`Saved locally — cloud sync failed (${e?.message || 'error'})`); }
-    }, 1500);
-    return () => window.clearTimeout(saveTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfg]);
-  const profTimer = useRef<number | undefined>(undefined);
+    if (pageEditing && canEdit && cfgLoaded) setSaveState('Unsaved changes');
+  }, [cfg, pageEditing, canEdit, cfgLoaded]);
   useEffect(() => {
-    if (!canEdit || !profileLoaded) return;
-    window.clearTimeout(profTimer.current);
-    profTimer.current = window.setTimeout(() => {
-      writeLS(profileKey, profile);
-      if (restSet) restSet(COLLECTION, profileKey, { unit, year: 'profile', subModule: 'bte_profile', config: profile, updatedAt: new Date().toISOString() }).catch(() => undefined);
-    }, 1500);
-    return () => window.clearTimeout(profTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile]);
+    if (pageEditing && canEdit && profileLoaded) setSaveState('Unsaved changes');
+  }, [profile, pageEditing, canEdit, profileLoaded]);
+
+  useEffect(() => {
+    const onSaveRequest = (event: Event) => {
+      const request = (event as CustomEvent<{ promises: Promise<boolean>[] }>).detail;
+      if (!request || !canEdit || !cfgLoaded || !profileLoaded) return;
+      const save = async () => {
+        writeLS(targetKey, cfg);
+        writeLS(profileKey, profile);
+        if (!restSet) throw new Error('Cloud storage is unavailable for Baseline & Target Evaluation.');
+        await Promise.all([
+          restSet(COLLECTION, targetKey, { unit, year: String(baseYear), subModule: 'bte_target', config: cfg, updatedAt: new Date().toISOString() }),
+          restSet(COLLECTION, profileKey, { unit, year: 'profile', subModule: 'bte_profile', config: profile, updatedAt: new Date().toISOString() }),
+        ]);
+        setSaveState('Saved to Cloud!');
+        return true;
+      };
+      request.promises.push(save().catch(error => {
+        const message = error instanceof Error ? error.message : String(error);
+        setSaveState(`Cloud save failed: ${message}`);
+        return false;
+      }));
+    };
+    window.addEventListener('portal-save-request', onSaveRequest);
+    return () => window.removeEventListener('portal-save-request', onSaveRequest);
+  }, [canEdit, cfgLoaded, profileLoaded, targetKey, profileKey, cfg, profile, restSet, unit, baseYear]);
 
   const setC = (p: Partial<Config>) => setCfg(c => ({ ...c, ...p }));
   const setP = (p: Partial<Profile>) => setProfile(c => ({ ...c, ...p }));
@@ -267,16 +299,34 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const bs = useMemo(() => baselineSummary(baseSeries, mode), [baseSeries, mode]);
 
   const ltPct = num(cfg.ltPct), duration = num(cfg.duration);
-  const yearlyPct = duration > 0 ? ltPct / duration : 0;
+  const shortTermDuration = yearsBetweenISO(cfg.shortTermStartDate, cfg.shortTermEndDate);
+  const yearlyPct = shortTermDuration > 0 ? ltPct / shortTermDuration : 0;
   const targetFinal = bs.kpi !== null ? fin(bs.kpi * (1 - ltPct / 100)) : null;
   const assessment = useMemo(() => assess(mode, baseSeries, seriesByYear[assessYear] || null), [mode, baseSeries, seriesByYear, assessYear]);
-  const review = useMemo(() => yearlyReview(mode, baseYear, 6, baseSeries, seriesByYear, yearlyPct, duration), [mode, baseYear, baseSeries, seriesByYear, yearlyPct, duration]);
+  const review = useMemo(
+    () => yearlyReview(mode, baseYear, Math.max(0, reviewEndYear - baseYear), baseSeries, seriesByYear, yearlyPct, shortTermDuration, reviewStartYear)
+      .filter(row => row.year === baseYear || (row.year >= reviewStartYear && row.year <= reviewEndYear)),
+    [mode, baseYear, baseSeries, seriesByYear, yearlyPct, shortTermDuration, reviewStartYear, reviewEndYear],
+  );
   const autoManpower = manpowerAverage(bundles[baseYear]);
 
   const unitDirty = (v: string) => { setUnit(v); };
-  const durationEdit = (v: string) => setC({ duration: v, endDate: num(v) > 0 && cfg.startDate ? addYearsISO(cfg.startDate, num(v)) : cfg.endDate });
-  const startEdit = (v: string) => setC({ startDate: v, endDate: num(cfg.duration) > 0 ? addYearsISO(v, num(cfg.duration)) : cfg.endDate });
-  const endEdit = (v: string) => setC({ endDate: v, duration: String(yearsBetweenISO(cfg.startDate, v) || cfg.duration) });
+  const startEdit = (v: string) => {
+    const nextDuration = yearsBetweenISO(v, cfg.endDate);
+    setC({ startDate: v, duration: String(nextDuration) });
+  };
+  const endEdit = (v: string) => {
+    const nextDuration = yearsBetweenISO(cfg.startDate, v);
+    setC({ endDate: v, duration: String(nextDuration) });
+  };
+  const shortTermStartEdit = (value: string) => setC({
+    shortTermStartDate: value,
+    shortTermStartYear: value ? String(new Date(`${value}T00:00:00`).getFullYear()) : '',
+  });
+  const shortTermEndEdit = (value: string) => setC({
+    shortTermEndDate: value,
+    shortTermEndYear: value ? String(new Date(`${value}T00:00:00`).getFullYear()) : '',
+  });
 
   const addCustom = (kind: 'source' | 'non' | 'haz') => {
     const name = window.prompt(kind === 'source' ? 'New water source name:' : 'New waste item name:')?.trim();
@@ -453,11 +503,16 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
       <style>{`
         .bte-print-portal{display:none}
         @media print{
-          @page{size:A4 landscape;margin:0}
+          @page{size:A4 landscape;margin:10mm}
           body > *:not(.bte-print-portal){display:none !important}
-          .bte-print-portal{display:block !important;padding:12mm;color:#111;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+          .bte-print-portal{display:block !important;padding:0;color:#111;background:#fff;font-size:10.5pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+          .bte-print-portal table{font-size:10pt}
+          .bte-print-portal th,.bte-print-portal td{font-size:10pt !important;line-height:1.3;padding:5px 7px}
+          .bte-print-portal h3{font-size:14pt !important;line-height:1.25}
+          .bte-print-portal h4{font-size:12pt !important}
           .bte-print-portal table{page-break-inside:auto} .bte-print-portal tr{page-break-inside:avoid}
-          .bte-break{page-break-before:always}
+          .bte-break{break-before:page;page-break-before:always}
+          .bte-print-section{break-inside:avoid;page-break-inside:avoid}
         }`}</style>
 
       {isGroup && (
@@ -599,11 +654,11 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
           <Field label="Base Year"><input className={inputCls} disabled value={baseYear} /></Field>
           <Field label="Review Frequency"><Sel value={cfg.reviewFrequency} onChange={v => setC({ reviewFrequency: v })} options={['Monthly', 'Bi-annually', 'Annual']} disabled={!canEdit} /></Field>
           <Field label="Long-Term Reduction %"><input className={inputCls} inputMode="decimal" disabled={!canEdit} value={cfg.ltPct} onChange={e => setC({ ltPct: e.target.value })} /></Field>
-          <Field label="Target Duration (Years)"><input className={inputCls} inputMode="decimal" disabled={!canEdit} value={cfg.duration} onChange={e => durationEdit(e.target.value)} /></Field>
-          <Field label="Start Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.startDate} onChange={e => startEdit(e.target.value)} /></Field>
-          <Field label="End Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.endDate} onChange={e => endEdit(e.target.value)} /></Field>
-          <Field label="Short-Term Start Year"><input type="number" className={inputCls} disabled={!canEdit} value={cfg.shortTermStartYear} onChange={e => setC({ shortTermStartYear: e.target.value })} /></Field>
-          <Field label="Short-Term End Year"><input type="number" className={inputCls} disabled={!canEdit} value={cfg.shortTermEndYear} onChange={e => setC({ shortTermEndYear: e.target.value })} /></Field>
+          <Field label="Target Duration (Years)"><input className={inputCls} disabled value={duration > 0 ? duration.toFixed(2) : '—'} /></Field>
+          <Field label="Long-Term Start Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.startDate} onChange={e => startEdit(e.target.value)} /></Field>
+          <Field label="Long-Term End Date"><input type="date" className={inputCls} min={cfg.startDate || undefined} disabled={!canEdit} value={cfg.endDate} onChange={e => endEdit(e.target.value)} /></Field>
+          <Field label="Short-Term Start Date"><input type="date" className={inputCls} disabled={!canEdit} value={cfg.shortTermStartDate} onChange={e => shortTermStartEdit(e.target.value)} /></Field>
+          <Field label="Short-Term End Date"><input type="date" className={inputCls} min={cfg.shortTermStartDate || undefined} disabled={!canEdit} value={cfg.shortTermEndDate} onChange={e => shortTermEndEdit(e.target.value)} /></Field>
         </div>
         <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[['Baseline KPI', `${fmt(bs.kpi)} ${kpiUnit}`], ['Target Final KPI', `${fmt(targetFinal)} ${kpiUnit}`],
@@ -621,15 +676,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
       <Card icon={<Lock size={16} />} title={`Section 3 — Baseline Analysis (Base Year ${baseYear})`}
         badge={<div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-600">{unlocked ? <Unlock size={12} /> : <Lock size={12} />}{unlocked ? 'Override mode' : 'Locked • from Inventory'}</span>
-          {isSuper && <button className="text-[11px] font-semibold text-emerald-700 hover:underline" onClick={() => setUnlocked(u => !u)}>{unlocked ? 'Lock again' : 'Unlock Override'}</button>}
-          {isSuper && unlocked && <button className="text-[11px] font-semibold text-red-600 hover:underline" onClick={() => setC({ ovActual: Array(12).fill(null), ovDenom: Array(12).fill(null) })}>Reset to inventory</button>}
+          {isSuper && <button disabled={!canEdit} className="text-[11px] font-semibold text-emerald-700 hover:underline disabled:opacity-50" onClick={() => setUnlocked(u => !u)}>{unlocked ? 'Lock again' : 'Unlock Override'}</button>}
+          {isSuper && unlocked && <button disabled={!canEdit} className="text-[11px] font-semibold text-red-600 hover:underline disabled:opacity-50" onClick={() => setC({ ovActual: Array(12).fill(null), ovDenom: Array(12).fill(null) })}>Reset to inventory</button>}
         </div>}>
         <div className="mb-3 flex flex-wrap gap-2 text-[11px]">
           {srcChips && Object.entries(srcChips).map(([k, v]) => (
             <span key={k} className={`rounded-full border px-2 py-0.5 ${v === 'none' ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{MODULE_LABELS[k]}: {v}</span>))}
         </div>
         {inventoryError && <p role="alert" className="mb-3 text-xs font-semibold text-red-600">Inventory sync failed: {inventoryError}</p>}
-        <div className="overflow-x-auto">{baselineTable(unlocked && isSuper)}</div>
+        <div className="overflow-x-auto">{baselineTable(unlocked && isSuper && canEdit)}</div>
         {(bs.totalActual === 0) && <p className="mt-3 text-xs text-amber-700">No {def.label} data found for {unit} {baseYear}. Enter it in Inventory Management (or check the module chips above).</p>}
       </Card>
 
@@ -644,7 +699,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
       <Card icon={<BarChart3 size={16} />} title={`Section 5 — Target Evaluation (Assessment Year ${assessYear})`}
         badge={<span className="text-[11px] text-gray-500">Auto-synced • <span className="text-emerald-600 font-semibold">green</span> = reduction, <span className="text-red-600 font-semibold">red</span> = increase</span>}>
         <div className="overflow-x-auto">{assessTable(assessYear, assessment)}</div>
-        <h4 className="mt-6 mb-2 text-sm font-bold text-gray-700">Yearly Target Review (Base + 6 years)</h4>
+        <h4 className="mt-6 mb-2 text-sm font-bold text-gray-700">Yearly Target Review (Base Year + selected short-term range)</h4>
         <div className="overflow-x-auto">{yearlyTable}</div>
       </Card>
 
@@ -691,27 +746,58 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
                 <div style={{ fontSize: 11, color: '#555' }}>{profile.factoryName} ({unit}) • {mode} • Base Year {baseYear}</div>
               </div>
             </div>
-            {want('baseline') && (<><h3>Baseline Analysis — Base Year {baseYear}</h3>{baselineTable(false)}</>)}
-            {want('plan') && (<div className={out.full ? 'bte-break' : ''}>
-              <h3>Factory Information</h3><KV rows={factoryInfoRows} />
-              <h3>Target Details</h3><KV rows={targetRows} />
-              <h3>Implementation Plan</h3>{planTable(false)}</div>)}
-            {want('assessment') && outYears.map(y => (
-              <div key={y} className="bte-break"><h3>Target Evaluation — Assessment Year {y}</h3>{assessTable(y, assess(mode, baseSeries, seriesByYear[y] || null))}</div>))}
-            {want('assessment') && (<div><h3>Yearly Target Review</h3>{yearlyTable}</div>)}
-            {out.full && (<div className="bte-break">
-              <h3>Charts</h3>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div style={{ background: '#fff', color: '#334155' }}><MonthlyChart labels={MONTHS} actual={assessment.rows.map(r => r.kpi)} baseline={assessment.rows.map(r => r.baseKpi)} /></div>
-                <div style={{ background: '#fff', color: '#334155' }}><TrajectoryChart years={trajYears} target={trajTarget} actual={trajActual} /></div>
-              </div></div>)}
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 40, gap: 24 }}>
-              {[['Prepared By', profile.implementation[0]], ['Reviewed By', profile.implementation[1]], ['Approved By', profile.advisory[0]]].map(([label, m]) => (
-                <div key={label as string} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
-                  <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 36 }}><b>{label as string}</b></div>
-                  <div>{(m as Member | undefined)?.name || ''}</div><div style={{ color: '#666' }}>{(m as Member | undefined)?.designation || ''}</div>
-                </div>))}
-            </div>
+            {out.full ? (
+              <>
+                <section className="bte-print-section">
+                  <h3>Section 1 — Factory Information &amp; Governance</h3><KV rows={factoryInfoRows} />
+                  <h3>Section 2 — Target Details &amp; Long-Term / Short-Term Settings</h3><KV rows={targetRows} />
+                </section>
+                <section className="bte-break">
+                  <h3>Section 3 — Baseline Analysis (Base Year {baseYear})</h3>{baselineTable(false)}
+                </section>
+                <section className="bte-break">
+                  <h3>Section 4 — Implementation / Improvement Plan</h3>{planTable(false)}
+                </section>
+                <section className="bte-break">
+                  <h3>Section 5 — Yearly Assessment (Assessment Year {assessYear})</h3>
+                  {assessTable(assessYear, assessment)}
+                </section>
+                <section className="bte-break">
+                  <h3>Total Yearly Summary Evaluation</h3>{yearlyTable}
+                  <h3>Visual Evaluation Charts</h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div style={{ background: '#fff', color: '#334155' }}><MonthlyChart labels={MONTHS} actual={assessment.rows.map(r => r.kpi)} baseline={assessment.rows.map(r => r.baseKpi)} /></div>
+                    <div style={{ background: '#fff', color: '#334155' }}><TrajectoryChart years={trajYears} target={trajTarget} actual={trajActual} /></div>
+                    <div style={{ gridColumn: '1 / -1', background: '#fff', color: '#334155' }}><DonutChart slices={statusSlices} /></div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 40, gap: 24 }}>
+                    {[['Prepared By', profile.implementation[0]], ['Reviewed By', profile.implementation[1]], ['Approved By', profile.advisory[0]]].map(([label, m]) => (
+                      <div key={label as string} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
+                        <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 36 }}><b>{label as string}</b></div>
+                        <div>{(m as Member | undefined)?.name || ''}</div><div style={{ color: '#666' }}>{(m as Member | undefined)?.designation || ''}</div>
+                      </div>))}
+                  </div>
+                </section>
+              </>
+            ) : (
+              <>
+                {want('baseline') && (<><h3>Baseline Analysis — Base Year {baseYear}</h3>{baselineTable(false)}</>)}
+                {want('plan') && (<div>
+                  <h3>Factory Information</h3><KV rows={factoryInfoRows} />
+                  <h3>Target Details</h3><KV rows={targetRows} />
+                  <h3>Implementation Plan</h3>{planTable(false)}</div>)}
+                {want('assessment') && outYears.map(y => (
+                  <div key={y} className="bte-break"><h3>Target Evaluation — Assessment Year {y}</h3>{assessTable(y, assess(mode, baseSeries, seriesByYear[y] || null))}</div>))}
+                {want('assessment') && (<div><h3>Yearly Target Review</h3>{yearlyTable}</div>)}
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 40, gap: 24 }}>
+                  {[['Prepared By', profile.implementation[0]], ['Reviewed By', profile.implementation[1]], ['Approved By', profile.advisory[0]]].map(([label, m]) => (
+                    <div key={label as string} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
+                      <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 36 }}><b>{label as string}</b></div>
+                      <div>{(m as Member | undefined)?.name || ''}</div><div style={{ color: '#666' }}>{(m as Member | undefined)?.designation || ''}</div>
+                    </div>))}
+                </div>
+              </>
+            )}
           </div>
         </div>, document.body)}
     </div>

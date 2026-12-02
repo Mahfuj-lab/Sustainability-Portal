@@ -143,7 +143,7 @@ const CellInput: React.FC<CellInputProps> = ({
   onChange,
   disabled,
   theme,
-  width = 'w-16',
+  width = 'w-full min-w-[96px]',
   align = 'right',
   placeholder,
 }) => (
@@ -173,7 +173,7 @@ const NameInput: React.FC<NameInputProps> = ({ value, onChange, disabled, theme,
     onChange={(e) => onChange(e.target.value)}
     disabled={disabled}
     placeholder={placeholder}
-    className={`w-full min-w-[80px] border border-slate-300 bg-white rounded px-2 py-1 text-center text-xs font-semibold text-slate-800 outline-none transition disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${theme.focus}`}
+    className={`w-full min-w-[96px] border border-slate-300 bg-white rounded px-2.5 py-1 text-center text-xs font-semibold text-slate-800 outline-none transition disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${theme.focus}`}
   />
 );
 
@@ -1055,13 +1055,13 @@ export default function PurchaseElectricitySolarForm({
                       {meters.map(m => (
                         <React.Fragment key={`row-${month}-${m.id}`}>
                           <td className={`px-1.5 py-1.5 border-b border-r ${A.tint} ${A.border}`}>
-                            <CellInput width="w-20" theme={A} disabled={isViewer} value={row.offPeak?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'offPeak', m.id, v)} />
+                            <CellInput width="w-full min-w-[110px]" theme={A} disabled={isViewer} value={row.offPeak?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'offPeak', m.id, v)} />
                           </td>
                           <td className={`px-1.5 py-1.5 border-b border-r ${A.tint} ${A.border}`}>
-                            <CellInput width="w-20" theme={A} disabled={isViewer} value={row.peak?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'peak', m.id, v)} />
+                            <CellInput width="w-full min-w-[110px]" theme={A} disabled={isViewer} value={row.peak?.[m.id] || ''} onChange={(v) => updateNestedQty(month, 'peak', m.id, v)} />
                           </td>
                           <td className={`px-1.5 py-1.5 border-b border-r ${A.tint} ${A.border}`}>
-                            <CellInput width="w-20" theme={A} disabled value={getMeterFlatRate(row, m.id)} onChange={() => undefined} />
+                            <CellInput width="w-full min-w-[100px]" theme={A} disabled value={getMeterFlatRate(row, m.id)} onChange={() => undefined} />
                           </td>
                         </React.Fragment>
                       ))}

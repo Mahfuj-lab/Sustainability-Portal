@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, Beaker, Check, ChevronDown, FileSpreadsheet, Lock, Plus, Printer,
+  AlertTriangle, Beaker, Check, CheckCircle2, ChevronDown, FileSpreadsheet, Lock, Plus, Printer, Save,
   Search, ShieldAlert, ShieldCheck, Trash2, X,
 } from 'lucide-react';
 import {
@@ -780,7 +780,19 @@ const stmtCode = (s: string): string => /^[HP]\d{3}[A-Za-z+]*/.exec(s)?.[0] ?? s
 // SMALL UI ATOMS
 // ============================================================
 const cellBase =
-  'w-full h-8 max-w-[66px] px-1 text-xs text-center text-slate-800 bg-transparent border-0 rounded-none focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed disabled:text-slate-500';
+  'w-full min-w-[85px] min-h-8 px-2.5 py-1 text-xs text-left text-slate-800 bg-transparent border-0 rounded-none focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed disabled:text-slate-500';
+
+const isLongTextColumn = (key: string) =>
+  ['name', 'manufacturer', 'supplier', 'hazName', 'hazCas', 'hPhys', 'hHealth', 'hEnv',
+    'pGen', 'pPrev', 'pResp', 'pStor', 'pDisp', 'ppeBody', 'ppeEyes', 'ppeHands',
+    'ppeHearing', 'ppeResp', 'storCond', 'nonCompat'].includes(key);
+
+const columnWidth = (column: ColumnDef): number => {
+  if (['hPhys', 'hHealth', 'hEnv', 'pGen', 'pPrev', 'pResp', 'pStor', 'pDisp'].includes(column.key)) return 280;
+  if (['name', 'hazName', 'storCond', 'nonCompat'].includes(column.key)) return 260;
+  if (['manufacturer', 'supplier', 'hazCas', 'ppeBody', 'ppeEyes', 'ppeHands', 'ppeHearing', 'ppeResp'].includes(column.key)) return 240;
+  return Math.max(column.width || 0, 96);
+};
 
 const BADGE_CLS: Record<AlertState, string> = {
   na: 'bg-slate-100 text-slate-500 border-slate-200',
@@ -1125,18 +1137,48 @@ const RowView = React.memo(function RowView({ row, index, columns, readOnly, tod
       case 'hstat':
       case 'pstat':
         return (
-          <StatementPicker
-            value={Array.isArray(raw) ? raw : []}
-            family={col.type === 'hstat' ? 'H' : 'P'}
-            group={col.stmt ?? ''}
-            label={col.label}
+          <textarea
+            rows={2}
+            ref={(element) => {
+              if (!element) return;
+              element.style.height = 'auto';
+              element.style.height = `${element.scrollHeight}px`;
+            }}
+            className={`${cellBase} resize-y whitespace-pre-wrap`}
+            value={Array.isArray(raw) ? raw.join('\n') : v}
             disabled={readOnly}
-            onChange={(val) => set(col.key, val)}
+            title={Array.isArray(raw) ? raw.join('\n') : v}
+            onChange={(e) => set(col.key, e.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))}
+            onInput={(e) => {
+              e.currentTarget.style.height = 'auto';
+              e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+            }}
           />
         );
       case 'longtext':
       case 'text':
       default:
+        if (isLongTextColumn(col.key) || col.type === 'longtext') {
+          return (
+            <textarea
+              rows={2}
+              ref={(element) => {
+                if (!element) return;
+                element.style.height = 'auto';
+                element.style.height = `${element.scrollHeight}px`;
+              }}
+              className={`${cellBase} resize-y whitespace-pre-wrap`}
+              value={v}
+              disabled={readOnly}
+              title={v}
+              onChange={(e) => set(col.key, e.target.value)}
+              onInput={(e) => {
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+              }}
+            />
+          );
+        }
         return (
           <input
             className={cellBase} value={v} disabled={readOnly} title={v}
@@ -1225,7 +1267,7 @@ const SectionTable: React.FC<SectionTableProps> = ({ section, rows, tiers, readO
   );
   const tierRuns = useMemo(() => makeRuns(columns, (c) => c.tier), [columns]);
   const groupRuns = useMemo(() => makeRuns(columns, (c) => c.group), [columns]);
-  const totalWidth = (columns.length + 3) * 72;
+  const totalWidth = 72 + columns.reduce((total, column) => total + columnWidth(column), 0) + 190 + 44;
 
   const handleCell = useCallback(
     (id: string, key: string, value: CellValue) => onCell(section.id, id, key, value),
@@ -1239,9 +1281,9 @@ const SectionTable: React.FC<SectionTableProps> = ({ section, rows, tiers, readO
         <table className="inventory-compact-table border-separate border-spacing-0 text-[11px]" style={{ width: totalWidth, tableLayout: 'fixed' }}>
           <colgroup>
             <col style={{ width: 72 }} />
-            {columns.map((c) => <col key={c.key} style={{ width: 72 }} />)}
-            <col style={{ width: 72 }} />
-            <col style={{ width: 72 }} />
+            {columns.map((c) => <col key={c.key} style={{ width: columnWidth(c) }} />)}
+            <col style={{ width: 190 }} />
+            <col style={{ width: 44 }} />
           </colgroup>
           <thead>
             <tr>
@@ -1423,6 +1465,23 @@ const ChemicalInventoryForm: React.FC<ChemicalInventoryFormProps> = ({
     unit: selectedUnit, year: selectedYear, moduleId: MODULE_ID, storageKey,
     payload: data, restGet, restSet, enabled: !readOnly, ready,
   });
+  const [manualSaveState, setManualSaveState] = useState<{ savedAt: string; error: string; saving: boolean }>({
+    savedAt: '', error: '', saving: false,
+  });
+  const saveChemicalInventory = useCallback(async () => {
+    if (!ready || readOnly) return false;
+    setManualSaveState(current => ({ ...current, error: '', saving: true }));
+    try {
+      const saved = await saveNow();
+      if (!saved) throw new Error('The local draft or Firestore save did not complete.');
+      setManualSaveState({ savedAt: new Date().toLocaleString(), error: '', saving: false });
+      return true;
+    } catch (saveError) {
+      const message = saveError instanceof Error ? saveError.message : String(saveError);
+      setManualSaveState(current => ({ ...current, error: message, saving: false }));
+      return false;
+    }
+  }, [ready, readOnly, saveNow]);
 
   // ---- keep "today" fresh across midnight ----
   useEffect(() => {
@@ -1742,13 +1801,15 @@ const ChemicalInventoryForm: React.FC<ChemicalInventoryFormProps> = ({
               {!readOnly && (
                 <button
                   type="button"
-                  onClick={() => { void saveNow(); }}
-                  disabled={!ready}
-                  className="mt-1 px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-[11px] font-bold"
+                  onClick={() => { void saveChemicalInventory(); }}
+                  disabled={!ready || manualSaveState.saving}
+                  className="mt-2 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  Save Now
+                  <Save size={14} /> Save Chemical Inventory
                 </button>
               )}
+              {manualSaveState.savedAt && <span className="mt-1 block text-[10px] font-semibold text-emerald-700"><CheckCircle2 size={12} className="mr-1 inline" />Saved to Cloud! {manualSaveState.savedAt}</span>}
+              {manualSaveState.error && <span role="alert" className="mt-1 block text-[10px] font-semibold text-red-600">{manualSaveState.error}</span>}
             </div>
           </div>
         </div>
@@ -2005,6 +2066,22 @@ const ChemicalInventoryForm: React.FC<ChemicalInventoryFormProps> = ({
           />
         </div>
       </div>
+      {!readOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+          <div className="text-xs text-emerald-800">
+            {manualSaveState.savedAt && <span className="font-semibold"><CheckCircle2 size={13} className="mr-1 inline" />Saved to Cloud! {manualSaveState.savedAt}</span>}
+            {manualSaveState.error && <span role="alert" className="font-semibold text-red-700">{manualSaveState.error}</span>}
+          </div>
+          <button
+            type="button"
+            onClick={() => { void saveChemicalInventory(); }}
+            disabled={!ready || manualSaveState.saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Save size={15} /> Save Chemical Inventory
+          </button>
+        </div>
+      )}
     </div>
   );
 };

@@ -37,16 +37,31 @@ export const MonthlyChart: React.FC<{ labels: string[]; actual: N[]; baseline: N
   const y = (v: number) => PT + ih - (v / max) * ih;
   const line = baseline.map((v, i) => (v === null ? null : { x: PL + slot * i + slot / 2, y: y(v) }));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="Monthly actual versus baseline">
+    <svg viewBox={`0 0 ${W} ${H + 20}`} className="w-full h-auto" role="img" aria-label="Monthly actual versus baseline">
       <Defs /><Grid max={max} />
       {actual.map((v, i) => {
         if (v === null) return null;
         const bw = slot * 0.55, x = PL + slot * i + (slot - bw) / 2;
         const bad = baseline[i] !== null && v > (baseline[i] as number);
-        return <rect key={i} x={x} y={y(v)} width={bw} height={Math.max(H - PB - y(v), 0)} rx="3" fill={bad ? 'url(#bteBad)' : 'url(#bteGood)'} filter="url(#bteGlow)" />;
+        return (
+          <g key={i}>
+            <rect x={x} y={y(v)} width={bw} height={Math.max(H - PB - y(v), 0)} rx="3" fill={bad ? 'url(#bteBad)' : 'url(#bteGood)'} filter="url(#bteGlow)" />
+            <text x={x + bw / 2} y={Math.max(PT + 9, y(v) - 5)} textAnchor="middle" fontSize="8" fill="#e2e8f0">{fmt(v)}</text>
+          </g>
+        );
       })}
       <path d={pathOf(line)} fill="none" stroke="#22d3ee" strokeWidth="2" strokeDasharray="5 4" filter="url(#bteGlow)" />
+      {line.map((p, i) => p && (
+        <g key={`benchmark-${i}`}>
+          <circle cx={p.x} cy={p.y} r="2.5" fill="#22d3ee" />
+          <text x={p.x} y={Math.max(PT + 9, p.y - 6)} textAnchor="middle" fontSize="8" fill="#a5f3fc">{fmt(baseline[i])}</text>
+        </g>
+      ))}
       {labels.map((l, i) => <text key={l} x={PL + slot * i + slot / 2} y={H - 10} textAnchor="middle" fontSize="10" className="text-slate-400" fill="currentColor">{l}</text>)}
+      <g fontSize="9" fill="#cbd5e1">
+        <rect x={PL} y={H - 2} width="8" height="8" rx="2" fill="url(#bteGood)" /><text x={PL + 12} y={H + 5}>Actual</text>
+        <line x1={PL + 75} x2={PL + 93} y1={H + 2} y2={H + 2} stroke="#22d3ee" strokeWidth="2" strokeDasharray="4 3" /><text x={PL + 98} y={H + 5}>Baseline benchmark</text>
+      </g>
     </svg>
   );
 };
@@ -67,6 +82,12 @@ export const TrajectoryChart: React.FC<{ years: number[]; target: N[]; actual: N
       <path d={pathOf(tp)} fill="none" stroke="#22d3ee" strokeWidth="2" filter="url(#bteGlow)" />
       <path d={pathOf(ap)} fill="none" stroke="#34d399" strokeWidth="2.5" filter="url(#bteGlow)" />
       {ap.map((p, i) => p && <circle key={i} cx={p.x} cy={p.y} r="4" fill="#34d399" filter="url(#bteGlow)" />)}
+      {tp.map((p, i) => p && (
+        <text key={`target-label-${i}`} x={p.x} y={p.y - 8} textAnchor="middle" fontSize="8" fill="#a5f3fc">{fmt(target[i])}</text>
+      ))}
+      {ap.map((p, i) => p && (
+        <text key={`actual-label-${i}`} x={p.x} y={p.y + 13} textAnchor="middle" fontSize="8" fill="#a7f3d0">{fmt(actual[i])}</text>
+      ))}
       {years.map((yr, i) => <text key={yr} x={px(i)} y={H - 10} textAnchor="middle" fontSize="10" className="text-slate-400" fill="currentColor">{yr}</text>)}
       <g fontSize="10" className="text-slate-300" fill="currentColor">
         <circle cx={PL + 8} cy={8} r="4" fill="#22d3ee" /><text x={PL + 16} y={11}>Target path</text>
@@ -94,7 +115,12 @@ export const DonutChart: React.FC<{ slices: { label: string; value: number; colo
         <text x="70" y="84" textAnchor="middle" fontSize="9" fill="currentColor" opacity="0.7">actions</text>
       </svg>
       <ul className="text-xs space-y-1">
-        {slices.map(s => (<li key={s.label} className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color }} />{s.label} <b>{s.value}</b></li>))}
+        {slices.map(s => (
+          <li key={s.label} className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color }} />
+            {s.label} <b>{s.value}</b><span className="text-slate-500">{total ? `${((s.value / total) * 100).toFixed(1)}%` : '0%'}</span>
+          </li>
+        ))}
       </ul>
     </div>
   );

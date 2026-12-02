@@ -31,7 +31,8 @@ export interface UserManagementProps {
   [key: string]: any;
 }
 
-type RoleKey = 'super_admin' | 'unit_admin' | 'data_entry' | 'viewer';
+type RoleKey = 'super_admin' | 'admin' | 'editor' | 'viewer';
+type ModulePermission = 'editor' | 'viewer';
 
 interface RoleDef {
   key: RoleKey;
@@ -48,6 +49,7 @@ interface PortalUser {
   allUnits: boolean;
   units: string[];
   modules: string[];
+  modulePermissions: Record<string, ModulePermission>;
   status: string;
   createdAt?: string;
 }
@@ -65,16 +67,16 @@ interface AuditLog {
 
 const ROLES: RoleDef[] = [
   { key: 'super_admin', label: 'Super Admin', badgeClass: 'bg-purple-100 text-purple-700 border-purple-200' },
-  { key: 'unit_admin', label: 'Unit Admin', badgeClass: 'bg-blue-100 text-blue-700 border-blue-200' },
-  { key: 'data_entry', label: 'Data Entry Officer', badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
-  { key: 'viewer', label: 'Auditor / Viewer', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' },
+  { key: 'admin', label: 'Admin', badgeClass: 'bg-blue-100 text-blue-700 border-blue-200' },
+  { key: 'editor', label: 'Editor', badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+  { key: 'viewer', label: 'Viewer', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' },
 ];
 
 const ROLE_LABEL: Record<RoleKey, string> = {
   super_admin: 'Super Admin',
-  unit_admin: 'Unit Admin',
-  data_entry: 'Data Entry Officer',
-  viewer: 'Auditor / Viewer',
+  admin: 'Admin',
+  editor: 'Editor',
+  viewer: 'Viewer',
 };
 
 const ALL_MODULES: string[] = [
@@ -132,12 +134,15 @@ function normalizeUsers(raw: unknown): PortalUser[] {
       fullName: typeof r.fullName === 'string' ? r.fullName : '',
       email: typeof r.email === 'string' ? r.email : '',
       designation: typeof r.designation === 'string' ? r.designation : '',
-      role: (['super_admin', 'unit_admin', 'data_entry', 'viewer'] as RoleKey[]).includes(r.role)
-        ? (r.role as RoleKey)
-        : 'viewer',
+      role: r.role === 'unit_admin' ? 'admin' : r.role === 'data_entry' ? 'editor'
+        : (['super_admin', 'admin', 'editor', 'viewer'] as RoleKey[]).includes(r.role) ? r.role as RoleKey : 'viewer',
       allUnits: Boolean(r.allUnits),
       units: Array.isArray(r.units) ? r.units.filter((u: any) => typeof u === 'string') : [],
       modules: Array.isArray(r.modules) ? r.modules.filter((m: any) => typeof m === 'string') : [],
+      modulePermissions: r.modulePermissions && typeof r.modulePermissions === 'object'
+        ? Object.fromEntries(Object.entries(r.modulePermissions)
+          .filter((entry): entry is [string, ModulePermission] => entry[1] === 'editor' || entry[1] === 'viewer'))
+        : {},
       status: r.status === 'suspended' ? 'suspended' : 'active',
       createdAt: typeof r.createdAt === 'string' ? r.createdAt : undefined,
     }));
@@ -166,10 +171,11 @@ function emptyUser(): PortalUser {
     fullName: '',
     email: '',
     designation: '',
-    role: 'data_entry',
+    role: 'editor',
     allUnits: false,
     units: [],
     modules: [],
+    modulePermissions: {},
     status: 'active',
   };
 }
@@ -189,7 +195,7 @@ const SAMPLE_LOGS: AuditLog[] = [
     id: 'sample-2',
     timestamp: new Date(Date.now() - 3600_000).toISOString(),
     userName: 'System',
-    userRole: 'unit_admin',
+    userRole: 'admin',
     unit: 'DKL',
     module: 'GHG Summary',
     action: 'Export',
@@ -296,6 +302,7 @@ export default function UserManagement({
   };
 
   const handleSaveUser = async (payload: PortalUser): Promise<void> => {
+    if (!isSuperAdmin) return;
     setSavingUser(true);
     try {
       const exists = users.some((u) => u.id === payload.id);
@@ -311,11 +318,13 @@ export default function UserManagement({
   };
 
   const handleRemoveUser = async (id: string): Promise<void> => {
+    if (!isSuperAdmin) return;
     const next = users.filter((u) => u.id !== id);
     await persistUsers(next);
   };
 
   const handleToggleStatus = async (id: string): Promise<void> => {
+    if (!isSuperAdmin) return;
     const next = users.map((u) =>
       u.id === id ? { ...u, status: u.status === 'active' ? 'suspended' : 'active' } : u
     );
@@ -347,6 +356,14 @@ export default function UserManagement({
       return true;
     });
   }, [logs, filterUnit, filterAction, searchUser]);
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="mx-auto max-w-3xl rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
+        User management and role permissions are available to Super Admins only.
+      </div>
+    );
+  }
 
   return (
     <div className="w-full max-w-6xl mx-auto p-4 sm:p-6">
@@ -700,11 +717,40 @@ function UserForm({ initial, saving, onCancel, onSave }: UserFormProps) {
   const toggleModule = (moduleName: string): void => {
     setDraft((prev) => {
       const has = prev.modules.includes(moduleName);
+      const modules = has ? prev.modules.filter((m) => m !== moduleName) : [...prev.modules, moduleName];
+      const modulePermissions = { ...prev.modulePermissions };
+      if (has) delete modulePermissions[moduleName];
+      else modulePermissions[moduleName] = prev.role === 'viewer' ? 'viewer' : 'editor';
       return {
         ...prev,
-        modules: has ? prev.modules.filter((m) => m !== moduleName) : [...prev.modules, moduleName],
+        modules,
+        modulePermissions,
       };
     });
+  };
+
+  const setRole = (role: RoleKey): void => {
+    setDraft((prev) => {
+      const modules = role === 'admin'
+        ? ALL_MODULES.filter((module) => module !== 'User Management')
+        : prev.modules;
+      return {
+        ...prev,
+        role,
+        allUnits: role === 'admin' || role === 'super_admin' || prev.allUnits,
+        modules,
+        modulePermissions: Object.fromEntries(modules.map((module) => [
+          module, role === 'viewer' ? 'viewer' : 'editor',
+        ])),
+      };
+    });
+  };
+
+  const setModulePermission = (moduleName: string, permission: ModulePermission): void => {
+    setDraft((prev) => ({
+      ...prev,
+      modulePermissions: { ...prev.modulePermissions, [moduleName]: permission },
+    }));
   };
 
   const handleSubmit = (): void => {
@@ -772,7 +818,7 @@ function UserForm({ initial, saving, onCancel, onSave }: UserFormProps) {
           <span className="text-xs font-medium text-slate-700">Role</span>
           <select
             value={draft.role}
-            onChange={(e) => update('role', e.target.value as RoleKey)}
+            onChange={(e) => setRole(e.target.value as RoleKey)}
             className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {ROLES.map((r) => (
@@ -793,6 +839,7 @@ function UserForm({ initial, saving, onCancel, onSave }: UserFormProps) {
             <input
               type="checkbox"
               checked={draft.allUnits}
+              disabled={draft.role === 'admin' || draft.role === 'super_admin'}
               onChange={(e) => update('allUnits', e.target.checked)}
               className="accent-emerald-600"
             />
@@ -853,6 +900,17 @@ function UserForm({ initial, saving, onCancel, onSave }: UserFormProps) {
                   className="accent-emerald-600"
                 />
                 {m}
+                {checked && draft.role !== 'viewer' && m !== 'User Management' && (
+                  <select
+                    aria-label={`${m} permission`}
+                    value={draft.modulePermissions[m] || 'editor'}
+                    onChange={(e) => setModulePermission(m, e.target.value as ModulePermission)}
+                    className="ml-auto rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px]"
+                  >
+                    <option value="editor">Editor</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                )}
               </label>
             );
           })}

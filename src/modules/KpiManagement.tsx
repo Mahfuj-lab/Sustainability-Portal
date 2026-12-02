@@ -293,9 +293,53 @@ const normModuleId = (id: string): string => {
   return aliases[key] || key;
 };
 
-const normalizeRows = (moduleId: string, payload: any): any[] => {
+const normalizeRows = (moduleId: string, payload: any, year?: number): any[] => {
   const key = normModuleId(moduleId);
   const rows = inventoryMonthRows(payload);
+
+  if (key === 'refrigerant_ods') {
+    const defaults: Record<string, number> = {
+      r22: 1810, r407c: 1774, r410a: 2088, r134a: 1430, r32: 675,
+    };
+    const customRefs = Array.isArray(payload?.customRefs) ? payload.customRefs : [];
+    const storedFactors = year
+      ? safeParse(lsGet('sustainability_factors_by_year'))?.[String(year)]
+      : undefined;
+    const configuredGwp = (value: any, normalizedName: string, depth = 0): number => {
+      if (!isObj(value) || depth > 4) return 0;
+      for (const [key, nested] of Object.entries(value)) {
+        const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if ([normalizedName, `gwp${normalizedName}`, `${normalizedName}gwp`].includes(normalizedKey)) {
+          const direct = n(nested);
+          if (direct > 0) return direct;
+          if (isObj(nested)) {
+            const nestedValue = n(nested.gwp ?? nested.value ?? nested.factor);
+            if (nestedValue > 0) return nestedValue;
+          }
+        }
+        const nestedValue = configuredGwp(nested, normalizedName, depth + 1);
+        if (nestedValue > 0) return nestedValue;
+      }
+      return 0;
+    };
+    const gwpFor = (name: string): number => {
+      const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const custom = customRefs.find((ref: any) =>
+        typeof ref?.name === 'string' && ref.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized);
+      return n(custom?.gwp) || configuredGwp(storedFactors, normalized) || defaults[normalized] || 0;
+    };
+    return rows.map(row => {
+      const values = isObj(row.values) ? row.values : {};
+      let refrigerantKg = 0;
+      let refrigerantT = 0;
+      Object.entries(values).forEach(([name, value]) => {
+        const kg = n(value);
+        refrigerantKg += kg;
+        refrigerantT += (kg * gwpFor(name)) / 1000;
+      });
+      return { ...row, refrigerantKg, refrigerantT };
+    });
+  }
 
   if (key === 'waste_mgmt') {
     const custom = isObj(payload?.custom) ? payload.custom : {};
@@ -381,7 +425,7 @@ const COMP_KEYS = [
   'grid', 'solar', 'gen', 'ng', 'diesel', 'vDiesel', 'vCng', 'vOct',
   'wMun', 'wGnd', 'wRain', 'wTotal', 'wRecycled', 'wDomestic', 'etp', 'wwRec',
   'haz', 'nonHaz', 'wasteRec', 'wasteGen', 'pcs', 'kg', 'manpower',
-  'scope3T', 'rejectKg', 'chemKg', 'zdhcNum', 'zdhcDen',
+  'scope3T', 'rejectKg', 'chemKg', 'refrigerantKg', 'refrigerantT', 'airReadings', 'zdhcNum', 'zdhcDen',
 ] as const;
 type CompKey = typeof COMP_KEYS[number];
 type Comp = Record<CompKey, number> & { active: boolean };
@@ -409,7 +453,7 @@ const sumComps = (list: Comp[]): Comp => {
   t.manpower = mpCount ? mp / mpCount : 0;
   return t;
 };
-const isActiveComp = (c: Comp) => ['grid', 'solar', 'ng', 'diesel', 'vDiesel', 'wTotal', 'wasteGen', 'pcs', 'kg', 'chemKg', 'scope3T', 'rejectKg']
+const isActiveComp = (c: Comp) => ['grid', 'solar', 'ng', 'diesel', 'vDiesel', 'wTotal', 'wasteGen', 'pcs', 'kg', 'chemKg', 'refrigerantKg', 'airReadings', 'scope3T', 'rejectKg']
   .some(k => c[k as CompKey] > 0);
 
 const NOISE_W = /bdt|cost|price|total|recycl|reuse|%|percent|ratio|(^|[_\s-])rate($|[_\s-])/i;
@@ -461,7 +505,7 @@ const prodComp = (r: any): Partial<Record<CompKey, number>> => ({
 const ETP_INC = /(treat|etp|outlet|effluent|discharge|flow).*(m3|m³)|(m3|m³).*(treat|etp|outlet|discharge|effluent)/i;
 const ETP_EXC = /bdt|cost|percent|%|recycl|reuse|inlet|ph($|_)|bod|cod|tss|tds|colou?r|temp|rate/i;
 
-interface Buckets { elec: any[]; fuel: any[]; prod: any[]; water: any[]; ww: any[]; waste: any[] }
+interface Buckets { elec: any[]; fuel: any[]; prod: any[]; water: any[]; ww: any[]; waste: any[]; air: any[]; ref: any[] }
 
 const buildMonths = (b: Buckets): Comp[] => {
   const out: Comp[] = Array.from({ length: 12 }, () => emptyComp());
@@ -491,6 +535,8 @@ const buildMonths = (b: Buckets): Comp[] => {
     wwRec: sumFields([r], /recycl|reuse|reclaim/i, NOISE),
   }));
   put(b.waste, wasteComp);
+  put(b.ref, r => ({ refrigerantKg: n(r.refrigerantKg), refrigerantT: n(r.refrigerantT) }));
+  put(b.air, () => ({ airReadings: 1 }));
   return out;
 };
 
@@ -555,7 +601,7 @@ const asManual = (v: unknown): ManualStore => {
 interface LoadedYear { months: Comp[]; chem: ChemMetrics; manual: ManualStore; hasData: boolean }
 
 const loadUnitYear = async (unit: string, year: number, restGet?: InventoryRestGet): Promise<LoadedYear> => {
-  const [elec, fuelP, fuelB, prod, water, ww, waste, chemDoc, kpiDoc] = await Promise.all([
+  const [elec, fuelP, fuelB, prod, water, ww, waste, air, ref, chemDoc, kpiDoc] = await Promise.all([
     fetchModule(unit, year, ['elec_solar', 'electricity_solar'], ['elec_solar', 'electricity_solar'], restGet),
     fetchModule(unit, year, ['ng_diesel_veh', 'fuel_vehicles'], ['ng_diesel_veh', 'fuel_vehicles'], restGet),
     fetchModule(unit, year, ['boiler_gen_comp', 'boiler_gen'], ['boiler_gen_comp', 'boiler_gen'], restGet),
@@ -563,13 +609,15 @@ const loadUnitYear = async (unit: string, year: number, restGet?: InventoryRestG
     fetchModule(unit, year, ['water_withdrawal', 'water'], ['water_withdrawal', 'water'], restGet),
     fetchModule(unit, year, ['wastewater_etp', 'wastewater'], ['wastewater_etp', 'wastewater'], restGet),
     fetchModule(unit, year, ['waste_mgmt', 'solid_waste', 'waste'], ['waste_mgmt', 'waste'], restGet),
+    fetchModule(unit, year, ['air_emission', 'air'], ['air_emission', 'air'], restGet),
+    fetchModule(unit, year, ['refrigerant_ods', 'refrigerant'], ['refrigerant_ods', 'refrigerant'], restGet),
     fetchModule(unit, year, ['chemical', 'chemical_zdhc'], ['chemical_inventory', 'chemical_zdhc', 'chemical'], restGet),
     loadInventoryPayload({
       unit, year: String(year), moduleId: 'kpi_environmental', storageKey: `kpi_${unit}_${year}_kpi_environmental`, restGet,
     }).catch(() => null),
   ]);
 
-  const b: Buckets = { elec: [], fuel: [], prod: [], water: [], ww: [], waste: [] };
+  const b: Buckets = { elec: [], fuel: [], prod: [], water: [], ww: [], waste: [], air: [], ref: [] };
   if (elec) b.elec = normalizeRows(elec.moduleId, elec.payload);
   if (fuelP || fuelB) {
     b.fuel = mergeFuelRows(
@@ -581,6 +629,8 @@ const loadUnitYear = async (unit: string, year: number, restGet?: InventoryRestG
   if (water) b.water = normalizeRows(water.moduleId, water.payload);
   if (ww) b.ww = normalizeRows(ww.moduleId, ww.payload);
   if (waste) b.waste = normalizeRows(waste.moduleId, waste.payload);
+  if (air) b.air = normalizeRows(air.moduleId, air.payload);
+  if (ref) b.ref = normalizeRows(ref.moduleId, ref.payload, year);
 
   // Legacy collections fallback
   if (restGet && (!b.elec.length || !b.fuel.length || !b.prod.length)) {
@@ -634,7 +684,7 @@ const finalizeMonths = (L: LoadedYear, manual: ManualStore): Comp[] =>
   });
 
 // ---------- BTE (Baseline, Target, Evaluation) saved targets: long-term reduction % per resource ----------
-type CatId = 'base' | 'energy' | 'ghg' | 'water' | 'waste' | 'chem';
+type CatId = 'base' | 'energy' | 'ghg' | 'water' | 'waste' | 'chem' | 'air';
 
 const scanBteTargets = (scope: string): Partial<Record<CatId, number>> => {
   const units = scope === GROUP_UNIT ? FACTORIES : [scope];
@@ -683,7 +733,7 @@ const pos = (v: number): number | null => (v > 0 ? v : null);
 const ratio = (a: number, b: number, k = 1): number | null => (a > 0 && b > 0 ? (a * k) / b : null);
 const energyMJ = (c: Comp, x: Ctx) => (c.grid + c.solar) * x.v.grid_electricity + c.ng * x.v.natural_gas
   + (c.diesel + c.vDiesel) * x.v.diesel + c.vCng * x.v.cng + c.vOct * x.v.petrol_octane;
-const scope1T = (c: Comp, x: Ctx) => (c.ng * x.f.natural_gas + (c.diesel + c.vDiesel) * x.f.diesel + c.vCng * x.f.cng + c.vOct * x.f.petrol_octane) / 1000;
+const scope1T = (c: Comp, x: Ctx) => (c.ng * x.f.natural_gas + (c.diesel + c.vDiesel) * x.f.diesel + c.vCng * x.f.cng + c.vOct * x.f.petrol_octane) / 1000 + c.refrigerantT;
 const scope2T = (c: Comp, x: Ctx) => (c.grid * x.f.grid_electricity) / 1000;
 const ghgT = (c: Comp, x: Ctx) => scope1T(c, x) + scope2T(c, x) + c.scope3T;
 
@@ -704,6 +754,7 @@ const ROWS: RowDef[] = [
   { id: 'ei_person', label: 'Normalized Energy', unit: 'MJ/Person', cat: 'energy', mode: 'norm', basis: 'person', kind: 'ratio', dir: 'lower', dec: 0, compute: (c, x) => ratio(energyMJ(c, x), c.manpower) },
   // GHG
   { id: 'scope1', label: 'Scope 1', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: (c, x) => pos(scope1T(c, x)) },
+  { id: 'refrigerant_kg', label: 'Refrigerant Consumption', unit: 'kg', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: c => pos(c.refrigerantKg) },
   { id: 'scope2', label: 'Scope 2', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: (c, x) => pos(scope2T(c, x)) },
   { id: 'scope3', label: 'Scope 3 (manual entry)', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, manualKey: 'scope3', compute: c => pos(c.scope3T) },
   { id: 'ghg_total', label: 'Total GHG', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: (c, x) => pos(ghgT(c, x)) },
@@ -731,6 +782,7 @@ const ROWS: RowDef[] = [
   { id: 'chem_kg', label: 'Total Chemical Used', unit: 'kg', cat: 'chem', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 0, compute: c => pos(c.chemKg) },
   { id: 'chem_gpk', label: 'Chemical Intensity', unit: 'g/Kg', cat: 'chem', mode: 'norm', basis: 'kg', kind: 'ratio', dir: 'lower', dec: 2, compute: c => ratio(c.chemKg, c.kg, 1000) },
   { id: 'zdhc_pct', label: 'ZDHC Compliant (Level 1-3)', unit: '%', cat: 'chem', mode: 'norm', basis: 'any', kind: 'ratio', dir: 'higher', dec: 1, compute: c => (c.zdhcDen > 0 ? (c.zdhcNum / c.zdhcDen) * 100 : null) },
+  { id: 'air_records', label: 'Air Monitoring Records', unit: 'records', cat: 'air', mode: 'abs', basis: 'any', kind: 'sum', dir: 'none', dec: 0, compute: c => pos(c.airReadings) },
 ];
 const ROW_BY_ID: Record<string, RowDef> = Object.fromEntries(ROWS.map(r => [r.id, r]));
 
@@ -741,6 +793,7 @@ const SECTION_LABEL: Record<CatId, string> = {
   water: 'Water & Wastewater KPIs',
   waste: 'Waste & Circularity KPIs',
   chem: 'Chemical (ZDHC) KPIs',
+  air: 'Air Emission Monitoring',
 };
 
 const statusOf = (val: number | null, tgt: number | null, dir: Dir): Status => {
@@ -927,6 +980,7 @@ const CATEGORY_PILLS: { id: 'all' | CatId; label: string }[] = [
   { id: 'water', label: 'Water & Wastewater' },
   { id: 'waste', label: 'Waste & Circularity' },
   { id: 'chem', label: 'Chemical (ZDHC)' },
+  { id: 'air', label: 'Air Emissions' },
 ];
 
 interface CardDef { id: string; title: string; icon: React.ElementType; primary: string; secondary: string; accent: string }
@@ -1134,7 +1188,7 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
     return true;
   }), [results, category, viewMode, basis]);
 
-  const sections = useMemo(() => (['base', 'energy', 'ghg', 'water', 'waste', 'chem'] as CatId[])
+  const sections = useMemo(() => (['base', 'energy', 'ghg', 'water', 'waste', 'chem', 'air'] as CatId[])
     .map(cat => ({ cat, rows: visibleRows.filter(r => r.def.cat === cat) })).filter(s => s.rows.length), [visibleRows]);
 
   // ----- chart data -----

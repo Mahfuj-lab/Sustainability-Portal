@@ -115,7 +115,7 @@ const THEMES: Record<'generator' | 'boiler' | 'compressor' | 'remarks', SectionT
 };
 
 const INPUT_BASE =
-  'w-full min-w-[4rem] border border-slate-300 bg-white rounded px-2 py-1 text-right text-xs text-slate-800 outline-none transition disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
+  'w-full min-w-[96px] border border-slate-300 bg-white rounded px-2.5 py-1 text-right text-xs text-slate-800 outline-none transition disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed';
 
 const NAME_INPUT_BASE =
   'w-full border border-slate-300 bg-white rounded px-2 py-1 text-center text-xs font-semibold text-slate-800 outline-none transition disabled:bg-transparent disabled:border-transparent disabled:text-slate-800';

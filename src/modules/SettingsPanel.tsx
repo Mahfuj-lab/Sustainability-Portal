@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 
 export type ThemeKey = 'emerald' | 'navy' | 'midnight' | 'teal' | 'slate';
@@ -97,7 +97,7 @@ export const THEMES: ThemeConfig[] = [
   },
 ];
 
-type SettingsTab = 'theme' | 'factors' | 'lock' | 'alerts';
+type SettingsTab = 'theme' | 'factors' | 'lock' | 'alerts' | 'bulk' | 'activity';
 
 interface EmissionFactor {
   id: string;
@@ -511,6 +511,9 @@ export interface SettingsPanelProps {
   theme?: any;
   userRole?: string;
   restGet?: (key: string) => unknown;
+  restList?: (collectionId: string) => Promise<any[]>;
+  savePortalSetting?: (key: string, value: unknown) => Promise<unknown>;
+  initialTab?: string;
   restSet?: (key: string, value: unknown) => void;
   [key: string]: any;
 }
@@ -530,8 +533,131 @@ export default function SettingsPanel({
   userRole,
   restGet,
   restSet,
+  restList,
+  savePortalSetting,
+  initialTab,
 }: SettingsPanelProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('theme');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab === 'bulk' ? 'bulk' : 'theme');
+  const [bulkOperationsEnabled, setBulkOperationsEnabled] = useState(false);
+  const [bulkSettingBusy, setBulkSettingBusy] = useState(false);
+  const [bulkSettingError, setBulkSettingError] = useState('');
+  const [activityLogs, setActivityLogs] = useState<Record<string, any>[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState('');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityUnit, setActivityUnit] = useState('');
+  const [activityUser, setActivityUser] = useState('');
+  const [activityAction, setActivityAction] = useState('');
+  const [activityFrom, setActivityFrom] = useState('');
+  const [activityTo, setActivityTo] = useState('');
+
+  useEffect(() => {
+    setActiveTab(initialTab === 'bulk' ? 'bulk' : 'theme');
+  }, [initialTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const stored = localStorage.getItem('portal_bulk_operations');
+    const loadSetting = async () => {
+      try {
+      const value: any = await Promise.resolve(restGet ? restGet('settings/portal_preferences') : null);
+      if (cancelled) return;
+      const settings = value?.data && typeof value.data === 'object' ? value.data : value;
+      const enabled = typeof settings?.bulkOperationsEnabled === 'boolean'
+        ? settings.bulkOperationsEnabled
+        : stored === 'true';
+      setBulkOperationsEnabled(enabled);
+      localStorage.setItem('portal_bulk_operations', String(enabled));
+      window.dispatchEvent(new Event('portal-bulk-operations-changed'));
+      } catch (error) {
+      if (!cancelled) {
+        setBulkOperationsEnabled(stored === 'true');
+        console.error('Failed to load bulk-operation settings from Firestore.', error);
+      }
+      }
+    };
+    void loadSetting();
+    return () => { cancelled = true; };
+  }, [restGet]);
+
+  const loadActivityLogs = useCallback(async () => {
+    setActivityLoading(true);
+    setActivityError('');
+    let local: Record<string, any>[] = [];
+    try {
+      const stored = localStorage.getItem('portal_activity_logs');
+      const parsed = stored ? JSON.parse(stored) : [];
+      if (Array.isArray(parsed)) local = parsed;
+    } catch (error) {
+      console.error('Failed to read local activity logs.', error);
+    }
+    try {
+      if (!restList) throw new Error('Activity log cloud access is unavailable.');
+      const cloud = await restList('portal_activity_logs');
+      const merged = new Map<string, Record<string, any>>();
+      [...local, ...cloud].forEach((entry, index) => merged.set(String(entry.id || entry.eventId || `${entry.timestamp}-${index}`), entry));
+      const next = [...merged.values()].sort((a, b) => String(b.timestamp || b.lastSeenAt || '').localeCompare(String(a.timestamp || a.lastSeenAt || '')));
+      setActivityLogs(next);
+      localStorage.setItem('portal_activity_logs', JSON.stringify(next));
+    } catch (error) {
+      setActivityLogs(local);
+      setActivityError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [restList]);
+
+  useEffect(() => {
+    if (activeTab !== 'activity' || userRole !== 'super_admin') return;
+    void loadActivityLogs();
+    const interval = window.setInterval(() => { void loadActivityLogs(); }, 15000);
+    return () => window.clearInterval(interval);
+  }, [activeTab, userRole, loadActivityLogs]);
+
+  const handleBulkOperationsChange = async (enabled: boolean) => {
+    const previous = bulkOperationsEnabled;
+    setBulkSettingBusy(true);
+    setBulkSettingError('');
+    try {
+      if (!savePortalSetting) throw new Error('Cloud settings storage is unavailable.');
+      await savePortalSetting('bulkOperationsEnabled', enabled);
+      localStorage.setItem('portal_bulk_operations', String(enabled));
+      setBulkOperationsEnabled(enabled);
+      window.dispatchEvent(new Event('portal-bulk-operations-changed'));
+    } catch (error) {
+      setBulkOperationsEnabled(previous);
+      setBulkSettingError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBulkSettingBusy(false);
+    }
+  };
+
+  const filteredActivityLogs = activityLogs.filter(entry => {
+    const userText = `${entry.userName || ''} ${entry.userEmail || ''}`.toLowerCase();
+    const timestamp = String(entry.timestamp || entry.lastSeenAt || '').slice(0, 10);
+    return (!activityUnit || entry.unit === activityUnit)
+      && (!activityUser || userText.includes(activityUser.toLowerCase()))
+      && (!activityAction || entry.action === activityAction)
+      && (!activityFrom || timestamp >= activityFrom)
+      && (!activityTo || timestamp <= activityTo)
+      && (!activitySearch || `${userText} ${entry.unit || ''} ${entry.module || ''} ${entry.summary || ''}`.toLowerCase().includes(activitySearch.toLowerCase()));
+  });
+
+  const exportActivityLogs = () => {
+    const quote = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const columns = ['Timestamp', 'User Name', 'Email', 'Role', 'Unit', 'Module', 'Year', 'Action', 'Change Summary', 'Device / Browser', 'Status'];
+    const rows = filteredActivityLogs.map(entry => [
+      entry.timestamp || entry.lastSeenAt, entry.userName, entry.userEmail, entry.role, entry.unit,
+      entry.module, entry.year, entry.action, entry.summary, entry.device, entry.status,
+    ]);
+    const csv = [columns, ...rows].map(row => row.map(quote).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'portal_activity_log.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [factorYear, setFactorYear] = useState<number>(2025);
   const [factors, setFactors] = useState<EmissionFactor[]>(BASE_FACTORS);
@@ -885,6 +1011,8 @@ export default function SettingsPanel({
     { id: 'factors', label: 'Emission Factors & Conversion', icon: '⚗️' },
     { id: 'lock', label: 'Data Lock & Unit Control', icon: '🔒' },
     { id: 'alerts', label: 'Alert & Notification Rules', icon: '🔔' },
+    { id: 'bulk', label: 'Bulk Operations', icon: '📋' },
+    ...(userRole === 'super_admin' ? [{ id: 'activity' as const, label: 'Activity Log', icon: '🧾' }] : []),
   ];
 
   return (
@@ -1868,6 +1996,88 @@ export default function SettingsPanel({
             >
               Save Alert Rules
             </button>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'bulk' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-800">Bulk Column / Row Operations</h2>
+          <p className="mt-1 text-sm text-slate-500">Bulk editing is disabled by default. When enabled, users in Edit mode may select a row or column and copy, paste, or clear its values.</p>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">Enable Bulk Column / Row Copy, Paste &amp; Delete</p>
+              <p className="mt-1 text-xs text-slate-500">This preference is saved to this browser and portal settings in Firestore.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={bulkOperationsEnabled}
+              disabled={bulkSettingBusy}
+              onClick={() => void handleBulkOperationsChange(!bulkOperationsEnabled)}
+              className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-60 ${bulkOperationsEnabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+            >
+              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${bulkOperationsEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+            </button>
+          </div>
+          {bulkSettingError && <p role="alert" className="mt-3 text-xs font-semibold text-red-600">{bulkSettingError}</p>}
+        </section>
+      )}
+
+      {activeTab === 'activity' && userRole === 'super_admin' && (
+        <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-800">Activity Log</h2>
+              <p className="text-xs text-slate-500">{filteredActivityLogs.length} event(s) shown · refreshes every 15 seconds</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => void loadActivityLogs()} disabled={activityLoading} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">Refresh</button>
+              <button type="button" onClick={exportActivityLogs} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Export Activity Log (Excel)</button>
+              <button type="button" onClick={() => window.print()} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">Print</button>
+            </div>
+          </div>
+          <div className="grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-2 lg:grid-cols-3">
+            <input aria-label="Search activity log" value={activitySearch} onChange={e => setActivitySearch(e.target.value)} placeholder="Search user, module, summary..." className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <select aria-label="Filter by unit" value={activityUnit} onChange={e => setActivityUnit(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
+              <option value="">All units</option>{[...new Set(activityLogs.map(entry => String(entry.unit || '')).filter(Boolean))].sort().map(unit => <option key={unit}>{unit}</option>)}
+            </select>
+            <input aria-label="Filter by user" value={activityUser} onChange={e => setActivityUser(e.target.value)} placeholder="Filter by user or email" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <select aria-label="Filter by action type" value={activityAction} onChange={e => setActivityAction(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
+              <option value="">All action types</option><option value="Login">Login</option><option value="Data Update">Data Update</option>
+            </select>
+            <label className="flex items-center gap-2 text-xs text-slate-600">From <input type="date" value={activityFrom} onChange={e => setActivityFrom(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-2" /></label>
+            <label className="flex items-center gap-2 text-xs text-slate-600">To <input type="date" value={activityTo} onChange={e => setActivityTo(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-2" /></label>
+          </div>
+          {activityError && <p role="alert" className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-xs text-amber-800">{activityError}</p>}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-emerald-50 text-emerald-900">
+                <tr>
+                  {['Timestamp / Last Seen', 'User / Email', 'Role', 'Unit', 'Module / Year', 'Action / Change Summary', 'Device / Status'].map(label => <th key={label} className="px-3 py-2 text-left font-semibold">{label}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {activityLoading && activityLogs.length === 0 && <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500">Loading activity logs…</td></tr>}
+                {!activityLoading && filteredActivityLogs.length === 0 && <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500">No matching activity events.</td></tr>}
+                {filteredActivityLogs.map((entry, index) => (
+                  <tr key={entry.id || entry.eventId || `${entry.timestamp}-${index}`} className={index % 2 ? 'bg-slate-50/60' : 'bg-white'}>
+                    <td className="whitespace-nowrap px-3 py-2">{entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}{entry.lastSeenAt && <span className="block text-[10px] text-slate-500">Last seen: {new Date(entry.lastSeenAt).toLocaleString()}</span>}</td>
+                    <td className="px-3 py-2">{entry.userName || '—'}<span className="block text-[10px] text-slate-500">{entry.userEmail || '—'}</span></td>
+                    <td className="px-3 py-2">{entry.role || '—'}</td>
+                    <td className="px-3 py-2">{entry.unit || '—'}</td>
+                    <td className="px-3 py-2">{entry.module || '—'}{entry.year && <span className="block text-[10px] text-slate-500">{entry.year}</span>}</td>
+                    <td className="max-w-md px-3 py-2">{entry.action || '—'}{entry.summary && <span className="block text-[10px] text-slate-500">{entry.summary}</span>}</td>
+                    <td className="max-w-xs px-3 py-2">{entry.device || '—'}<span className="block text-[10px] font-semibold text-emerald-700">
+                      {entry.action === 'Login' && entry.status === 'Active'
+                        && Date.now() - new Date(entry.lastSeenAt || entry.timestamp).getTime() > 90000
+                        ? 'Inactive · last heartbeat expired'
+                        : entry.status || '—'}
+                    </span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}
