@@ -13,7 +13,8 @@ import {
   ChevronDown, ChevronRight, Box, TrendingUp, Target, Globe, FileCheck, Scale, FolderOpen,
   Home, Droplets, Recycle, Cloud, Fuel, Sun, Cog, Wind, Snowflake, FlaskConical, Truck,
   Trash2, Waves, Boxes, ClipboardList, Building2, Clock, LayoutGrid, SlidersHorizontal,
-  Activity, Layers, ShieldCheck, RefreshCw, ArrowLeft, ArrowUpRight, ArrowDownRight
+  Activity, Layers, ShieldCheck, RefreshCw, ArrowLeft, ArrowUpRight, ArrowDownRight,
+  Search, Volume2, VolumeX
 } from 'lucide-react';
 import InventoryManagement from './modules/InventoryManagement';
 import SettingsPanel, { isDataLocked, THEMES } from './modules/SettingsPanel';
@@ -290,7 +291,21 @@ interface UserRecord {
   modulePermissions: Record<string, ModulePermission>;
   moduleAccess: Record<string, 'edit_export' | 'view_export' | 'none'>;
   settingsAccess: Record<string, 'none' | 'view' | 'edit'>;
+  voiceAiAccess?: boolean;
 }
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 // Backward-compatible permission aliases (old module ids -> restructured ids)
 const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
@@ -575,6 +590,396 @@ const fmt = (v: number, d = 2): string => v.toLocaleString('en-US', { minimumFra
 const safeParse = (s: string | null): any => { if (!s) return null; try { return JSON.parse(s); } catch { return null; } };
 const ssGet = (k: string): string | null => { try { return sessionStorage.getItem(k); } catch { return null; } };
 const ssSet = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch {} };
+
+interface SavedWorkspaceRecord {
+  id?: string;
+  unit?: string;
+  year?: string | number;
+  moduleId?: string;
+  subModule?: string;
+  data?: any;
+  config?: any;
+  rows?: any;
+  [key: string]: any;
+}
+
+interface DataQualityAlert {
+  id: string;
+  message: string;
+  unit: string;
+  year: string;
+  moduleId: string;
+  month?: string;
+  value?: string;
+}
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_INDEX = (value: unknown): number => {
+  const text = String(value ?? '').trim().toLowerCase();
+  return MONTH_NAMES.findIndex(month => month.toLowerCase() === text.slice(0, 3));
+};
+
+const moduleDisplayName = (moduleId: string): string => {
+  const id = (moduleId || '').toLowerCase();
+  if (/production|prod_ops/.test(id)) return 'Production & Operations';
+  if (/electric|solar/.test(id)) return 'Purchase Electricity & Solar';
+  if (/natural|fuel|diesel|boiler/.test(id)) return 'Natural Gas, Diesel & Vehicles';
+  if (/water/.test(id)) return 'Water Withdrawal';
+  if (/wastewater|etp/.test(id)) return 'Wastewater & ETP';
+  if (/waste/.test(id)) return 'Waste Management';
+  if (/bte_target|baseline/.test(id)) return 'Baseline & Target Evaluation';
+  if (/kpi/.test(id)) return 'KPI Management';
+  if (/sus_summary/.test(id)) return 'Sustainability Summary';
+  if (/license_permit/.test(id)) return 'License & Permit Tracking';
+  if (/legal/.test(id)) return 'Legal Requirement Monitoring';
+  if (/mrsl|rsl/.test(id)) return 'MRSL / RSL Monitoring';
+  if (/document|policy|sop|doc_/.test(id)) return 'Documents & Policies';
+  return moduleId.replace(/[_-]+/g, ' ').replace(/\b\w/g, char => char.toUpperCase()) || 'Saved Data';
+};
+
+const monthlyRows = (value: any, rows: Array<{ month: string; row: Record<string, any> }> = [], depth = 0): Array<{ month: string; row: Record<string, any> }> => {
+  if (!value || depth > 8) return rows;
+  if (Array.isArray(value)) {
+    value.forEach(item => {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const index = MONTH_INDEX(item.month ?? item.Month ?? item.period);
+        if (index >= 0) rows.push({ month: MONTH_NAMES[index], row: item });
+        else monthlyRows(item, rows, depth + 1);
+      } else monthlyRows(item, rows, depth + 1);
+    });
+    return rows;
+  }
+  if (typeof value !== 'object') return rows;
+  const monthIndex = MONTH_INDEX(value.month ?? value.Month ?? value.period);
+  if (monthIndex >= 0) {
+    rows.push({ month: MONTH_NAMES[monthIndex], row: value });
+    return rows;
+  }
+  Object.entries(value).forEach(([key, child]) => {
+    const index = MONTH_INDEX(key);
+    if (index >= 0 && child && typeof child === 'object' && !Array.isArray(child)) {
+      rows.push({ month: MONTH_NAMES[index], row: child as Record<string, any> });
+    } else monthlyRows(child, rows, depth + 1);
+  });
+  return rows;
+};
+
+const numericLeaves = (value: any, prefix = '', depth = 0): Array<{ key: string; value: number }> => {
+  if (depth > 5 || value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value.flatMap((item, index) => numericLeaves(item, `${prefix}[${index + 1}]`, depth + 1));
+  if (typeof value === 'object') return Object.entries(value).flatMap(([key, child]) =>
+    numericLeaves(child, prefix ? `${prefix}.${key}` : key, depth + 1));
+  if (typeof value !== 'number' && typeof value !== 'string') return [];
+  const number = typeof value === 'number' ? value : Number(String(value).replace(/,/g, ''));
+  return Number.isFinite(number) ? [{ key: prefix, value: number }] : [];
+};
+
+const metricLabel = (key: string): string | null => {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (/workingdays/.test(normalized)) return 'Working Days';
+  if (/manpower|attendance|employees/.test(normalized)) return 'Manpower';
+  if (/electric|kwh|gridpower|pemeter|purchasedelectricity|offpeak|peak/.test(normalized)) return 'Electricity';
+  if (/naturalgas|ngmeter|gasconsumption/.test(normalized)) return 'Natural Gas';
+  if (/water|withdrawal/.test(normalized)) return 'Water';
+  if (/production|prodpcs|shipment|output/.test(normalized)) return 'Production';
+  if (/ghg|emission|co2e/.test(normalized)) return 'GHG Emissions';
+  return null;
+};
+
+const voiceMetricValue = (row: Record<string, any>, metric: string): { value: number; unit: string } | null => {
+  const fields = numericLeaves(row).filter(item => metricLabel(item.key) === metric);
+  if (!fields.length) return null;
+  if (metric === 'Electricity') {
+    const splitValues = fields.filter(item => /pe_meter.*(offpeak|peak)/i.test(item.key));
+    if (splitValues.length) return { value: splitValues.reduce((sum, item) => sum + item.value, 0), unit: 'kWh' };
+    const flatValues = fields.filter(item => /pe_meter.*flat/i.test(item.key));
+    const picked = flatValues.length ? flatValues : fields;
+    return { value: picked.reduce((sum, item) => sum + item.value, 0), unit: 'kWh' };
+  }
+  if (metric === 'Production') {
+    const pieces = fields.filter(item => /pcs|piece|shipment/i.test(item.key));
+    const picked = pieces.length ? pieces : fields.filter(item => /kg/i.test(item.key)).length
+      ? fields.filter(item => /kg/i.test(item.key)) : fields;
+    return { value: picked.reduce((sum, item) => sum + item.value, 0), unit: pieces.length ? 'pcs' : /kg/i.test(picked[0]?.key || '') ? 'kg' : '' };
+  }
+  if (metric === 'Water') {
+    const totals = fields.filter(item => /total.*(withdraw|water)|withdraw.*total/i.test(item.key));
+    const picked = totals.length ? totals.slice(0, 1) : fields;
+    return { value: picked.reduce((sum, item) => sum + item.value, 0), unit: 'm³' };
+  }
+  if (metric === 'GHG Emissions') {
+    const totals = fields.filter(item => /total.*(ghg|emission)|(?:ghg|emission).*total/i.test(item.key));
+    const picked = totals.length ? totals.slice(0, 1) : fields;
+    return { value: picked.reduce((sum, item) => sum + item.value, 0), unit: 'tCO₂e' };
+  }
+  const totals = fields.filter(item => /total.*manpower|manpower.*total|^man[_ .]?power$/i.test(item.key));
+  const picked = totals.length ? totals.slice(0, 1) : fields;
+  return { value: picked.reduce((sum, item) => sum + item.value, 0), unit: metric === 'Manpower' ? 'people' : '' };
+};
+
+const scanDataQuality = (records: SavedWorkspaceRecord[], unitScope: string[], year: number): DataQualityAlert[] => {
+  const scoped = records.filter(record =>
+    unitScope.includes(String(record.unit || ''))
+    && Number(record.year) >= year - 1
+    && Number(record.year) <= year
+    && !String(record.moduleId || '').includes('_certificate')
+    && !String(record.moduleId || '').includes('_attachment'),
+  );
+  const alerts: DataQualityAlert[] = [];
+  const groups = new Map<string, Array<{ year: number; monthIndex: number; month: string; field: string; value: number; row: Record<string, any>; record: SavedWorkspaceRecord }>>();
+  scoped.forEach(record => {
+    const moduleId = String(record.moduleId || record.subModule || record.id || 'saved_data');
+    const recordYear = Number(record.year);
+    const rows = monthlyRows(record.data ?? record.config ?? record.rows ?? record);
+    rows.forEach(({ month, row }) => {
+      const monthIndex = MONTH_INDEX(month);
+      if (monthIndex < 0) return;
+      numericLeaves(row).forEach(({ key, value }) => {
+        const metric = metricLabel(key);
+        if (!metric || /cost|price|rate|percent|percentage|target|baseline/i.test(key)) return;
+        const groupKey = `${record.unit}:${moduleId}:${key}`;
+        const values = groups.get(groupKey) || [];
+        values.push({ year: recordYear, monthIndex, month, field: key, value, row, record });
+        groups.set(groupKey, values);
+      });
+    });
+  });
+
+  groups.forEach((values, groupKey) => {
+    const [unit, moduleId, field] = groupKey.split(':');
+    const label = metricLabel(field) || field;
+    const nonZero = values.filter(item => item.value > 0);
+    if (/working.?days/i.test(field)) {
+      values.filter(item => item.year === year && item.value > 31).forEach(item => alerts.push({
+        id: `range:${groupKey}:${item.year}:${item.monthIndex}:${item.value}`,
+        message: `${moduleDisplayName(moduleId)} • ${label} (${field}) in ${item.month} is ${item.value.toLocaleString()} (maximum 31). Please verify the entry.`,
+        unit, year: String(item.year), moduleId, month: item.month, value: field,
+      }));
+    }
+
+    if (nonZero.length >= 2) {
+      const monthNumber = (item: { year: number; monthIndex: number }) => item.year * 12 + item.monthIndex;
+      const presentMonths = new Set(nonZero.map(monthNumber));
+      const ordered = [...presentMonths].sort((a, b) => a - b);
+      for (let current = ordered[0] + 1; current < ordered[ordered.length - 1]; current++) {
+        const missingYear = Math.floor(current / 12);
+        const missingMonth = current % 12;
+        if (missingYear !== year || presentMonths.has(current)) continue;
+        const blank = values.find(item => item.year === missingYear && item.monthIndex === missingMonth);
+        if (!blank || blank.value === 0) alerts.push({
+          id: `missing:${groupKey}:${missingYear}:${missingMonth}`,
+          message: `${moduleDisplayName(moduleId)} • ${label} (${field}) in ${MONTH_NAMES[missingMonth]} appears blank between recorded months. Please cross-check this month.`,
+          unit, year: String(missingYear), moduleId, month: MONTH_NAMES[missingMonth], value: field,
+        });
+      }
+    }
+
+    if (nonZero.length >= 4) {
+      const sorted = nonZero.map(item => item.value).sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      if (median <= 0) return;
+      nonZero.filter(item => item.year === year).forEach(item => {
+        const deviation = Math.abs(item.value - median) / median;
+        if (deviation >= 0.14) alerts.push({
+          id: `fluctuation:${groupKey}:${item.year}:${item.monthIndex}:${item.value}`,
+          message: `${moduleDisplayName(moduleId)} • ${label} (${field}) in ${item.month} (${item.value.toLocaleString()}) differs sharply from the monthly historical median (${median.toLocaleString()}). Please verify the entry.`,
+          unit, year: String(item.year), moduleId, month: item.month, value: field,
+        });
+      });
+    }
+  });
+  return alerts;
+};
+
+const routeForRecord = (record: SavedWorkspaceRecord): string => {
+  const moduleKey = String(record.moduleId || '').toLowerCase();
+  const subModuleKey = String(record.subModule || '').toLowerCase();
+  const id = `${moduleKey} ${subModuleKey} ${record.category || ''} ${record.type || ''} ${record.id || ''}`.toLowerCase();
+  if (subModuleKey.startsWith('doc_')) return subModuleKey;
+  if (subModuleKey.startsWith('kpi_')) return subModuleKey;
+  if (moduleKey.startsWith('kpi_')) return moduleKey;
+  if (subModuleKey.startsWith('esg_')) return subModuleKey;
+  if (moduleKey.startsWith('esg_')) return moduleKey;
+  if (subModuleKey.startsWith('hr_')) return subModuleKey;
+  if (moduleKey.startsWith('hr_')) return moduleKey;
+  if (subModuleKey.startsWith('fp_')) return subModuleKey;
+  if (moduleKey.startsWith('fp_')) return moduleKey;
+  if (/prod_ops|production/.test(id)) return 'inv_production_operations';
+  if (/elec|solar/.test(id)) return 'inv_electricity_solar';
+  if (/boiler|gen_comp/.test(id)) return 'inv_steam_boiler';
+  if (/ng_diesel|fuel|natural.?gas/.test(id)) return 'inv_fuel_vehicles';
+  if (/water/.test(id)) return 'inv_water_withdrawal';
+  if (/wastewater|etp/.test(id)) return 'inv_wastewater_etp';
+  if (/waste/.test(id)) return 'inv_solid_waste';
+  if (/chemical/.test(id)) return 'inv_chemical';
+  if (/refrigerant/.test(id)) return 'inv_refrigerant';
+  if (/air_emission/.test(id)) return 'inv_air_emission';
+  if (/commuting|transport/.test(id)) return 'inv_transport';
+  if (/ghg/.test(id)) return 'inv_ghg_summary';
+  if (/bte_normalized/.test(id)) return 'bte_normalized';
+  if (/bte_absolute/.test(id)) return 'bte_absolute';
+  if (/bte|baseline/.test(id)) return /normalized|intensity/i.test(JSON.stringify(record.config || record.data || {})) ? 'bte_normalized' : 'bte_absolute';
+  if (/kpi/.test(id)) return 'kpi_environmental';
+  if (/sus_summary/.test(id)) return 'sus_summary_main';
+  if (/^mcd|mcd_data/.test(moduleKey) || /mcd/.test(subModuleKey)) return 'esg_mcd_data';
+  if (/human_resource/.test(id)) return 'hr_total_manpower';
+  if (/long_term_strategy|strategy/.test(id)) return 'lts_main';
+  if (/factory_profile/.test(id)) return 'fp_basic_info';
+  if (/license_permit/.test(id)) return 'lp_tracking';
+  if (/legal/.test(id)) return 'legal_main';
+  if (/mrsl|rsl/.test(id)) return 'mrsl_rsl_monitoring';
+  if (/document|policy|sop/.test(id)) return 'doc_admin';
+  return '';
+};
+
+const categoryForRecord = (record: SavedWorkspaceRecord): string => {
+  const id = `${record.moduleId || ''} ${record.subModule || ''} ${record.category || ''} ${record.type || ''} ${record.id || ''}`.toLowerCase();
+  if (/bte|baseline|target/.test(id)) return 'Baseline & Target';
+  if (/kpi|sus_summary|sustainability_summary/.test(id)) return 'KPI & Summary';
+  if (/license|permit|legal|mrsl|rsl|document|policy|sop|doc_/.test(id)) return 'Licenses & Docs';
+  return 'Inventory';
+};
+
+const recordSearchText = (record: SavedWorkspaceRecord): string => {
+  try {
+    const text = JSON.stringify(record).toLowerCase();
+    return `${text} ${text.replace(/[^a-z0-9]/g, '')}`;
+  } catch { return ''; }
+};
+
+const searchQueryTokens = (query: string): string[] => {
+  const filler = new Set(['the', 'what', 'how', 'many', 'much', 'please', 'tell', 'me', 'is', 'was', 'for', 'in', 'of', 'and', 'koto', 'silo', 'ase', 'ki', 'er', 'meyad', 'din', 'baki', 'status', 'epyllion', 'group', 'total', 'all']);
+  const monthAliases: Record<string, string> = {
+    january: 'jan', february: 'feb', march: 'mar', april: 'apr', may: 'may', june: 'jun',
+    july: 'jul', august: 'aug', september: 'sep', october: 'oct', november: 'nov', december: 'dec',
+  };
+  return query.toLowerCase().split(/\s+/).filter(Boolean).map(term => monthAliases[term] || term).filter(term => !filler.has(term));
+};
+
+const searchHighlightTerms = (record: SavedWorkspaceRecord, query: string): string[] => {
+  const terms = searchQueryTokens(query).filter(term =>
+    !FACTORIES.some(unit => unit.toLowerCase() === term)
+    && !/^20\d{2}$/.test(term)
+    && !['inventory', 'baseline', 'target', 'kpi', 'summary', 'license', 'licenses', 'docs'].includes(term),
+  );
+  const rows = monthlyRows(record.data ?? record.config ?? record.rows);
+  const match = rows.find(item => {
+    const text = JSON.stringify(item.row).toLowerCase();
+    const fields = numericLeaves(item.row);
+    return terms.every(term =>
+      text.includes(term)
+      || item.month.toLowerCase().includes(term)
+      || (metricLabel(term) !== null && fields.some(field => metricLabel(field.key) === metricLabel(term))),
+    );
+  });
+  if (!match) return terms.slice(0, 3);
+  const values = numericLeaves(match.row).filter(item => item.value !== 0).slice(0, 2).map(item => String(item.value));
+  return [match.month, ...values].filter(Boolean);
+};
+
+const answerFromSavedRecords = (
+  query: string,
+  records: SavedWorkspaceRecord[],
+  activeUnit: string,
+  activeYear: number,
+): { answer: string; record: SavedWorkspaceRecord; terms: string[] } | null => {
+  const normalized = query.toLowerCase();
+  const requestedYear = Number(normalized.match(/\b20\d{2}\b/)?.[0]) || activeYear;
+  let monthIndex = MONTH_NAMES.findIndex((month, index) =>
+    new RegExp(`\\b${month.toLowerCase()}\\w*\\b|\\b${['january','february','march','april','may','june','july','august','september','october','november','december'][index]}\\b`).test(normalized));
+  if (monthIndex < 0 && /today|ajke|আজকে/.test(normalized)) monthIndex = new Date().getMonth();
+  const namedUnits = FACTORIES.filter(unit => normalized.includes(unit.toLowerCase()));
+  const targetUnits = activeUnit === GROUP_UNIT ? (namedUnits.length ? namedUnits : FACTORIES) : [activeUnit];
+  const scoped = records.filter(record =>
+    targetUnits.includes(String(record.unit || ''))
+    && String(record.year || '') === String(requestedYear),
+  );
+  const voiceTerms = normalized.split(/\s+/).filter(term => term.length > 2 && !/^(the|what|how|many|much|total|please|tell|me|is|was|for|in|of|and|koto|silo|ase|ki|er|meyad|din|baki|status|ki)$/.test(term));
+  const registerRecords = scoped.filter(record => /license|permit|legal|mrsl|rsl|document|policy|sop/i.test(
+    `${record.moduleId || ''} ${record.subModule || ''} ${record.category || ''} ${record.type || ''} ${record.id || ''}`,
+  ));
+  const collectObjects = (value: any, output: Record<string, any>[] = [], depth = 0): Record<string, any>[] => {
+    if (!value || depth > 7) return output;
+    if (Array.isArray(value)) value.forEach(item => collectObjects(item, output, depth + 1));
+    else if (typeof value === 'object') {
+      output.push(value);
+      Object.values(value).forEach(item => collectObjects(item, output, depth + 1));
+    }
+    return output;
+  };
+  const expiryMatch = registerRecords.flatMap(record => collectObjects(record.data ?? record.rows ?? record))
+    .find(row => {
+      const text = `${row.name || ''} ${row.title || ''} ${row.policy || ''} ${row.license || ''} ${row.requirement || ''}`.toLowerCase();
+      return voiceTerms.some(term => text.includes(term)) && (row.validUpTo || row.expiryDate || row.expiry || row.status);
+    });
+  if (expiryMatch) {
+    const name = String(expiryMatch.name || expiryMatch.title || expiryMatch.policy || expiryMatch.license || expiryMatch.requirement || 'Saved register entry');
+    const expiry = String(expiryMatch.validUpTo || expiryMatch.expiryDate || expiryMatch.expiry || '');
+    if (expiry && /^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
+      const today = new Date();
+      const target = new Date(`${expiry}T00:00:00`);
+      const days = Math.ceil((target.getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
+      const validity = days < 0 ? `expired ${Math.abs(days)} day${days === -1 ? '' : 's'} ago` : days === 0 ? 'expires today' : `${days} day${days === 1 ? '' : 's'} remaining`;
+      const source = registerRecords.find(record => collectObjects(record.data ?? record.rows ?? record).includes(expiryMatch)) || registerRecords[0];
+      if (source) return { answer: `${name}: valid up to ${expiry}; ${validity}.`, record: source, terms: [name] };
+    }
+    const source = registerRecords.find(record => collectObjects(record.data ?? record.rows ?? record).includes(expiryMatch));
+    if (source) return { answer: `${name}: saved status is ${String(expiryMatch.status || 'not specified')}.`, record: source, terms: [name] };
+  }
+
+  const metric = /manpower|man power|employee|attendance|attend|jon|জন/.test(normalized) ? 'Manpower'
+    : /electric|বিদ্যুৎ|kwh/.test(normalized) ? 'Electricity'
+      : /water|পানি|withdraw/.test(normalized) ? 'Water'
+        : /ghg|emission|carbon|co2/.test(normalized) ? 'GHG Emissions'
+          : /production|produce|output|utpadon|উৎপাদন/.test(normalized) ? 'Production' : '';
+  if (metric) {
+    const candidates: Array<{ record: SavedWorkspaceRecord; month: string; value: number; key: string }> = [];
+    scoped.forEach(record => monthlyRows(record.data ?? record.config ?? record.rows).forEach(({ month, row }) => {
+      if (monthIndex >= 0 && MONTH_INDEX(month) !== monthIndex) return;
+      const metricValue = voiceMetricValue(row, metric);
+      if (metricValue && metricValue.value > 0) candidates.push({ record, month, value: metricValue.value, key: metricValue.unit });
+    }));
+    const sourceRank = (record: SavedWorkspaceRecord): number => {
+      const source = `${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`.toLowerCase();
+      if (metric === 'Manpower' || metric === 'Production') return /prod_ops|production_data|production/.test(source) ? 0 : /human_resource|hr_|manpower/.test(source) ? 1 : 5;
+      if (metric === 'Electricity') return /elec_solar|energy_data|electric/.test(source) ? 0 : 5;
+      if (metric === 'Water') return /water/.test(source) ? 0 : 5;
+      return /ghg|emission/.test(source) ? 0 : /kpi|summary/.test(source) ? 1 : 5;
+    };
+    const bestByUnitMonth = new Map<string, typeof candidates[number]>();
+    candidates.forEach(candidate => {
+      const key = `${candidate.record.unit}:${candidate.month}`;
+      const current = bestByUnitMonth.get(key);
+      if (!current || sourceRank(candidate.record) < sourceRank(current.record)) bestByUnitMonth.set(key, candidate);
+    });
+    const uniqueCandidates = [...bestByUnitMonth.values()];
+    if (uniqueCandidates.length) {
+      const total = uniqueCandidates.reduce((sum, item) => sum + item.value, 0);
+      const monthName = monthIndex >= 0 ? MONTH_NAMES[monthIndex] : '';
+      const label = metric === 'Manpower' && /today|ajke|আজকে/.test(normalized) ? 'saved monthly manpower' : metric;
+      const scopeName = namedUnits.length ? namedUnits.join(', ') : activeUnit;
+      const unit = uniqueCandidates[0].key ? ` ${uniqueCandidates[0].key}` : '';
+      const answer = `${scopeName} ${requestedYear}${monthName ? ` ${monthName}` : ''} ${label}: ${total.toLocaleString()}${unit}.`
+        + (metric === 'Manpower' && /today|ajke|আজকে/.test(normalized) ? ' The portal stores monthly manpower, not live attendance.' : '');
+      return { answer, record: uniqueCandidates[0].record, terms: [monthName, String(uniqueCandidates[0].value)].filter(Boolean) };
+    }
+  }
+
+  const documentMatch = scoped.find(record => {
+    const text = recordSearchText(record);
+    return voiceTerms.length > 0 && voiceTerms.some(term => text.includes(term));
+  });
+  if (documentMatch) {
+    const visibleFields = numericLeaves(documentMatch.data ?? documentMatch.config ?? documentMatch).slice(0, 4)
+      .map(item => `${item.key.replace(/[_\.]/g, ' ')}: ${item.value.toLocaleString()}`).join('; ');
+    return {
+      answer: `${moduleDisplayName(String(documentMatch.moduleId || documentMatch.subModule || ''))} record for ${documentMatch.unit || 'the selected unit'} (${documentMatch.year || requestedYear}) found${visibleFields ? ` — ${visibleFields}` : '.'}`,
+      record: documentMatch,
+      terms: searchHighlightTerms(documentMatch, query),
+    };
+  }
+  return null;
+};
 
 const emptyEnergyRow = (month: string): EnergyRow => ({
   month, pe_meter1_offpeak:0, pe_meter1_peak:0, pe_meter1_flat:0, pe_meter2_offpeak:0, pe_meter2_peak:0, pe_meter2_flat:0,
@@ -2790,7 +3195,19 @@ const App: React.FC = () => {
   const [pageSaveError, setPageSaveError] = useState('');
   const [requireEditUnlock, setRequireEditUnlock] = useState(() => localStorage.getItem('portal_require_edit_unlock') !== 'false');
   const [bulkOperationsEnabled, setBulkOperationsEnabled] = useState(() => localStorage.getItem('portal_bulk_operations') === 'true');
-  const [portalAuditError, setPortalAuditError] = useState('');
+  const [qualityAlerts, setQualityAlerts] = useState<DataQualityAlert[]>([]);
+  const [verifiedQualityAlerts, setVerifiedQualityAlerts] = useState<string[]>([]);
+  const [qualityScanError, setQualityScanError] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [searchCategory, setSearchCategory] = useState('All');
+  const [searchRecords, setSearchRecords] = useState<SavedWorkspaceRecord[] | null>(null);
+  const [searchError, setSearchError] = useState('');
+  const [highlightRequest, setHighlightRequest] = useState<{ terms: string[]; moduleId: string } | null>(null);
+  const [voiceAnswer, setVoiceAnswer] = useState<{ answer: string; record?: SavedWorkspaceRecord; terms: string[] } | null>(null);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const speechRecognition = useRef<SpeechRecognitionLike | null>(null);
   const [settingsStartTab, setSettingsStartTab] = useState('theme');
   const [gridSelection, setGridSelection] = useState<{ kind: 'row' | 'column'; count: number; rowCount: number } | null>(null);
   const isDataEntryPage = activeModule.startsWith('inv_') || activeModule.startsWith('fp_')
@@ -2819,14 +3236,6 @@ const App: React.FC = () => {
       window.removeEventListener('portal-bulk-operations-changed', refreshPreferences);
       window.removeEventListener('storage', refreshPreferences);
     };
-  }, []);
-  useEffect(() => {
-    const showAuditError = (event: Event) => {
-      const message = (event as CustomEvent<string>).detail;
-      setPortalAuditError(message || 'A portal audit event could not be saved.');
-    };
-    window.addEventListener('portal-audit-error', showAuditError);
-    return () => window.removeEventListener('portal-audit-error', showAuditError);
   }, []);
   const moduleHistory = useRef<string[]>([]);
   const trackedModule = useRef(activeModule);
@@ -3013,7 +3422,6 @@ const App: React.FC = () => {
         status: 'Active',
       }).catch(error => {
         console.error('Failed to update the active-session heartbeat.', error);
-        window.dispatchEvent(new CustomEvent('portal-audit-error', { detail: 'Active-session heartbeat could not be saved.' }));
       });
     };
     updateHeartbeat();
@@ -3084,6 +3492,136 @@ const App: React.FC = () => {
       }
     }
   };
+
+  const navigateToRecord = (record: SavedWorkspaceRecord, terms: string[], keepVoiceCard = false) => {
+    const moduleId = routeForRecord(record);
+    if (record.unit && FACTORIES.includes(record.unit)) setFactory(record.unit);
+    const recordYear = Number(record.year);
+    if (Number.isInteger(recordYear) && recordYear > 2000) setYear(recordYear);
+    setActiveModule(moduleId);
+    setHighlightRequest({ terms, moduleId });
+    if (!keepVoiceCard) {
+      setSearchText('');
+      setVoiceAnswer(null);
+    }
+  };
+
+  const speakAnswer = (text: string) => {
+    if (voiceMuted || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = /[\u0980-\u09ff]/.test(text) ? 'bn-BD' : 'en-US';
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const answerVoiceQuestion = async (question: string) => {
+    const query = question.trim();
+    if (!query) return;
+    setVoiceError('');
+    try {
+      const records = await loadSearchRecords();
+      const permittedRecords = records.filter(record => {
+        const moduleId = routeForRecord(record);
+        return Boolean(moduleId) && canAccessModule(moduleId);
+      });
+      const answer = answerFromSavedRecords(query, permittedRecords, factory, year);
+      if (!answer) {
+        const notFound = `I couldn't find a matching saved record for "${query}" in ${factory} • ${year}.`;
+        setVoiceAnswer({ answer: notFound, terms: [] });
+        speakAnswer(notFound);
+        return;
+      }
+      setVoiceAnswer(answer);
+      speakAnswer(answer.answer);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceError(`Voice search failed: ${message}`);
+    }
+  };
+
+  const canUseVoiceAssistant = isSuper || user?.voiceAiAccess === true;
+  const startVoiceAssistant = () => {
+    if (!canUseVoiceAssistant) return;
+    setVoiceError('');
+    if (voiceListening) {
+      speechRecognition.current?.stop();
+      setVoiceListening(false);
+      return;
+    }
+    const speechWindow = window as Window & {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setVoiceError('Speech recognition is not supported in this browser.');
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = navigator.language.toLowerCase().startsWith('bn') ? 'bn-BD' : 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = event => {
+      const transcript = Array.from(event.results).map(result => result[0]?.transcript || '').join(' ').trim();
+      if (transcript) void answerVoiceQuestion(transcript);
+    };
+    recognition.onerror = event => {
+      setVoiceError(`Speech recognition error: ${event.error}.`);
+      setVoiceListening(false);
+    };
+    recognition.onend = () => setVoiceListening(false);
+    speechRecognition.current = recognition;
+    setVoiceListening(true);
+    try {
+      recognition.start();
+    } catch (error) {
+      setVoiceListening(false);
+      setVoiceError(error instanceof Error ? error.message : 'Speech recognition could not start.');
+    }
+  };
+
+  const renderSearchBar = () => (
+    <div className="relative w-full max-w-[360px]">
+      <div className="relative">
+        <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-emerald-300/70" />
+        <input
+          value={searchText}
+          onChange={event => setSearchText(event.target.value)}
+          onFocus={() => { if (searchText.trim().length >= 2 && !searchRecords) void loadSearchRecords().catch(() => undefined); }}
+          placeholder="Search saved data…"
+          aria-label="Search saved portal data"
+          className="w-full rounded-xl border border-emerald-400/25 bg-slate-950/85 py-2 pl-9 pr-3 text-xs text-slate-100 shadow-inner shadow-black/30 outline-none placeholder:text-slate-400 focus:border-emerald-300/60 focus:ring-1 focus:ring-emerald-300/30"
+        />
+      </div>
+      {searchText.trim().length > 0 && (
+        <div className="absolute left-0 top-full z-[70] mt-2 w-[min(90vw,440px)] rounded-2xl border border-emerald-400/20 bg-slate-950/95 p-3 text-slate-100 shadow-2xl shadow-black/40 backdrop-blur-xl">
+          <div className="mb-2 flex flex-wrap gap-1">
+            {['All', 'Inventory', 'Baseline & Target', 'KPI & Summary', 'Licenses & Docs'].map(category => (
+              <button key={category} type="button" onClick={() => setSearchCategory(category)}
+                className={`rounded-full border px-2 py-1 text-[9px] font-semibold ${searchCategory === category ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-200' : 'border-white/10 text-slate-400 hover:bg-white/5'}`}>
+                {category}
+              </button>
+            ))}
+          </div>
+          {searchError && <p role="alert" className="px-2 py-2 text-[11px] text-rose-300">{searchError}</p>}
+          {searchText.trim().length < 2 ? <p className="px-2 py-3 text-[11px] text-slate-400">Enter at least 2 characters.</p>
+            : !searchRecords ? <p className="px-2 py-3 text-[11px] text-slate-400">Loading saved records…</p>
+              : searchResults.length ? searchResults.map((record, index) => {
+                const title = moduleDisplayName(String(record.moduleId || record.subModule || record.id || ''));
+                return (
+                  <button key={`${record.id || title}_${index}`} type="button"
+                    onClick={() => navigateToRecord(record, searchHighlightTerms(record, searchText))}
+                    className="block w-full rounded-xl px-3 py-2 text-left hover:bg-emerald-400/10">
+                    <span className="block truncate text-xs font-bold text-slate-100">{title}</span>
+                    <span className="mt-1 block truncate text-[10px] text-slate-400">{record.unit || 'Group'} • {record.year || '—'} • {categoryForRecord(record)}</span>
+                  </button>
+                );
+              })
+                : <p className="px-2 py-3 text-[11px] text-slate-400">No matching saved records in this scope.</p>}
+        </div>
+      )}
+    </div>
+  );
 
   const userAllowedModules = useMemo(() => {
     if (!user) return [];
@@ -3174,6 +3712,147 @@ const App: React.FC = () => {
     [getModuleAccess]);
 
   const hasUnitAccess = isGroup ? canViewGroup : (isSuper || isAdmin || userAllowedFactories.includes(factory));
+
+  const loadSearchRecords = useCallback(async () => {
+    if (searchRecords) return searchRecords;
+    setSearchError('');
+    try {
+      const [inventory, esg, energy, production] = await Promise.all([
+        restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
+      ]);
+      const records = [
+        ...inventory, ...esg,
+        ...energy.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'elec_solar' })),
+        ...production.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'prod_ops' })),
+      ].filter(record => !String(record.moduleId || '').includes('_certificate') && !String(record.moduleId || '').includes('_attachment')) as SavedWorkspaceRecord[];
+      setSearchRecords(records);
+      return records;
+    } catch (error) {
+      console.error('Could not load saved records for global search.', error);
+      const message = error instanceof Error ? error.message : String(error);
+      setSearchError(`Search could not load saved records: ${message}`);
+      throw error;
+    }
+  }, [searchRecords]);
+
+  useEffect(() => {
+    const invalidate = () => setSearchRecords(null);
+    window.addEventListener('inventory-data-changed', invalidate);
+    window.addEventListener('storage', invalidate);
+    return () => {
+      window.removeEventListener('inventory-data-changed', invalidate);
+      window.removeEventListener('storage', invalidate);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user || user.status !== 'approved' || !hasUnitAccess) {
+      setQualityAlerts([]);
+      return;
+    }
+    let active = true;
+    let running = false;
+    const scan = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const [inventory, esg, energy, production] = await Promise.all([
+          restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
+        ]);
+        if (!active) return;
+        const local = readLocalInventoryDrafts().map(draft => ({
+          unit: draft.unit, year: draft.year, moduleId: draft.moduleId, data: draft.data,
+        }));
+        const records = [
+          ...inventory, ...esg, ...local,
+          ...energy.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'elec_solar' })),
+          ...production.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'prod_ops' })),
+        ] as SavedWorkspaceRecord[];
+        const scope = isGroup ? FACTORIES : [factory];
+        const alerts = scanDataQuality(records, scope, year);
+        setQualityAlerts(alerts);
+        setVerifiedQualityAlerts(current => current.filter(id => alerts.some(alert => alert.id === id)));
+        setQualityScanError('');
+      } catch (error) {
+        if (!active) return;
+        console.error('Could not scan saved records for data quality alerts.', error);
+        setQualityScanError('The data-quality scan is temporarily unavailable. Please try again.');
+      } finally {
+        running = false;
+      }
+    };
+    void scan();
+    const refresh = () => { void scan(); };
+    const interval = window.setInterval(refresh, 60_000);
+    window.addEventListener('inventory-data-changed', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('inventory-data-changed', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [user, hasUnitAccess, isGroup, factory, year]);
+
+  const activeQualityAlert = qualityAlerts.find(alert => !verifiedQualityAlerts.includes(alert.id))
+    || (qualityScanError && !verifiedQualityAlerts.includes('quality-scan-error')
+      ? { id: 'quality-scan-error', message: qualityScanError, unit: factory, year: String(year), moduleId: '' }
+      : undefined);
+
+  const searchResults = useMemo(() => {
+    const queryTerms = searchQueryTokens(searchText);
+    if (!searchRecords || queryTerms.length === 0) return [];
+    const scope = isGroup ? FACTORIES : [factory];
+    return searchRecords
+      .filter(record => scope.includes(String(record.unit || '')))
+      .filter(record => {
+        const moduleId = routeForRecord(record);
+        return Boolean(moduleId) && canAccessModule(moduleId);
+      })
+      .filter(record => searchCategory === 'All' || categoryForRecord(record) === searchCategory)
+      .filter(record => {
+        const text = `${recordSearchText(record)} ${moduleDisplayName(String(record.moduleId || record.subModule || ''))} ${categoryForRecord(record)}`.toLowerCase();
+        return queryTerms.every(term => text.includes(term));
+      })
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .slice(0, 8);
+  }, [searchRecords, searchText, searchCategory, isGroup, factory, canAccessModule]);
+
+  useEffect(() => {
+    if (searchText.trim().length < 2 || searchRecords) return;
+    const timer = window.setTimeout(() => { void loadSearchRecords().catch(() => undefined); }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchText, searchRecords, loadSearchRecords]);
+
+  useEffect(() => {
+    if (!highlightRequest || activeModule !== highlightRequest.moduleId) return;
+    const timeout = window.setTimeout(() => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('tr, [role="row"], article, li, main section, main div'))
+        .filter(row => row.getClientRects().length > 0);
+      const normalizedTerms = highlightRequest.terms.map(term => term.toLowerCase()).filter(Boolean);
+      const includesTerm = (text: string, term: string) => text.toLowerCase().replace(/,/g, '').includes(term.replace(/,/g, ''));
+      const matchesAll = rows.filter(row => {
+        const text = row.innerText;
+        return normalizedTerms.length > 0 && normalizedTerms.every(term => includesTerm(text, term));
+      }).sort((a, b) => a.innerText.length - b.innerText.length);
+      const target = matchesAll[0] || rows.filter(row =>
+        normalizedTerms.some(term => term.length > 2 && includesTerm(row.innerText, term)),
+      ).sort((a, b) => a.innerText.length - b.innerText.length)[0];
+      if (!target) return;
+      const preferredTerm = normalizedTerms.slice(1).find(term => term.length > 0) || normalizedTerms[0];
+      const cell = Array.from(target.querySelectorAll<HTMLElement>('td, th')).find(item =>
+        includesTerm(item.innerText, preferredTerm)) || target;
+      cell.classList.add('ring-2', 'ring-amber-400', 'bg-amber-400/20');
+      cell.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      window.setTimeout(() => cell.classList.remove('ring-2', 'ring-amber-400', 'bg-amber-400/20'), 6500);
+    }, 750);
+    return () => window.clearTimeout(timeout);
+  }, [highlightRequest, activeModule, factory, year]);
+
+  useEffect(() => () => {
+    speechRecognition.current?.stop();
+    window.speechSynthesis?.cancel();
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -3828,12 +4507,19 @@ const App: React.FC = () => {
               <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 text-xs font-semibold shadow-sm hover:bg-gray-50 transition-colors">
                 <ArrowLeft size={14} /> Back
               </button>
+              <div className="hidden lg:block">{renderSearchBar()}</div>
+              {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Speak English, Bengali, or Banglish"
+                aria-label={voiceListening ? 'Stop voice assistant' : 'Start voice assistant'}
+                className={`rounded-xl border px-2.5 py-2 text-sm transition-colors ${voiceListening ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : 'border-emerald-400/25 bg-slate-950/85 text-emerald-200 hover:bg-slate-900'}`}>
+                🎙️
+              </button>}
               <span className="text-[11px] opacity-60">Unit</span>
               <select value={factory} onChange={e => setFactory(e.target.value)} className={selectCls}>
                 {unitSelectorOptions.map(f => <option key={f} value={f}>{unitLabel(f)}</option>)}
               </select>
               <span className="text-[11px] opacity-60">Year</span>
               <select value={year} onChange={e => setYear(parseInt(e.target.value))} className={selectCls}>
+                {!YEARS.includes(year) && <option value={year}>{year}</option>}
                 {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
             </div>
@@ -3845,7 +4531,7 @@ const App: React.FC = () => {
           </div>
         </div>
 
-        <div className="md:hidden px-4 pb-2 flex gap-2">
+        <div className="md:hidden px-4 pb-2 flex flex-wrap items-center gap-2">
           <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-semibold shadow-sm">
             <ArrowLeft size={14} /> Back
           </button>
@@ -3853,8 +4539,15 @@ const App: React.FC = () => {
             {unitSelectorOptions.map(f => <option key={f} value={f}>{unitLabel(f)}</option>)}
           </select>
           <select value={year} onChange={e => setYear(parseInt(e.target.value))} className={`flex-1 ${selectCls}`}>
+            {!YEARS.includes(year) && <option value={year}>{year}</option>}
             {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
           </select>
+          <div className="w-full">{renderSearchBar()}</div>
+          {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Speak English, Bengali, or Banglish"
+            aria-label={voiceListening ? 'Stop voice assistant' : 'Start voice assistant'}
+            className={`rounded-xl border px-3 py-2 text-sm transition-colors ${voiceListening ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : 'border-emerald-400/25 bg-slate-950/85 text-emerald-200 hover:bg-slate-900'}`}>
+            🎙️ Voice
+          </button>}
         </div>
       </header>
 
@@ -3885,10 +4578,16 @@ const App: React.FC = () => {
 
         {/* MAIN CONTENT AREA */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 overflow-y-auto">
-          {portalAuditError && (
+          {activeQualityAlert && (
             <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-              <span>Audit logging warning: {portalAuditError}</span>
-              <button type="button" onClick={() => setPortalAuditError('')} aria-label="Dismiss audit warning"><X size={14} /></button>
+              <span><strong className="mr-1">Data Quality Alert</strong>{activeQualityAlert.unit} • {activeQualityAlert.year} — {activeQualityAlert.message}</span>
+              <button type="button"
+                onClick={() => {
+                  if (activeQualityAlert.id === 'quality-scan-error') setQualityScanError('');
+                  else setVerifiedQualityAlerts(current => [...current, activeQualityAlert.id]);
+                }}
+                className="shrink-0 rounded-md border border-amber-400/60 px-2.5 py-1 font-bold hover:bg-amber-100"
+                aria-label="Verify and dismiss this data-quality alert">✓ Check</button>
             </div>
           )}
           {!hasUnitAccess ? (
@@ -4261,6 +4960,8 @@ const App: React.FC = () => {
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
                 userRole={effectiveModuleRole}
+                           restGet={restGet}
+                           restSet={restSet}
               />
           )}
 
@@ -4312,6 +5013,7 @@ const App: React.FC = () => {
               restSet={restSet}
               restList={restList}
               allowedUnits={userAllowedFactories}
+              allowedModules={userAllowedModules}
               settingsAccess={user.settingsAccess}
               isDataLocked={(unit: string, selectedYear: number | string, monthIndex?: number) => isDataLocked(unit, selectedYear, monthIndex)}
               getKpiSnapshot={getKpiSnapshot}
@@ -4544,6 +5246,34 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {(voiceAnswer || voiceError) && (
+        <section aria-live="polite" className="fixed bottom-5 right-5 z-[80] w-[min(92vw,420px)] rounded-2xl border border-emerald-400/25 bg-slate-950/95 p-4 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h2 className="text-xs font-extrabold tracking-wide text-emerald-200">AI Voice Assistant</h2>
+            <button type="button" onClick={() => { setVoiceAnswer(null); setVoiceError(''); window.speechSynthesis?.cancel(); }}
+              aria-label="Close voice answer" className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"><X size={15} /></button>
+          </div>
+          {voiceListening && <p className="mb-2 text-[11px] text-emerald-300">Listening…</p>}
+          {voiceAnswer && <p className="text-sm leading-relaxed text-slate-100">{voiceAnswer.answer}</p>}
+          {voiceError && <p role="alert" className="mt-2 text-[11px] text-rose-300">{voiceError}</p>}
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            <button type="button" onClick={() => {
+              const nextMuted = !voiceMuted;
+              setVoiceMuted(nextMuted);
+              if (nextMuted) window.speechSynthesis?.cancel();
+            }} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10">
+              {voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}{voiceMuted ? 'Unmute' : 'Mute'}
+            </button>
+            {voiceAnswer && <button type="button" disabled={voiceMuted} onClick={() => speakAnswer(voiceAnswer.answer)}
+              className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10 disabled:opacity-40">Replay</button>}
+            {voiceAnswer?.record && <button type="button" onClick={() => {
+              const record = voiceAnswer.record;
+              if (record) navigateToRecord(record, voiceAnswer.terms, true);
+            }} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-500">Go to Module</button>}
+          </div>
+        </section>
+      )}
+
       {/* PERMANENT DEVELOPER CREDIT & SUPPORT FOOTER */}
       <footer className="shrink-0 text-center text-[11px] text-gray-400 py-3 border-t border-gray-100 bg-white">
         © 2026 Sustainability Portal • Designed &amp; Developed by Md. Mahfuj Rahman Rasel | Support: +880 1705-472581
@@ -4566,8 +5296,8 @@ const ApprovalStatusScreen: React.FC<{ status: UserStatus; onLogout: () => void 
       </h1>
       <p className="mt-2 text-sm text-gray-600">
         {status === 'pending'
-          ? 'Your account is pending review. You will be able to access the portal after a Super Admin approves your account.'
-          : 'Your account was rejected. Please contact a Super Admin for assistance.'}
+          ? 'Your account is pending review. You will be able to access the portal after an administrator approves your account.'
+          : 'Your account was rejected. Please contact an administrator for assistance.'}
       </p>
       <button onClick={onLogout} className="mt-6 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">
         Return to Sign In

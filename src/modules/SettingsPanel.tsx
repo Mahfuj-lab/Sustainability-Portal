@@ -534,6 +534,7 @@ export interface SettingsPanelProps {
   /** Optional hook: plug in a real AI engine. Receives the report payload, returns narrative text. */
   generateAiReport?: (payload: Record<string, unknown>) => Promise<string>;
   allowedUnits?: string[];
+  allowedModules?: string[];
   settingsAccess?: Record<string, 'none' | 'view' | 'edit'>;
   isDataLocked?: (unit: string, year: number | string, monthIndex?: number) => boolean;
   [key: string]: any;
@@ -618,7 +619,7 @@ function unwrapDoc(value: unknown): Record<string, unknown> | null {
 function currentActor(): { name: string; email: string; role: string; unit: string } {
   const s = readLocal<Record<string, any>>('sp_session') || {};
   return {
-    name: s.full_name || s.name || s.email || 'Super Admin',
+    name: s.full_name || s.name || s.email || 'System user',
     email: s.email || '',
     role: s.role || '',
     unit: s.allowedUnits?.[0] || '',
@@ -920,6 +921,7 @@ interface SectionCtx {
   restList?: (collectionId: string) => Promise<any[]>;
   canEdit: boolean;
   isSuper: boolean;
+  isAdmin: boolean;
   units: string[];
   userRole?: string;
   getKpiSnapshot?: SettingsPanelProps['getKpiSnapshot'];
@@ -966,7 +968,7 @@ function rangeLabel(months: boolean[]): string {
 }
 
 function LockSection({ ctx }: { ctx: SectionCtx }) {
-  const { restGet, restSet, isSuper, units } = ctx;
+  const { restGet, restSet, canEdit, units } = ctx;
   const changes = useRef<string[]>([]);
   const [year, setYear] = useState<number>(new Date().getFullYear());
   const [extraYears, setExtraYears] = useState<number[]>([]);
@@ -1013,7 +1015,7 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
   };
 
   const mutate = (targets: string[], fn: (rec: UnitYearLock) => UnitYearLock, note: string) => {
-    if (!isSuper) return;
+    if (!canEdit) return;
     const actor = currentActor().name;
     doc.update((prev) => {
       const yearMap = { ...(prev.matrix[String(year)] || {}) };
@@ -1051,7 +1053,7 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
   return (
     <div>
       <SectionHeader no={1} title="Data Lock & Unit Control" subtitle="Lock verified data per unit — for a whole year, or month by month (e.g. Jan–Sep audited, Oct–Dec still open)." />
-      {!isSuper && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">Only a Super Admin can change locks. You are viewing the current state.</p>}
+      {!canEdit && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">Lock controls are view-only for your role.</p>}
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -1062,7 +1064,7 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
                 {years.map((y) => <option key={y} value={y}>{y}</option>)}
               </select>
             </label>
-            <button type="button" className={btnGhost} disabled={!isSuper} onClick={() => setExtraYears((p) => [...p, Math.max(...years) + 1])}>+ Add Year</button>
+            <button type="button" className={btnGhost} disabled={!canEdit} onClick={() => setExtraYears((p) => [...p, Math.max(...years) + 1])}>+ Add Year</button>
           </div>
           <div className="flex flex-wrap gap-2">
             <Badge tone="red">{stats.yearLocked} year-locked</Badge>
@@ -1078,9 +1080,9 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
               {MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}
             </select>
           </label>
-          <button type="button" className={btnGhost} disabled={!isSuper} onClick={() => lockThrough(units, throughMonth, true)}>🔒 Lock Jan–{MONTHS[throughMonth]}</button>
-          <button type="button" className={btnGhost} disabled={!isSuper} onClick={() => lockThrough(units, throughMonth, false)}>🔓 Unlock Jan–{MONTHS[throughMonth]}</button>
-          <button type="button" className={btnDanger} disabled={!isSuper} onClick={() => { if (window.confirm(`Lock the FULL year ${year} for every unit?`)) mutate(units, (r) => ({ ...r, yearLocked: true }), 'full-year LOCKED'); }}>Lock full year (all)</button>
+          <button type="button" className={btnGhost} disabled={!canEdit} onClick={() => lockThrough(units, throughMonth, true)}>🔒 Lock Jan–{MONTHS[throughMonth]}</button>
+          <button type="button" className={btnGhost} disabled={!canEdit} onClick={() => lockThrough(units, throughMonth, false)}>🔓 Unlock Jan–{MONTHS[throughMonth]}</button>
+          <button type="button" className={btnDanger} disabled={!canEdit} onClick={() => { if (window.confirm(`Lock the FULL year ${year} for every unit?`)) mutate(units, (r) => ({ ...r, yearLocked: true }), 'full-year LOCKED'); }}>Lock full year (all)</button>
         </div>
       </Card>
 
@@ -1092,12 +1094,12 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
           return (
             <Card key={unit} title={unit} subtitle={rec.updatedAt ? `Last change ${new Date(rec.updatedAt).toLocaleString()} · ${rec.updatedBy}` : 'No lock history for this year'} right={status}>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <button type="button" disabled={!isSuper} onClick={() => toggleYear(unit)} className={rec.yearLocked ? btnDanger : btnPrimary}>
+                <button type="button" disabled={!canEdit} onClick={() => toggleYear(unit)} className={rec.yearLocked ? btnDanger : btnPrimary}>
                   {rec.yearLocked ? '🔓 Unlock Full Year' : `🔒 Lock Full Year ${year}`}
                 </button>
                 <div className="flex gap-1.5">
-                  <button type="button" className={btnGhost} disabled={!isSuper || rec.yearLocked} onClick={() => lockThrough([unit], throughMonth, true)}>Lock Jan–{MONTHS[throughMonth]}</button>
-                  <button type="button" className={btnGhost} disabled={!isSuper || rec.yearLocked} onClick={() => lockThrough([unit], 11, false)}>Unlock all months</button>
+                  <button type="button" className={btnGhost} disabled={!canEdit || rec.yearLocked} onClick={() => lockThrough([unit], throughMonth, true)}>Lock Jan–{MONTHS[throughMonth]}</button>
+                  <button type="button" className={btnGhost} disabled={!canEdit || rec.yearLocked} onClick={() => lockThrough([unit], 11, false)}>Unlock all months</button>
                 </div>
               </div>
               <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-12 xl:grid-cols-6 2xl:grid-cols-12">
@@ -1107,7 +1109,7 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
                     <button
                       key={m}
                       type="button"
-                      disabled={!isSuper || rec.yearLocked}
+                      disabled={!canEdit || rec.yearLocked}
                       aria-pressed={locked}
                       onClick={() => toggleMonth(unit, i)}
                       title={`${m} ${year}: ${locked ? 'Locked' : 'Open'}`}
@@ -1123,7 +1125,7 @@ function LockSection({ ctx }: { ctx: SectionCtx }) {
           );
         })}
       </div>
-      <SaveBar {...doc} onSave={() => void doc.save()} onDiscard={doc.discard} disabled={!isSuper} label="Save Lock Settings" />
+      <SaveBar {...doc} onSave={() => void doc.save()} onDiscard={doc.discard} disabled={!canEdit} label="Save Lock Settings" />
     </div>
   );
 }
@@ -1900,7 +1902,8 @@ function TickerSection({ ctx }: { ctx: SectionCtx }) {
 /* ------------------------------------------------------------------ */
 
 interface BulkSectionProps {
-  isSuper: boolean;
+  canEdit: boolean;
+  assignedModules: string[];
   bulkEnabled: boolean;
   requireEdit: boolean;
   busy: boolean;
@@ -1909,7 +1912,7 @@ interface BulkSectionProps {
   onRequireEdit: (v: boolean) => void;
 }
 
-function BulkSection({ isSuper, bulkEnabled, requireEdit, busy, error, onBulk, onRequireEdit }: BulkSectionProps) {
+function BulkSection({ canEdit, assignedModules, bulkEnabled, requireEdit, busy, error, onBulk, onRequireEdit }: BulkSectionProps) {
   const cards: Array<{ title: string; desc: string; on: boolean; onChange: (v: boolean) => void; onText: string; offText: string; danger: boolean }> = [
     {
       title: 'Enable Bulk Column / Row Copy, Paste & Delete', desc: 'Lets users in Edit mode select a row or column and copy, paste or clear many cells at once.',
@@ -1923,7 +1926,8 @@ function BulkSection({ isSuper, bulkEnabled, requireEdit, busy, error, onBulk, o
   return (
     <div>
       <SectionHeader no={5} title="Bulk Operations & Data Entry Protection" subtitle="Guard rails that prevent accidental mass edits and unintended changes." />
-      {!isSuper && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">Only a Super Admin can change these protections.</p>}
+      {!canEdit && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">These protections are view-only for your assigned modules.</p>}
+      {!canEdit && <p className="mb-4 -mt-2 text-[11px] text-slate-500">Module scope: {assignedModules.length ? assignedModules.map(id => id.replace(/_/g, ' ')).join(', ') : 'No modules assigned'}.</p>}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {cards.map((c) => (
           <Card key={c.title} className={c.on ? 'ring-1 ring-emerald-200' : ''}>
@@ -1933,7 +1937,7 @@ function BulkSection({ isSuper, bulkEnabled, requireEdit, busy, error, onBulk, o
                 <p className="mt-1 text-xs text-slate-500">{c.desc}</p>
                 <div className="mt-3"><Badge tone={c.on ? 'green' : c.danger ? 'red' : 'slate'}>{c.on ? c.onText : c.offText}</Badge></div>
               </div>
-              <Toggle checked={c.on} disabled={!isSuper || busy} label={c.title} onChange={c.onChange} />
+              <Toggle checked={c.on} disabled={!canEdit || busy} label={c.title} onChange={c.onChange} />
             </div>
           </Card>
         ))}
@@ -1974,7 +1978,8 @@ const FACTOR_GROUPS: Array<{ title: string; note: string; fields: Array<{ key: F
 ];
 
 function FactorsSection({ ctx }: { ctx: SectionCtx }) {
-  const { restGet, restSet, canEdit } = ctx;
+  const { restGet, restSet, isSuper, isAdmin } = ctx;
+  const canEdit = isSuper || isAdmin;
   const [year, setYear] = useState<number>(2025);
   const [editing, setEditing] = useState(false);
   const [publishLive, setPublishLive] = useState(false);
@@ -2027,6 +2032,7 @@ function FactorsSection({ ctx }: { ctx: SectionCtx }) {
   return (
     <div>
       <SectionHeader no={6} title="Emission Factors & Unit Conversion Standards" subtitle="Year-wise grid, fuel, water, waste and refrigerant factors — protected by Edit / Save lock." />
+      {!canEdit && <p className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-600">Only Admin can change this</p>}
       <Card className="mb-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap items-end gap-3">
@@ -2643,7 +2649,7 @@ function BrandingSection({ ctx, currentThemeId, onThemeChange }: { ctx: SectionC
 }
 
 /* ------------------------------------------------------------------ */
-/* Section 8 — Super Admin Activity Log (Live Audit Trail)             */
+/* Section 8 — Activity Log (Live Audit Trail)                          */
 /* ------------------------------------------------------------------ */
 
 type ActivityView = 'online' | 'logins' | 'changes';
@@ -2761,7 +2767,7 @@ function ActivitySection({ ctx }: { ctx: SectionCtx }) {
   };
 
   if (!isSuper) {
-    return (<div><SectionHeader no={8} title="Super Admin Activity Log" subtitle="Live audit trail." /><p className="rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center text-sm font-semibold text-red-700">🔒 This section is visible to Super Admin only.</p></div>);
+    return (<div><SectionHeader no={8} title="Activity Log" subtitle="Live audit trail." /><p className="rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center text-sm font-semibold text-red-700">🔒 This section is restricted.</p></div>);
   }
 
   const views: Array<{ id: ActivityView; label: string }> = [{ id: 'online', label: `🟢 Active Users (${online.length})` }, { id: 'logins', label: 'Login History' }, { id: 'changes', label: 'Data Modification Trail' }];
@@ -2770,7 +2776,7 @@ function ActivitySection({ ctx }: { ctx: SectionCtx }) {
   return (
     <div>
       <style>{'@media print{body *{visibility:hidden!important}#sp-activity-print,#sp-activity-print *{visibility:visible!important}#sp-activity-print{position:absolute;left:0;top:0;width:100%}.sp-no-print{display:none!important}}'}</style>
-      <SectionHeader no={8} title="Super Admin Activity Log (Live Audit Trail)" subtitle="Who is online, who logged in from where, and who changed which data. Refreshes every 15 seconds." />
+      <SectionHeader no={8} title="Activity Log (Live Audit Trail)" subtitle="Who is online, who logged in from where, and who changed which data. Refreshes every 15 seconds." />
       <div className="sp-no-print mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-full border border-white/70 bg-white/80 p-1 shadow-sm backdrop-blur">
           {views.map((v) => <button key={v.id} type="button" onClick={() => setView(v.id)} className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${view === v.id ? 'bg-emerald-600 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}>{v.label}</button>)}
@@ -2858,6 +2864,7 @@ export default function SettingsPanel({
   generateAiReport,
   allowedUnits,
   settingsAccess,
+  allowedModules = [],
 }: SettingsPanelProps) {
   const resolveTab = (t?: string): SettingsTab => (t && TAB_ALIASES[t]) || 'lock';
   const [activeTab, setActiveTab] = useState<SettingsTab>(resolveTab(initialTab));
@@ -2965,23 +2972,21 @@ export default function SettingsPanel({
     };
   }, [restGet, restSet]);
 
-  const ctx: SectionCtx = { restGet: effRestGet, restSet: effRestSet, restList, canEdit, isSuper, units: allUnits, userRole, getKpiSnapshot, generateAiReport };
+  const ctx: SectionCtx = { restGet: effRestGet, restSet: effRestSet, restList, canEdit, isSuper, isAdmin, units: allUnits, userRole, getKpiSnapshot, generateAiReport };
 
   const nav: Array<{ id: SettingsTab; no: number; label: string; icon: string }> = [
-    { id: 'lock', no: 1, label: 'Data Lock & Unit Control', icon: '🔒' },
-    { id: 'reports', no: 2, label: 'AI Auto-Report Scheduler', icon: '✨' },
-    { id: 'alerts', no: 3, label: 'Smart Alerts & Notifications', icon: '🔔' },
-    { id: 'ticker', no: 4, label: 'Hero News Ticker', icon: '📰' },
+    { id: 'branding', no: 7, label: 'Theme & Branding', icon: '🎨' },
     { id: 'bulk', no: 5, label: 'Bulk Ops & Entry Protection', icon: '🛡️' },
     { id: 'factors', no: 6, label: 'Emission Factors & Units', icon: '⚗️' },
-    { id: 'branding', no: 7, label: 'Theme & Branding', icon: '🎨' },
-    ...(isSuper ? [{ id: 'activity' as const, no: 8, label: 'Activity Log (Audit Trail)', icon: '🧾' }] : []),
+    ...(isAdmin || isSuper ? [{ id: 'lock' as const, no: 1, label: 'Data Lock & Unit Control', icon: '🔒' }] : []),
+    ...(isSuper ? [
+      { id: 'reports' as const, no: 2, label: 'AI Auto-Report Scheduler', icon: '✨' },
+      { id: 'alerts' as const, no: 3, label: 'Smart Alerts & Notifications', icon: '🔔' },
+      { id: 'ticker' as const, no: 4, label: 'Hero News Ticker', icon: '📰' },
+      { id: 'activity' as const, no: 8, label: 'Activity Log (Audit Trail)', icon: '🧾' },
+    ] : []),
   ];
-  const visibleNav = nav.filter((item) => {
-    if (isSuper || isAdmin || !settingsAccess) return true;
-    const level = settingsAccess[settingsKeyByTab[item.id]];
-    return level === 'view' || level === 'edit';
-  });
+  const visibleNav = nav;
   useEffect(() => {
     if (visibleNav.some((item) => item.id === activeTab)) return;
     if (visibleNav[0]) setActiveTab(visibleNav[0].id);
@@ -3011,7 +3016,7 @@ export default function SettingsPanel({
             {activeTab === 'reports' && <ReportsSection ctx={ctx} groupName={groupName} />}
             {activeTab === 'alerts' && <AlertsSection ctx={ctx} />}
             {activeTab === 'ticker' && <TickerSection ctx={ctx} />}
-            {activeTab === 'bulk' && <BulkSection isSuper={isSuper} bulkEnabled={bulkOperationsEnabled} requireEdit={requireEditUnlock} busy={bulkSettingBusy} error={bulkSettingError} onBulk={handleBulkOperationsChange} onRequireEdit={handleEditUnlockChange} />}
+            {activeTab === 'bulk' && <BulkSection canEdit={isSuper || isAdmin} assignedModules={allowedModules} bulkEnabled={bulkOperationsEnabled} requireEdit={requireEditUnlock} busy={bulkSettingBusy} error={bulkSettingError} onBulk={handleBulkOperationsChange} onRequireEdit={handleEditUnlockChange} />}
             {activeTab === 'factors' && <FactorsSection ctx={ctx} />}
             {activeTab === 'branding' && <BrandingSection ctx={ctx} currentThemeId={currentThemeId} onThemeChange={onThemeChange} />}
             {activeTab === 'activity' && <ActivitySection ctx={ctx} />}

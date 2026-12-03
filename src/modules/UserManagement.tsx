@@ -36,6 +36,7 @@ interface PortalUser {
   designation: string;
   role: RoleKey;
   state: UserState;
+  voiceAiAccess: boolean;
   units: string[];
   moduleAccess: Record<string, Access>;
   settingsAccess: Record<string, SettingsLevel>;
@@ -219,6 +220,7 @@ const normalizeUser = (raw: any): PortalUser => {
     email: String(raw?.email || '').toLowerCase(),
     designation: String(raw?.designation || ''),
     role, state, units, moduleAccess, settingsAccess,
+    voiceAiAccess: raw?.voiceAiAccess === true,
     createdAt: typeof raw?.createdAt === 'string' ? raw.createdAt : undefined,
     raw: rest,
   };
@@ -262,6 +264,7 @@ const buildRaw = (u: PortalUser): Record<string, any> => {
     modulePermissions,
     moduleAccess: access,
     settingsAccess: settings,
+    voiceAiAccess: u.voiceAiAccess,
     createdAt: u.createdAt || base.createdAt || new Date().toISOString(),
   };
 };
@@ -275,6 +278,7 @@ const describeChanges = (prev: PortalUser | undefined, next: PortalUser): string
   if (prev.state !== next.state) parts.push(`status ${prev.state} → ${next.state}`);
   if (prev.fullName !== next.fullName) parts.push('name updated');
   if (prev.designation !== next.designation) parts.push('designation updated');
+  if (prev.voiceAiAccess !== next.voiceAiAccess) parts.push(`AI Voice Assistant access ${next.voiceAiAccess ? 'granted' : 'revoked'}`);
   const addedU = next.units.filter(x => !prev.units.includes(x));
   const removedU = prev.units.filter(x => !next.units.includes(x));
   if (next.role === 'editor' || next.role === 'viewer') {
@@ -561,6 +565,7 @@ export default function UserManagement({
       draft: {
         id: '', fullName: '', email: '', designation: '', role: 'viewer', state: 'active', units: [],
         moduleAccess: allModulesAccess('none'), settingsAccess: allSettings('none'), raw: {},
+        voiceAiAccess: false,
       },
     });
   };
@@ -1138,6 +1143,18 @@ export default function UserManagement({
                       <span className="rounded-full border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-bold text-rose-300">Super Admin only</span>
                     </div>
                   </Glass>
+                )}
+              </section>
+
+              <section>
+                <h3 className="mb-3 text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">6 • AI Voice Assistant Access</h3>
+                {drawer.draft.role === 'super_admin' ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-fuchsia-400/30 bg-fuchsia-500/10 px-3 py-2.5 text-xs text-fuchsia-200"><Crown size={14} /> This role always has voice assistant access.</div>
+                ) : (
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-3 text-xs text-slate-200">
+                    <span><span className="block font-bold">AI Voice Assistant Access</span><span className="mt-1 block text-[10px] text-slate-500">Grant access to voice search and spoken answers.</span></span>
+                    <input type="checkbox" checked={drawer.draft.voiceAiAccess} onChange={e => patchDraft({ voiceAiAccess: e.target.checked })} aria-label="AI Voice Assistant Access" className="h-4 w-4 accent-emerald-500" />
+                  </label>
                 )}
               </section>
             </div>
