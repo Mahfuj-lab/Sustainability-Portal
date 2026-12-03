@@ -61,7 +61,7 @@ export interface Selection {
   resource: ResourceId; unitOpt: string; category: Category;
   ghgScope: GhgScope;
   wasteType: typeof WASTE_TYPES[number]; wasteItem: string; waterSource: string;
-  disposal: string; denom: 'Pcs' | 'Kg' | 'SAM';
+  disposal: string; denom: 'Pcs' | 'Kg' | 'SAM'; productionBasis: 'shipment' | 'floor';
 }
 export type GhgScope = 'total' | 'scope12' | 'scope1' | 'scope2' | 'scope3';
 export const GHG_SCOPES: { value: GhgScope; label: string }[] = [
@@ -461,18 +461,37 @@ const pickMetric = (row: any, part: RegExp, tot: RegExp, exclude?: RegExp): numb
   const totals = ls.filter(l => tot.test(l.path));
   return totals.length ? totals[0].value : sum(ls);
 };
-const denomMonth = (row: any, kind: DenomKind): number => {
+const denomMonth = (row: any, kind: DenomKind, productionBasis: 'shipment' | 'floor' = 'shipment'): number => {
   if (!row) return 0;
   if (kind === 'Pcs') {
+    if (productionBasis === 'shipment') {
+      const shipped = sum(leaves(row.shipPcs));
+      if (shipped > 0) return shipped;
+      return sum(leaves(row).filter(l => /(shipment|ship)[\s_.-]*(pcs|piece)/i.test(l.path)));
+    }
     if ('prodPcs' in row) { const s = sum(leaves(row.prodPcs)); if (s) return s; }
     const pcs = num(row.totalProductionPcs ?? row.total_production_pcs ?? row.productionPcs ?? row.totalPcs ?? row.pcs);
     if (pcs > 0) return pcs;
     const legacy = leaves(row).filter(l => /^prod_pcs_/i.test(l.path));
-    if (legacy.length) return sum(legacy);
-    return pickMetric(row, /pcs|piece/i, /total/i, /smv|efficiency|waste/i);
+    return legacy.length ? sum(legacy) : 0;
   }
-  if (kind === 'Kg') return num(row.total_production_kg ?? row.totalProductionKg ?? row.productionKg ?? row.kg) || pickMetric(row, /kg|weight/i, /total/i, /waste|yarn|fabric/i);
-  if (kind === 'SAM') return pickMetric(row, /(^|[._\s-])(total_?)?sam($|[._\s\d-])/i, /total/i);
+  if (kind === 'Kg') {
+    if (productionBasis === 'shipment') {
+      const shipped = sum(leaves(row.shipKg));
+      if (shipped > 0) return shipped;
+      return sum(leaves(row).filter(l => /(shipment|ship)[\s_.-]*(kg|weight)/i.test(l.path)));
+    }
+    return num(row.total_production_kg ?? row.totalProductionKg ?? row.productionKg ?? row.kg)
+      || pickMetric(row, /kg|weight/i, /total/i, /waste|yarn|fabric/i);
+  }
+  if (kind === 'SAM') {
+    const nested = productionBasis === 'shipment' ? row.shipSam : row.prodSam;
+    const sam = sum(leaves(nested));
+    if (sam > 0) return sam;
+    return sum(leaves(row).filter(l => productionBasis === 'shipment'
+      ? /(shipment|ship)[\s_.-]*sam/i.test(l.path)
+      : /(^|[._\s-])(total_?)?sam($|[._\s\d-])/i.test(l.path)));
+  }
   return pickMetric(row, /man.?power|worker|employee|headcount|staff/i, /total/i, /absent|leave|overtime|(^|[._])ot($|[._])|turnover|new|resign/i);
 };
 
@@ -561,7 +580,7 @@ export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx, yea
       default: return 0;
     }
   }).map(v => convert(sel.resource, sel.unitOpt, v));
-  const denom = MONTHS.map((_, m) => denomMonth(rP[m], kind));
+  const denom = MONTHS.map((_, m) => denomMonth(rP[m], kind, sel.productionBasis));
   return { actual, denom };
 };
 

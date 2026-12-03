@@ -50,7 +50,7 @@ const td = 'px-2 py-1.5 text-xs text-gray-800 border-b border-gray-100 align-top
 
 const defaultSelection = (): Selection => ({
   resource: 'elec', unitOpt: 'kWh', category: 'Production', wasteType: 'All Waste', wasteItem: 'All Items',
-  ghgScope: 'total', waterSource: 'All Sources', disposal: 'Recycled / Reused', denom: 'Pcs',
+  ghgScope: 'total', waterSource: 'All Sources', disposal: 'Recycled / Reused', denom: 'Pcs', productionBasis: 'shipment',
 });
 const defaultConfig = (baseYear: number, name: string): Config => ({
   targetName: name, reviewFrequency: 'Annual', ltPct: '5', duration: '5',
@@ -181,7 +181,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   }, [unit, profileKey, restGet, defaultFactoryName, defaultFactoryAddress, defaultFactoryProcesses]);
 
   // ---------- target config (per unit/base-year/resource/selection/mode) ----------
-  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.ghgScope}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.unitOpt}`);
+  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.ghgScope}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.productionBasis}_${sel.unitOpt}`);
   const ghgScopeLabel = GHG_SCOPES.find(scope => scope.value === sel.ghgScope)?.label;
   const autoName = `${sel.resource === 'ghg' ? `${ghgScopeLabel} ` : def.usesCategory ? `${sel.category} ` : ''}${def.label} ${mode === 'Normalized' ? 'Intensity' : 'Absolute'} Reduction Target`;
   const [cfg, setCfg] = useState<Config>(defaultConfig(baseYear, autoName));
@@ -598,6 +598,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
               {denomKind === 'Manpower'
                 ? <input className={inputCls} disabled value="Manpower (Per Person)" />
                 : <Sel value={sel.denom} onChange={v => patch({ denom: v as any })} options={['Pcs', 'Kg', 'SAM']} />}
+            </Field>
+          )}
+          {mode === 'Normalized' && denomKind !== 'Manpower' && (
+            <Field label="Production denominator source">
+              <select className={inputCls} value={sel.productionBasis}
+                onChange={e => patch({ productionBasis: e.target.value as Selection['productionBasis'] })}>
+                <option value="shipment">Production (Shipment)</option>
+                <option value="floor">Actual Production (Floor)</option>
+              </select>
             </Field>
           )}
         </div>

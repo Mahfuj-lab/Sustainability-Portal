@@ -385,8 +385,15 @@ const normalizeRows = (moduleId: string, payload: any, year?: number): any[] => 
       x.ng_meter1_m3 = sumNumeric(row.boilerNgValues) || n(row.ng_meter1_m3);
       x.diesel_gen1_l = sumNumeric(row.genDieselValues) || n(row.diesel_gen1_l);
       x.diesel_boiler_l = sumNumeric(row.boilerDieselValues) || n(row.diesel_boiler_l);
-    } else if (key === 'prod_ops' && 'prodPcs' in row) {
-      x.prod_pcs_stst = sumNumeric(row.prodPcs);
+    } else if (key === 'prod_ops') {
+      x.prod_pcs_stst = sumNumeric(row.prodPcs) || n(row.prod_pcs_stst);
+      x.shipment_pcs = sumNumeric(row.shipPcs) || n(row.shipment_pcs);
+      x.shipment_kg = sumNumeric(row.shipKg) || n(row.shipment_kg);
+      x.shipment_sam = sumNumeric(row.shipSam) || n(row.shipment_sam);
+      x.floor_kg = n(row.total_production_kg ?? row.totalProductionKg ?? row.floor_kg);
+      x.floor_sam = n(row.total_production_sam ?? row.totalProductionSam ?? row.floor_sam)
+        || sumNumeric(row.prodSam)
+        || sumNumeric(row.prodPcs) * n(row.averageSMV);
     }
     return x;
   });
@@ -424,7 +431,7 @@ const mergeFuelRows = (primaryRows: any[], boilerRows: any[]): any[] => {
 const COMP_KEYS = [
   'grid', 'solar', 'gen', 'ng', 'diesel', 'vDiesel', 'vCng', 'vOct',
   'wMun', 'wGnd', 'wRain', 'wTotal', 'wRecycled', 'wDomestic', 'etp', 'wwRec',
-  'haz', 'nonHaz', 'wasteRec', 'wasteGen', 'pcs', 'kg', 'manpower',
+  'haz', 'nonHaz', 'wasteRec', 'wasteGen', 'pcs', 'kg', 'sam', 'floorPcs', 'floorKg', 'floorSam', 'manpower',
   'scope3T', 'rejectKg', 'chemKg', 'refrigerantKg', 'refrigerantT', 'airReadings', 'zdhcNum', 'zdhcDen',
 ] as const;
 type CompKey = typeof COMP_KEYS[number];
@@ -496,8 +503,12 @@ const wasteComp = (r: any): Partial<Record<CompKey, number>> => {
 
 const MANPOWER_EXC = /bdt|cost|hour|overtime|(^|[_\s-])ot($|[_\s-])|absent|turnover|rate|percent|%|leave|productiv|efficien|per_|target|plan|working|day/i;
 const prodComp = (r: any): Partial<Record<CompKey, number>> => ({
-  pcs: rowTotalPcs(r) || sumFields([r], /(pcs|piece|qty|quantity)/i, /bdt|cost|rate|smv|percent|%|npt|hour|efficiency|reject/i),
-  kg: n(r.total_production_kg) || sumFields([r], /(kg|weight)/i, /bdt|cost|price|percent|%|reject|(^|[_\s-])rate/i),
+  pcs: n(r.shipment_pcs) || sumNumeric(r.shipPcs) || sumFields([r], /(shipment|ship)[\s_.-]*(pcs|piece)/i, NOISE),
+  kg: n(r.shipment_kg) || sumNumeric(r.shipKg) || sumFields([r], /(shipment|ship)[\s_.-]*(kg|weight)/i, NOISE),
+  sam: n(r.shipment_sam) || sumNumeric(r.shipSam) || sumFields([r], /(shipment|ship)[\s_.-]*sam/i, NOISE),
+  floorPcs: rowTotalPcs(r),
+  floorKg: n(r.floor_kg) || n(r.total_production_kg) || sumFields([r], /(actual|production|floor)[\s_.-]*(kg|weight)/i, NOISE),
+  floorSam: n(r.floor_sam) || sumFields([r], /(actual|production|floor)[\s_.-]*sam/i, NOISE),
   manpower: n(r.totalManpower ?? r.total_manpower ?? r.manpower_total) || sumNumeric(r.manpower ?? r.manPower)
     || sumFields([r], /(man.?power|head.?count|employee|worker|operator|staff)/i, MANPOWER_EXC),
 });
@@ -672,9 +683,12 @@ const loadYear = async (scope: string, year: number, restGet?: InventoryRestGet)
 };
 
 // Final monthly comps: inventory + chemical + manual (Scope 3 / reject garments) injected
-const finalizeMonths = (L: LoadedYear, manual: ManualStore): Comp[] =>
+const finalizeMonths = (L: LoadedYear, manual: ManualStore, productionSource: 'shipment' | 'floor'): Comp[] =>
   L.months.map((c, i) => {
     const x: Comp = { ...c };
+    x.pcs = productionSource === 'floor' ? x.floorPcs : x.pcs;
+    x.kg = productionSource === 'floor' ? x.floorKg : x.kg;
+    x.sam = productionSource === 'floor' ? x.floorSam : x.sam;
     x.scope3T = n(manual.scope3[i]);
     x.rejectKg = n(manual.reject[i]);
     x.chemKg = L.chem.monthly[i];
@@ -719,7 +733,7 @@ const scanBteTargets = (scope: string): Partial<Record<CatId, number>> => {
 // ============================================================
 type Dir = 'lower' | 'higher' | 'none';
 type Status = 'ok' | 'warn' | 'bad' | 'none';
-type Basis = 'pcs' | 'kg' | 'person' | 'any';
+type Basis = 'pcs' | 'kg' | 'sam' | 'person' | 'any';
 type ViewMode = 'normalized' | 'absolute' | 'side';
 
 interface Ctx { f: Factors; v: Factors }
@@ -751,6 +765,7 @@ const ROWS: RowDef[] = [
   { id: 'diesel_l', label: 'Diesel (stationary + vehicles)', unit: 'L', cat: 'energy', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 0, compute: c => pos(c.diesel + c.vDiesel) },
   { id: 'ei_pcs', label: 'Normalized Energy', unit: 'MJ/Pcs', cat: 'energy', mode: 'norm', basis: 'pcs', kind: 'ratio', dir: 'lower', dec: 2, compute: (c, x) => ratio(energyMJ(c, x), c.pcs) },
   { id: 'ei_kg', label: 'Normalized Energy', unit: 'MJ/Kg', cat: 'energy', mode: 'norm', basis: 'kg', kind: 'ratio', dir: 'lower', dec: 2, compute: (c, x) => ratio(energyMJ(c, x), c.kg) },
+  { id: 'ei_sam', label: 'Normalized Energy', unit: 'MJ/SAM', cat: 'energy', mode: 'norm', basis: 'sam', kind: 'ratio', dir: 'lower', dec: 2, compute: (c, x) => ratio(energyMJ(c, x), c.sam) },
   { id: 'ei_person', label: 'Normalized Energy', unit: 'MJ/Person', cat: 'energy', mode: 'norm', basis: 'person', kind: 'ratio', dir: 'lower', dec: 0, compute: (c, x) => ratio(energyMJ(c, x), c.manpower) },
   // GHG
   { id: 'scope1', label: 'Scope 1', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: (c, x) => pos(scope1T(c, x)) },
@@ -760,6 +775,7 @@ const ROWS: RowDef[] = [
   { id: 'ghg_total', label: 'Total GHG', unit: 'tCO₂e', cat: 'ghg', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 2, compute: (c, x) => pos(ghgT(c, x)) },
   { id: 'ghg_pcs', label: 'Normalized GHG', unit: 'kg CO₂e/Pcs', cat: 'ghg', mode: 'norm', basis: 'pcs', kind: 'ratio', dir: 'lower', dec: 3, compute: (c, x) => ratio(ghgT(c, x), c.pcs, 1000) },
   { id: 'ghg_kg', label: 'Normalized GHG', unit: 'kg CO₂e/Kg', cat: 'ghg', mode: 'norm', basis: 'kg', kind: 'ratio', dir: 'lower', dec: 3, compute: (c, x) => ratio(ghgT(c, x), c.kg, 1000) },
+  { id: 'ghg_sam', label: 'Normalized GHG', unit: 'kg CO₂e/SAM', cat: 'ghg', mode: 'norm', basis: 'sam', kind: 'ratio', dir: 'lower', dec: 3, compute: (c, x) => ratio(ghgT(c, x), c.sam, 1000) },
   { id: 'ghg_person', label: 'Normalized GHG', unit: 'kg CO₂e/Person', cat: 'ghg', mode: 'norm', basis: 'person', kind: 'ratio', dir: 'lower', dec: 1, compute: (c, x) => ratio(ghgT(c, x), c.manpower, 1000) },
   // Water & wastewater
   { id: 'w_mun', label: 'Municipal Water', unit: 'm³', cat: 'water', mode: 'abs', basis: 'any', kind: 'sum', dir: 'lower', dec: 0, compute: c => pos(c.wMun) },
@@ -971,7 +987,7 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'side', label: 'Side-by-Side Comparison' },
 ];
 const BASES: { id: Basis; label: string }[] = [
-  { id: 'pcs', label: 'per Pcs' }, { id: 'kg', label: 'per Kg' }, { id: 'person', label: 'per Person' },
+  { id: 'pcs', label: 'per Pcs' }, { id: 'kg', label: 'per Kg' }, { id: 'sam', label: 'per SAM' }, { id: 'person', label: 'per Person' },
 ];
 const CATEGORY_PILLS: { id: 'all' | CatId; label: string }[] = [
   { id: 'all', label: 'All Environmental KPIs' },
@@ -1032,6 +1048,7 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
   // UI state
   const [viewMode, setViewMode] = useState<ViewMode>('normalized');
   const [basis, setBasis] = useState<Basis>('pcs');
+  const [productionSource, setProductionSource] = useState<'shipment' | 'floor'>('shipment');
   const [category, setCategory] = useState<'all' | CatId>('all');
   const [trendTab, setTrendTab] = useState('energy');
   const [mixTab, setMixTab] = useState<'energy' | 'water'>('energy');
@@ -1083,7 +1100,7 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
       setUnlocked(isObj(payload?.unlocked) ? (payload.unlocked as Record<string, boolean>) : {});
       if (payload?.viewMode === 'normalized' || payload?.viewMode === 'absolute' || payload?.viewMode === 'side') setViewMode(payload.viewMode);
       else if (payload?.methodology === 'absolute') setViewMode('absolute');
-      if (payload?.basis === 'pcs' || payload?.basis === 'kg' || payload?.basis === 'person') setBasis(payload.basis);
+      if (payload?.basis === 'pcs' || payload?.basis === 'kg' || payload?.basis === 'sam' || payload?.basis === 'person') setBasis(payload.basis);
       setLoadedKey(storageKey);
     });
     return () => { cancelled = true; };
@@ -1131,8 +1148,8 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
 
   // Effective monthly records
   const ownManual = isGroup ? (data?.manual ?? emptyManual()) : manual;
-  const months = useMemo(() => (data ? finalizeMonths(data, ownManual) : Array.from({ length: 12 }, () => emptyComp())), [data, ownManual]);
-  const baseMonths = useMemo(() => (baseData ? finalizeMonths(baseData, baseData.manual) : Array.from({ length: 12 }, () => emptyComp())), [baseData]);
+  const months = useMemo(() => (data ? finalizeMonths(data, ownManual, productionSource) : Array.from({ length: 12 }, () => emptyComp())), [data, ownManual, productionSource]);
+  const baseMonths = useMemo(() => (baseData ? finalizeMonths(baseData, baseData.manual, productionSource) : Array.from({ length: 12 }, () => emptyComp())), [baseData, productionSource]);
   const mask = useMemo(() => months.map(c => c.active), [months]);
   const activeCount = mask.filter(Boolean).length;
 
@@ -1306,6 +1323,14 @@ const EnvironmentalKpiDashboard: React.FC<KpiManagementProps> = ({
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold uppercase tracking-wide text-gray-500">View</span>
+          <label className="ml-1 inline-flex items-center gap-2 text-xs font-semibold text-gray-600">
+            Production denominator
+            <select value={productionSource} onChange={event => setProductionSource(event.target.value as 'shipment' | 'floor')}
+              className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700">
+              <option value="shipment">Production (Shipment)</option>
+              <option value="floor">Actual Production (Floor)</option>
+            </select>
+          </label>
           {VIEW_MODES.map(m => (
             <button key={m.id} type="button" onClick={() => setViewMode(m.id)} className={`rounded-lg border px-3 py-1.5 text-sm font-semibold ${viewMode === m.id ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}>{m.label}</button>
           ))}

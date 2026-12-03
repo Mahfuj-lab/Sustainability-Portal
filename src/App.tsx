@@ -16,7 +16,8 @@ import {
   Activity, Layers, ShieldCheck, RefreshCw, ArrowLeft, ArrowUpRight, ArrowDownRight
 } from 'lucide-react';
 import InventoryManagement from './modules/InventoryManagement';
-import SettingsPanel, { THEMES } from './modules/SettingsPanel';
+import SettingsPanel, { isDataLocked, THEMES } from './modules/SettingsPanel';
+import UserManagement from './modules/UserManagement';
 import FactoryProfile from './modules/FactoryProfile';
 import KpiManagement from './modules/KpiManagement';
 import BaselineTargetEvaluation from './modules/BaselineTargetEvaluation';
@@ -173,6 +174,12 @@ const restPatch = async (collectionId: string, docId: string, data: any) => {
   return true;
 };
 
+const restDelete = async (collectionId: string, docId: string) => {
+  const r = await firestoreRequest(`${collectionId}/${docId}`, { method: 'DELETE' });
+  if (!r.ok && r.status !== 404) throw new Error(`DELETE ${collectionId}/${docId} failed: ${r.status} ${await r.text()}`);
+  return true;
+};
+
 const logWriteWithNotification = async (collectionId: string, data: Record<string, unknown>) => {
   try {
     await logFirestoreWrite(collectionId, data);
@@ -281,6 +288,8 @@ interface UserRecord {
   allowedModules: string[];
   allowedUnits: string[];
   modulePermissions: Record<string, ModulePermission>;
+  moduleAccess: Record<string, 'edit_export' | 'view_export' | 'none'>;
+  settingsAccess: Record<string, 'none' | 'view' | 'edit'>;
 }
 
 // Backward-compatible permission aliases (old module ids -> restructured ids)
@@ -313,6 +322,28 @@ const normalizeUser = (raw: any): UserRecord => {
       MODULE_PERMISSION_OPTIONS.some(option => option.id === id)
       && (permission === 'editor' || permission === 'viewer')),
   ) as Record<string, ModulePermission>;
+  const rawAccess = raw?.moduleAccess && typeof raw.moduleAccess === 'object' ? raw.moduleAccess : null;
+  const moduleAccess = Object.fromEntries(
+    MODULE_PERMISSION_OPTIONS.map(option => {
+      const explicit = rawAccess?.[option.id];
+      if (explicit === 'edit_export' || explicit === 'view_export' || explicit === 'none') return [option.id, explicit];
+      if (!storedModules.includes(option.id) && !allowedModules.includes(option.id)) return [option.id, 'none'];
+      const legacyPermission = modulePermissions[option.id];
+      return [option.id, raw?.role === 'viewer' || legacyPermission === 'viewer' ? 'view_export' : 'edit_export'];
+    }),
+  ) as UserRecord['moduleAccess'];
+  const rawSettingsAccess = raw?.settingsAccess && typeof raw.settingsAccess === 'object' && Object.keys(raw.settingsAccess).length
+    ? raw.settingsAccess
+    : null;
+  const legacySettingsLevel = raw?.role === 'editor' && modulePermissions.settings === 'editor' ? 'edit'
+    : allowedModules.includes('settings') ? 'view' : 'none';
+  const settingsAccess = Object.fromEntries(
+    ['theme', 'emission_factors', 'unit_lock', 'alert_rules', 'bulk_operations', 'ai_scheduler', 'calendar_reminders', 'hero_ticker']
+      .map(key => [key, raw?.role === 'super_admin' ? 'edit'
+        : rawSettingsAccess
+          ? (rawSettingsAccess[key] === 'view' || rawSettingsAccess[key] === 'edit' ? rawSettingsAccess[key] : 'none')
+          : legacySettingsLevel]),
+  ) as UserRecord['settingsAccess'];
   const allowedUnits = Array.isArray(raw?.allowedUnits) ? raw.allowedUnits
     : Array.isArray(raw?.allowed_factories) ? raw.allowed_factories : [];
   return {
@@ -329,6 +360,8 @@ const normalizeUser = (raw: any): UserRecord => {
     ])),
     allowedUnits: allowedUnits.filter((unit: unknown) => typeof unit === 'string' && FACTORIES.includes(unit)),
     modulePermissions,
+    moduleAccess,
+    settingsAccess,
   };
 };
 
@@ -347,6 +380,7 @@ interface ProductionRow {
   produce_hour: number; total_npt_hour: number; average_smv: number;
   prod_pcs_stst: number; prod_pcs_ca: number; prod_pcs_ms: number; prod_pcs_varner: number;
   prod_pcs_next: number; prod_pcs_fenatech: number; prod_pcs_4f: number; total_production_kg: number;
+  shipPcs?: Record<string, number | string>; shipKg?: Record<string, number | string>; shipSam?: Record<string, number | string>;
 }
 
 const FACTORIES = ['EKWL', 'DKL', 'DDL', 'EKWL-HW', 'ESL', 'ESL-Extention', 'EFL', 'EKL', 'EPL', 'EWL'];
@@ -531,6 +565,11 @@ const MODULE_PERMISSION_OPTIONS = [
 // HELPERS
 // ============================================================
 const n = (v: any): number => { const x = typeof v === 'string' ? parseFloat(v.replace(/,/g, '')) : parseFloat(v); return isNaN(x) ? 0 : x; };
+const sumNumericTree = (value: any): number => {
+  if (Array.isArray(value)) return value.reduce((total, item) => total + sumNumericTree(item), 0);
+  if (value && typeof value === 'object') return Object.values(value).reduce<number>((total, item) => total + sumNumericTree(item), 0);
+  return n(value);
+};
 const fmt = (v: number, d = 2): string => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 
 const safeParse = (s: string | null): any => { if (!s) return null; try { return JSON.parse(s); } catch { return null; } };
@@ -556,7 +595,6 @@ const rowTotalPE = (r: EnergyRow) => {
 };
 const rowTotalNG = (r: EnergyRow) => n(r.ng_meter1_m3)+n(r.ng_meter2_m3);
 const rowTotalDiesel = (r: EnergyRow) => n(r.diesel_gen1_l)+n(r.diesel_gen2_l)+n(r.diesel_boiler_l);
-const rowTotalProductionPcs = (r: ProductionRow) => n(r.prod_pcs_stst)+n(r.prod_pcs_ca)+n(r.prod_pcs_ms)+n(r.prod_pcs_varner)+n(r.prod_pcs_next)+n(r.prod_pcs_fenatech)+n(r.prod_pcs_4f);
 const rowEfficiency = (r: ProductionRow) => {
   const avail = n(r.man_power)*n(r.working_days)*n(r.available_hour);
   const prod = n(r.man_power)*n(r.working_days)*n(r.produce_hour);
@@ -851,8 +889,8 @@ const fuelComp = (r: any): Partial<Comp> => ({
   vDiesel: n(r.vehicle_diesel_l), vCng: n(r.vehicle_cng_m3), vOct: n(r.vehicle_octane_l),
 });
 const prodComp = (r: any): Partial<Comp> => ({
-  pcs: rowTotalProductionPcs(r) || sumFields([r], /(pcs|piece|qty|quantity)/i, /bdt|cost|rate|smv|percent|%|npt|hour|efficiency/i),
-  kg: n(r.total_production_kg) || sumFields([r], /(kg|weight)/i, NOISE),
+  pcs: sumNumericTree(r.shipPcs) || sumFields([r], /(shipment|ship)[\s_.-]*(pcs|piece)/i, NOISE),
+  kg: sumNumericTree(r.shipKg) || sumFields([r], /(shipment|ship)[\s_.-]*(kg|weight)/i, NOISE),
 });
 const waterOf = (r: any): number => {
   let w = sumFields([r], /(total.*(m3|m³|withdraw))|(withdraw.*total)/i, /bdt|cost/i);
@@ -2219,19 +2257,123 @@ interface DashboardHomeProps {
   kpiSelection: string[]; onKpiToggle: (id: string) => void; onKpiReset: () => void;
   status: UnitStatus; onStatusChange: (key: keyof UnitStatus, value: string) => void;
   groupStatuses: Record<string, UnitStatus>; canEdit: boolean; ncv?: EmissionFactors;
+  restGet: (path: string) => Promise<any>; units: string[];
 }
 
 const DashboardHome: React.FC<DashboardHomeProps> = ({
   unit, year, isGroup, dark, model, loading, error, updatedAt, onRefresh, kpiSelection, onKpiToggle, onKpiReset,
-  status, onStatusChange, groupStatuses, canEdit, ncv,
+  status, onStatusChange, groupStatuses, canEdit, ncv, restGet, units,
 }) => {
   const t = dTok(dark);
   const [customOpen, setCustomOpen] = useState(false);
   const [logoOk, setLogoOk] = useState(true);
+  const [tickerConfig, setTickerConfig] = useState<any>(null);
+  const [expiryAlerts, setExpiryAlerts] = useState<string[]>([]);
+  const [tickerIndex, setTickerIndex] = useState(0);
   let brandLogo = '/epyllion-logo.png';
   try { brandLogo = localStorage.getItem('corporate_brand_logo') || '/epyllion-logo.png'; } catch {}
   const reporting = (model?.perUnit || []).filter(u => u.has).length;
   const groupList = FACTORIES.map(f => groupStatuses[f] || DEFAULT_STATUS);
+
+  useEffect(() => {
+    const readTicker = () => {
+      try {
+        const saved = safeParse(localStorage.getItem('portal_hero_ticker'));
+        setTickerConfig(saved && typeof saved === 'object' ? saved : {
+          enabled: true,
+          mode: 'scroll',
+          speedSeconds: 45,
+          maxItems: 12,
+          sources: { production: { enabled: true }, energy: { enabled: true }, ghg: { enabled: true }, chemical: { enabled: true }, compliance: { enabled: true } },
+          customMessages: [],
+        });
+      } catch (error) {
+        console.error('Could not read the Dashboard hero ticker preference.', error);
+        setTickerConfig(null);
+      }
+    };
+    readTicker();
+    window.addEventListener('portal-hero-ticker-changed', readTicker);
+    window.addEventListener('storage', readTicker);
+    return () => {
+      window.removeEventListener('portal-hero-ticker-changed', readTicker);
+      window.removeEventListener('storage', readTicker);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!tickerConfig?.enabled) { setExpiryAlerts([]); return; }
+    let cancelled = false;
+    const monitoredUnits = (Array.isArray(tickerConfig.units) && tickerConfig.units.length
+      ? tickerConfig.units
+      : isGroup ? units : [unit]).filter((name: string) => units.includes(name));
+    const loadExpiryAlerts = async () => {
+      const alerts: string[] = [];
+      const today = new Date();
+      const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+      await Promise.all(monitoredUnits.map(async (name: string) => {
+        const sources = [
+          { path: `inventory_data/${name}_${year}_license_permit_register`, type: 'license' },
+          { path: `esg_data/${name}_${year}_esg_administrative`, type: 'audit' },
+        ];
+        for (const source of sources) {
+          try {
+            const doc = await restGet(source.path);
+            const data = doc?.data && typeof doc.data === 'object' ? doc.data : doc;
+            const rows = Array.isArray(data?.rows) ? data.rows : [];
+            rows.forEach((row: any) => {
+              const date = source.type === 'license'
+                ? (row?.permanent ? '' : row?.validUpTo || row?.expiry)
+                : row?.nextDue || row?.dueDate || row?.expiry;
+              if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+              const days = Math.ceil((Date.parse(`${date}T00:00:00Z`) - todayUtc) / 86400000);
+              const limit = Number(tickerConfig.sources?.compliance?.threshold) || 30;
+              if (days <= limit) {
+                alerts.push(`${name}: ${row?.name || row?.item || (source.type === 'license' ? 'License' : 'Audit')} ${days < 0 ? `expired ${Math.abs(days)}d ago` : `expires in ${days}d`}`);
+              }
+            });
+          } catch (error) {
+            console.error(`Could not load ${source.type} expiry data for ${name}.`, error);
+          }
+        }
+      }));
+      if (!cancelled) setExpiryAlerts(alerts.slice(0, 8));
+    };
+    void loadExpiryAlerts();
+    return () => { cancelled = true; };
+  }, [tickerConfig, restGet, unit, year, isGroup, units]);
+
+  const tickerItems = useMemo(() => {
+    if (!tickerConfig?.enabled) return [];
+    const enabled = (key: string) => tickerConfig.sources?.[key]?.enabled !== false;
+    const items: string[] = [];
+    if (enabled('production')) {
+      items.push(`Live shipment production: ${fmt(model?.kpi.production || 0, 0)} pcs${isGroup ? ' across all 10 units' : ` at ${unit}`}`);
+    }
+    if (enabled('energy') && model) {
+      items.push(`Energy intensity: ${fmt(model.kpi.energy_intensity_pcs, 2)} MJ/pc`);
+    }
+    if (enabled('ghg') && model) {
+      items.push(`GHG intensity: ${fmt(model.kpi.ghg_intensity_pcs, 3)} kg CO₂e/pc`);
+    }
+    if (enabled('compliance')) {
+      items.push(...(expiryAlerts.length ? expiryAlerts : ['No upcoming license or audit expiries found']));
+    }
+    if (enabled('chemical') && model?.kpi.chemical_expiring) {
+      items.push(`${model.kpi.chemical_expiring} chemical SDS item(s) expired or expiring soon`);
+    }
+    if (Array.isArray(tickerConfig.customMessages)) items.push(...tickerConfig.customMessages);
+    return items.slice(0, Math.max(1, Number(tickerConfig.maxItems) || 12));
+  }, [tickerConfig, model, isGroup, unit, expiryAlerts]);
+
+  useEffect(() => {
+    if (tickerConfig?.mode !== 'rotate' || tickerItems.length < 2) return;
+    const timer = window.setInterval(
+      () => setTickerIndex(index => (index + 1) % tickerItems.length),
+      Math.max(2, Number(tickerConfig.rotateSeconds) || 6) * 1000,
+    );
+    return () => window.clearInterval(timer);
+  }, [tickerConfig, tickerItems.length]);
 
   return (
     <div className="space-y-7 pb-4">
@@ -2288,6 +2430,20 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
         </div>
       </section>
+
+      {tickerConfig?.enabled && tickerItems.length > 0 && (
+        <section aria-label="Live sustainability and compliance insights" className="overflow-hidden rounded-2xl border border-slate-700/70 bg-gradient-to-r from-slate-950 via-emerald-950 to-slate-950 px-4 py-3 text-xs text-white shadow-lg">
+          <div className="mb-1 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-200">
+            <Activity size={13} className="animate-pulse" /> Live Sustainability &amp; Compliance Insights
+          </div>
+          {tickerConfig.mode === 'rotate'
+            ? <p key={tickerIndex} className="animate-pulse font-medium">{tickerItems[tickerIndex % tickerItems.length]}</p>
+            : <div className="flex w-max whitespace-nowrap gap-10" style={{ animation: `esgTickerMarquee ${Math.max(15, Number(tickerConfig.speedSeconds) || 45)}s linear infinite` }}>
+              {[...tickerItems, ...tickerItems].map((item, index) => <span key={`${index}-${item}`} className="font-medium">● {item}</span>)}
+            </div>}
+          <style>{'@keyframes esgTickerMarquee{from{transform:translateX(0)}to{transform:translateX(-50%)}}@media(prefers-reduced-motion:reduce){.animate-pulse{animation:none!important}}'}</style>
+        </section>
+      )}
 
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs px-4 py-2.5">Could not load some saved data: {error}</div>}
       {model && !model.hasData && !loading && (
@@ -2632,6 +2788,8 @@ const App: React.FC = () => {
   const [pageSaving, setPageSaving] = useState(false);
   const [pageSavedAt, setPageSavedAt] = useState('');
   const [pageSaveError, setPageSaveError] = useState('');
+  const [requireEditUnlock, setRequireEditUnlock] = useState(() => localStorage.getItem('portal_require_edit_unlock') !== 'false');
+  const [bulkOperationsEnabled, setBulkOperationsEnabled] = useState(() => localStorage.getItem('portal_bulk_operations') === 'true');
   const [portalAuditError, setPortalAuditError] = useState('');
   const [settingsStartTab, setSettingsStartTab] = useState('theme');
   const [gridSelection, setGridSelection] = useState<{ kind: 'row' | 'column'; count: number; rowCount: number } | null>(null);
@@ -2649,10 +2807,19 @@ const App: React.FC = () => {
     setGridSelection(null);
   }, [activeModule, factory, year]);
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('portal-page-editing-changed', {
-      detail: isDataEntryPage && pageEditing,
-    }));
-  }, [activeModule, isDataEntryPage, pageEditing]);
+    const refreshPreferences = () => {
+      setRequireEditUnlock(localStorage.getItem('portal_require_edit_unlock') !== 'false');
+      setBulkOperationsEnabled(localStorage.getItem('portal_bulk_operations') === 'true');
+    };
+    window.addEventListener('portal-edit-unlock-changed', refreshPreferences);
+    window.addEventListener('portal-bulk-operations-changed', refreshPreferences);
+    window.addEventListener('storage', refreshPreferences);
+    return () => {
+      window.removeEventListener('portal-edit-unlock-changed', refreshPreferences);
+      window.removeEventListener('portal-bulk-operations-changed', refreshPreferences);
+      window.removeEventListener('storage', refreshPreferences);
+    };
+  }, []);
   useEffect(() => {
     const showAuditError = (event: Event) => {
       const message = (event as CustomEvent<string>).detail;
@@ -2772,19 +2939,56 @@ const App: React.FC = () => {
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
   const activeParentModule = MODULES.find(module => module.subModules.some(sub => sub.id === activeModule));
-  const activeModulePermission = user?.modulePermissions?.[activeModule]
-    ?? (activeParentModule ? user?.modulePermissions?.[activeParentModule.id] : undefined);
-  const activeModuleAssigned = !!user && (
-    user.allowedModules.includes(activeModule)
-    || (!!activeParentModule && user.allowedModules.includes(activeParentModule.id))
-  );
-  const canEdit = isSuper
-    || (isAdmin && activeModule !== 'settings' && activeModule !== 'user_management')
-    || activeModulePermission === 'editor'
-    || (!activeModulePermission && user?.role === 'editor' && activeModuleAssigned);
-  const effectiveModuleRole = canEdit
+  const settingsTabAccessId: Record<string, string> = {
+    branding: 'theme', factors: 'emission_factors', lock: 'unit_lock', alerts: 'alert_rules',
+    bulk: 'bulk_operations', reports: 'ai_scheduler', ticker: 'hero_ticker',
+  };
+  const canAccessSettingsTab = useCallback((tab: string) => {
+    if (isSuper || isAdmin) return true;
+    const accessKey = settingsTabAccessId[tab];
+    if (!accessKey) return false;
+    const access = user?.settingsAccess?.[accessKey];
+    return access === 'view' || access === 'edit';
+  }, [isSuper, isAdmin, user]);
+  const getModuleAccess = useCallback((moduleId: string): 'edit_export' | 'view_export' | 'none' => {
+    if (isSuper || (isAdmin && moduleId !== 'settings' && moduleId !== 'user_management')) return 'edit_export';
+    if (!user || moduleId === 'user_management') return 'none';
+    if (moduleId === 'settings') {
+      return Object.keys(settingsTabAccessId).some(canAccessSettingsTab) ? 'view_export' : 'none';
+    }
+    const parent = MODULES.find(module => module.subModules.some(sub => sub.id === moduleId));
+    const parentId = parent?.id || moduleId;
+    const storedAccess = user.moduleAccess;
+    if (storedAccess && Object.prototype.hasOwnProperty.call(storedAccess, moduleId)) {
+      const direct = storedAccess[moduleId];
+      return direct === 'edit_export' || direct === 'view_export' ? direct : 'none';
+    }
+    if (storedAccess && Object.prototype.hasOwnProperty.call(storedAccess, parentId)) {
+      const parentAccess = storedAccess[parentId];
+      return parentAccess === 'edit_export' || parentAccess === 'view_export' ? parentAccess : 'none';
+    }
+    const legacyPermission = user.modulePermissions?.[moduleId] ?? user.modulePermissions?.[parentId];
+    if (legacyPermission === 'editor') return 'edit_export';
+    if (legacyPermission === 'viewer' || user.role === 'viewer') {
+      return user.allowedModules.includes(moduleId) || user.allowedModules.includes(parentId) ? 'view_export' : 'none';
+    }
+    if (user.allowedModules.includes(moduleId) || user.allowedModules.includes(parentId)) {
+      return user.role === 'editor' ? 'edit_export' : 'view_export';
+    }
+    return user.moduleAccess?.[moduleId] ?? user.moduleAccess?.[parentId] ?? 'none';
+  }, [isSuper, isAdmin, user, canAccessSettingsTab]);
+  const activeModuleAccess = getModuleAccess(activeModule);
+  const canEdit = activeModuleAccess === 'edit_export';
+  const yearLocked = isDataLocked(factory, year);
+  const effectivePageEditing = isDataEntryPage && canEdit && !yearLocked && (!requireEditUnlock || pageEditing);
+  const effectiveModuleRole = effectivePageEditing
     ? (user?.role === 'super_admin' || user?.role === 'admin' ? user.role : 'editor')
     : 'viewer';
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('portal-page-editing-changed', {
+      detail: effectivePageEditing,
+    }));
+  }, [activeModule, isDataEntryPage, effectivePageEditing]);
   const loginActivityId = useRef('');
 
   useEffect(() => {
@@ -2830,7 +3034,7 @@ const App: React.FC = () => {
   }, []);
 
   const saveCurrentPage = async () => {
-    if (!isDataEntryPage || !pageEditing || !canEdit) return;
+    if (!isDataEntryPage || !effectivePageEditing || !canEdit) return;
     setPageSaving(true);
     setPageSaveError('');
     const request = new CustomEvent<{ promises: Promise<boolean>[] }>('portal-save-request', {
@@ -2966,13 +3170,8 @@ const App: React.FC = () => {
     else if (!isSuper && !userAllowedFactories.includes(factory)) setFactory(userAllowedFactories[0] || '');
   }, [user, userAllowedFactories, factory, isSuper, isGroup, canViewGroup]);
 
-  const canAccessModule = useCallback((moduleId: string) => {
-    if (isSuper) return true;
-    if (isAdmin) return moduleId !== 'settings' && moduleId !== 'user_management';
-    if (userAllowedModules.includes(moduleId)) return true;
-    const parent = MODULES.find(m => m.subModules.some(s => s.id === moduleId));
-    return Boolean(parent && userAllowedModules.includes(parent.id));
-  }, [isSuper, isAdmin, userAllowedModules]);
+  const canAccessModule = useCallback((moduleId: string) => getModuleAccess(moduleId) !== 'none',
+    [getModuleAccess]);
 
   const hasUnitAccess = isGroup ? canViewGroup : (isSuper || isAdmin || userAllowedFactories.includes(factory));
 
@@ -2990,7 +3189,7 @@ const App: React.FC = () => {
       setEnergyRows(MONTHS.map(emptyEnergyRow)); setProdRows(MONTHS.map(emptyProdRow)); setDataLoading(false);
       return;
     }
-    if (!isSuper && !user.allowedUnits.includes(factory)) {
+    if (!isSuper && !isAdmin && !user.allowedUnits.includes(factory)) {
       setEnergyRows([]);
       setProdRows([]);
       setDataLoading(false);
@@ -3119,8 +3318,8 @@ const App: React.FC = () => {
     const totalVehCNG = energyRows.reduce((s, r) => s + n(r.vehicle_cng_m3), 0);
     const totalVehOctane = energyRows.reduce((s, r) => s + n(r.vehicle_octane_l), 0);
     const totalGenkWh = energyRows.reduce((s, r) => s + n(r.gen1_kwh) + n(r.gen2_kwh), 0);
-    const totalProdPcs = prodRows.reduce((s, r) => s + rowTotalProductionPcs(r), 0);
-    const totalProdKg = prodRows.reduce((s, r) => s + n(r.total_production_kg), 0);
+    const totalProdPcs = prodRows.reduce((s, r) => s + sumNumericTree(r.shipPcs), 0);
+    const totalProdKg = prodRows.reduce((s, r) => s + sumNumericTree(r.shipKg), 0);
     const ghgPE = totalPEkWh * factors.grid_electricity;
     const ghgNG = totalNGm3 * factors.natural_gas;
     const ghgDiesel = totalDieselL * factors.diesel;
@@ -3251,6 +3450,51 @@ const App: React.FC = () => {
     : null,
   [dashBuckets, dashChemicalMetrics, factory, year, isGroup, userAllowedFactories, factors, ncv]);
 
+  const getKpiSnapshot = useCallback(async (scope: string, reportYear: number) => {
+    const grouped = scope === 'GROUP';
+    const permittedUnits = isSuper || isAdmin ? [...FACTORIES] : userAllowedFactories;
+    if (!grouped && !permittedUnits.includes(scope)) throw new Error(`Unit access denied: ${scope}`);
+    const units = grouped ? permittedUnits : [scope];
+    const [buckets, chemicals] = await Promise.all([
+      loadDashboardBuckets(grouped ? GROUP_UNIT : scope, reportYear, grouped, units),
+      loadDashboardChemicalMetrics(units, reportYear),
+    ]);
+    const snapshotModel = buildDashModel(buckets, chemicals, {
+      unit: grouped ? GROUP_UNIT : scope,
+      year: reportYear,
+      isGroup: grouped,
+      compareUnits: grouped ? units : permittedUnits,
+      factors,
+      ncv,
+    });
+    const kpi = snapshotModel.kpi;
+    return {
+      production: kpi.production,
+      productionPcs: kpi.production,
+      energyIntensity: kpi.energy_intensity_pcs,
+      ghgTotal: kpi.ghg,
+      water: kpi.water,
+      waste: kpi.waste,
+      chemicalAlerts: units.reduce((total, unitName) => total + (chemicals[unitName]?.expiredOrExpiring || 0), 0),
+    };
+  }, [isSuper, isAdmin, userAllowedFactories, factors, ncv]);
+
+  const generateAiReport = useCallback(async (payload: Record<string, unknown>) => {
+    const metrics = payload.kpis && typeof payload.kpis === 'object'
+      ? payload.kpis as Record<string, number | string | null>
+      : {};
+    const scope = typeof payload.scope === 'string' ? payload.scope : 'selected units';
+    const period = typeof payload.period === 'string' ? payload.period : 'the selected reporting period';
+    const production = metrics.production;
+    const intensity = metrics.energyIntensity;
+    const ghg = metrics.ghgTotal;
+    return [
+      `Sustainability performance for ${scope} during ${period}.`,
+      `Shipment production: ${production ?? '—'} pcs; energy intensity: ${intensity ?? '—'} MJ/pc; GHG emissions: ${ghg ?? '—'} tCO₂e.`,
+      'Review the live metrics and compliance alerts against the reporting-period targets before distribution.',
+    ].join(' ');
+  }, []);
+
   useEffect(() => {
     if (!user || !isGroup || !canViewGroup || activeModule !== 'dashboard') return;
     let cancelled = false;
@@ -3307,6 +3551,7 @@ const App: React.FC = () => {
   const [auditLogError, setAuditLogError] = useState('');
   const [newUser, setNewUser] = useState<Omit<UserRecord,'id'>>({
     email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [], modulePermissions: {},
+    moduleAccess: {}, settingsAccess: {},
   });
   const [backupLoading, setBackupLoading] = useState(false);
 
@@ -3355,7 +3600,10 @@ const App: React.FC = () => {
       delete userData.password;
       await restSet('users', credential.user.uid, { ...userData, email });
       setNewUserOpen(false);
-      setNewUser({ email: '', password: '', full_name: '', role: 'viewer', status: 'approved', allowedModules: [], allowedUnits: [], modulePermissions: {} });
+      setNewUser({
+        email: '', password: '', full_name: '', role: 'viewer', status: 'approved',
+        allowedModules: [], allowedUnits: [], modulePermissions: {}, moduleAccess: {}, settingsAccess: {},
+      });
       await loadUsers();
     } catch (error) {
       if (credential) {
@@ -3669,14 +3917,14 @@ const App: React.FC = () => {
           {isDataEntryPage && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={`rounded-full border px-3 py-1 text-xs font-bold ${pageEditing ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
-                  {pageEditing ? '✏️ Editing Enabled' : '🔒 View Mode (Locked)'}
+                <span className={`rounded-full border px-3 py-1 text-xs font-bold ${effectivePageEditing ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+                  {yearLocked ? '🔒 Locked by Settings' : effectivePageEditing ? '✏️ Editing Enabled' : '🔒 View Mode'}
                 </span>
                 {pageSavedAt && <span className="text-xs font-semibold text-emerald-700">Saved to Cloud! {pageSavedAt}</span>}
                 {pageSaveError && <span role="alert" className="text-xs font-semibold text-red-600">{pageSaveError}</span>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {gridSelection && pageEditing && localStorage.getItem('portal_bulk_operations') === 'true' && (
+                {gridSelection && effectivePageEditing && bulkOperationsEnabled && (
                   <>
                     <span className="text-[11px] text-slate-500">{gridSelection.kind === 'row' ? `${gridSelection.rowCount} row(s) selected` : `${gridSelection.count} cells selected`}</span>
                     <button type="button" onClick={() => void runGridAction('copy')} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy {gridSelection.kind}</button>
@@ -3684,11 +3932,8 @@ const App: React.FC = () => {
                     {gridSelection.kind === 'row' && <button type="button" onClick={() => void runGridAction('delete')} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">Delete Selected Rows</button>}
                   </>
                 )}
-                <button type="button" onClick={() => { setSettingsStartTab('bulk'); setActiveModule('settings'); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                  <Settings size={14} /> Settings
-                </button>
-                {!pageEditing ? (
-                  <button type="button" disabled={!canEdit} onClick={() => { setPageSaveError(''); setPageEditing(true); }} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50">Edit</button>
+                {!effectivePageEditing ? (
+                  requireEditUnlock && canEdit && !yearLocked && <button type="button" onClick={() => { setPageSaveError(''); setPageEditing(true); }} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600">Edit</button>
                 ) : (
                   <>
                     <button type="button" disabled={pageSaving} onClick={() => void saveCurrentPage()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
@@ -3700,7 +3945,7 @@ const App: React.FC = () => {
               </div>
             </div>
           )}
-          <fieldset key={`${activeModule}-${factory}-${year}-${pageContentVersion}`} disabled={isDataEntryPage && (!pageEditing || !canEdit) && !activeModule.startsWith('bte_') && !activeModule.startsWith('fp_')} className="min-w-0 border-0 p-0 m-0">
+          <div key={`${activeModule}-${factory}-${year}-${pageContentVersion}`} className="min-w-0">
           {activeModule === 'dashboard' ? (
             <DashboardHome
               unit={factory}
@@ -3720,6 +3965,8 @@ const App: React.FC = () => {
               groupStatuses={groupStatuses}
               canEdit={canEdit}
               ncv={ncv}
+              restGet={restGet}
+              units={userAllowedFactories}
             />
           ) : (
             <div className="mb-6 bg-white/60 backdrop-blur-xl rounded-2xl p-4 border border-white/60 shadow-sm flex items-center justify-between">
@@ -3782,7 +4029,7 @@ const App: React.FC = () => {
             </div>
           )}
 
-                   {activeModule === 'user_management' && isSuper && (
+                   {activeModule === '__legacy_user_management__' && isSuper && (
                      <div className="mb-3 flex gap-2 border-b border-gray-200">
                        <button onClick={() => setAdminTab('users')} className={`px-3 py-2 text-xs font-semibold border-b-2 ${adminTab === 'users' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                          Users
@@ -3793,7 +4040,7 @@ const App: React.FC = () => {
                      </div>
                    )}
 
-                   {activeModule === 'user_management' && isSuper && adminTab === 'users' && (
+                   {activeModule === '__legacy_user_management__' && isSuper && adminTab === 'users' && (
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
               <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
                 <h2 className="text-sm font-bold text-gray-800">User Management</h2>
@@ -3852,6 +4099,26 @@ const App: React.FC = () => {
               )}
             </div>
           )}
+
+                                    {activeModule === 'user_management' && isSuper && (
+                                      <UserManagement
+                                        currentUser={user}
+                                        userRole={user.role}
+                                        restGet={restGet}
+                                        restSet={restSet}
+                                        restList={restList}
+                                        restDelete={restDelete}
+                                        onCreateUser={async ({ email, password, fullName, role }) => {
+                                          const credential = await createUserWithEmailAndPassword(provisioningAuth, email, password);
+                                          try {
+                                            await signOut(provisioningAuth);
+                                          } catch (error) {
+                                            console.error('Could not sign out the user-provisioning Auth instance.', error);
+                                          }
+                                          return { id: credential.user.uid };
+                                        }}
+                                      />
+                                    )}
 
                                     {activeModule.startsWith('kpi_') && (
             <KpiManagement
@@ -4040,9 +4307,15 @@ const App: React.FC = () => {
                 localStorage.setItem('portal_theme', id);
                 window.location.reload();
               }}
-              userRole={effectiveModuleRole}
+              userRole={user.role}
               restGet={restGet}
+              restSet={restSet}
               restList={restList}
+              allowedUnits={userAllowedFactories}
+              settingsAccess={user.settingsAccess}
+              isDataLocked={(unit: string, selectedYear: number | string, monthIndex?: number) => isDataLocked(unit, selectedYear, monthIndex)}
+              getKpiSnapshot={getKpiSnapshot}
+              generateAiReport={generateAiReport}
               savePortalSetting={async (key: string, value: unknown) => {
                 const existing = await restGet('settings/portal_preferences');
                 if (existing) return restPatch('settings', 'portal_preferences', { [key]: value });
@@ -4051,7 +4324,7 @@ const App: React.FC = () => {
               initialTab={settingsStartTab}
             />
           )}
-          </fieldset>
+          </div>
           </>}
         </main>
       </div>
@@ -4138,7 +4411,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {activeModule === 'user_management' && isSuper && adminTab === 'audit' && (
+      {activeModule === '__legacy_user_management__' && isSuper && adminTab === 'audit' && (
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
           <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
             <div>
@@ -4363,6 +4636,8 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
         allowedModules: [],
         allowedUnits: [],
         modulePermissions: {},
+        moduleAccess: {},
+        settingsAccess: {},
       };
       try {
         await restSet('users', credential.user.uid, newUser);

@@ -22,7 +22,7 @@ interface GhgEmissionSummaryFormProps {
 }
 
 type GhgUnit = 'kg CO₂e' | 'Ton CO₂e';
-type ShipUnit = 'pcs' | 'kg';
+type ShipUnit = 'pcs' | 'kg' | 'sam';
 type Grp = 's1' | 'veh' | 's2' | 's3' | 'tot' | 'kpi';
 
 interface Factors {
@@ -44,6 +44,10 @@ interface Raw {
   elec: number;
   pcs: number;
   kg: number;
+  sam: number;
+  actualPcs: number;
+  actualKg: number;
+  actualSam: number;
   scope3WasteKg: number;
   scope3WastewaterM3: number;
   scope3ChemicalQty: number;
@@ -112,7 +116,8 @@ const DEFAULT_FACTORS: Factors = {
 };
 
 const EMPTY_RAW: Raw = {
-  ng: 0, dsl: 0, ref: 0, refGhgKg: 0, vCng: 0, vDsl: 0, vPet: 0, elec: 0, pcs: 0, kg: 0,
+  ng: 0, dsl: 0, ref: 0, refGhgKg: 0, vCng: 0, vDsl: 0, vPet: 0, elec: 0,
+  pcs: 0, kg: 0, sam: 0, actualPcs: 0, actualKg: 0, actualSam: 0,
   scope3WasteKg: 0, scope3WastewaterM3: 0, scope3ChemicalQty: 0, scope3CommutingKm: 0, scope3LogisticsTkm: 0,
 };
 
@@ -394,6 +399,12 @@ const buildRaws = (unit: string, year: number | string, remote: Record<string, a
       elec: electricity,
       pcs: sumNumeric(productionRow.shipPcs) || pick(productionFlat, [{ inc: ['shipment', 'pcs'] }, { inc: ['shipment', 'qty', 'pcs'] }]),
       kg: sumNumeric(productionRow.shipKg) || pick(productionFlat, [{ inc: ['shipment', 'kg'] }, { inc: ['shipment', 'qty', 'kg'] }]),
+      sam: sumNumeric(productionRow.shipSam) || pick(productionFlat, [{ inc: ['shipment', 'sam'] }, { inc: ['shipment', 'qty', 'sam'] }]),
+      actualPcs: sumNumeric(productionRow.prodPcs) || pick(productionFlat, [{ inc: ['actual', 'production', 'pcs'] }, { inc: ['production', 'floor', 'pcs'] }]),
+      actualKg: amount(productionRow.total_production_kg ?? productionRow.totalProductionKg),
+      actualSam: sumNumeric(productionRow.prodSam)
+        || amount(productionRow.total_production_sam ?? productionRow.totalProductionSam)
+        || sumNumeric(productionRow.prodPcs) * amount(productionRow.averageSMV),
       scope3WasteKg: wasteKg,
       scope3WastewaterM3: waterDischarge,
       scope3ChemicalQty: sumMatchingFields(
@@ -408,7 +419,7 @@ const buildRaws = (unit: string, year: number | string, remote: Record<string, a
 };
 
 const calcRow = (
-  r: Raw, f: Factors, k: number, inclVeh: boolean, shipUnit: ShipUnit
+  r: Raw, f: Factors, k: number, inclVeh: boolean, shipUnit: ShipUnit, productionSource: 'shipment' | 'floor'
 ): Calc => {
   const ghgNg = r.ng * f.ngKgCo2PerM3 * k;
   const ghgDsl = r.dsl * f.dieselKgCo2PerLiter * k;
@@ -421,7 +432,9 @@ const calcRow = (
   const s1 = ghgNg + ghgDsl + ghgRef + (inclVeh ? vTot : 0);
   const s2 = ghgElec;
   const s12 = s1 + s2;
-  const ship = shipUnit === 'pcs' ? r.pcs : r.kg;
+  const ship = productionSource === 'floor'
+    ? shipUnit === 'pcs' ? r.actualPcs : shipUnit === 'kg' ? r.actualKg : r.actualSam
+    : shipUnit === 'pcs' ? r.pcs : shipUnit === 'kg' ? r.kg : r.sam;
   return {
     ng: r.ng, ghgNg, dsl: r.dsl, ghgDsl, ref: r.ref, ghgRef,
     vCng: r.vCng, ghgVCng, vDsl: r.vDsl, ghgVDsl, vPet: r.vPet, ghgVPet, vTot,
@@ -491,6 +504,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
   const isViewer = userRole === 'viewer';
   const [ghgUnit, setGhgUnit] = useState<GhgUnit>('kg CO₂e');
   const [shipUnit, setShipUnit] = useState<ShipUnit>('pcs');
+  const [productionSource, setProductionSource] = useState<'shipment' | 'floor'>('shipment');
   const [includeVehicles, setIncludeVehicles] = useState<boolean>(true);
   const [filters, setFilters] = useState<ExportFilters>({
     s1: true, veh: true, s2: true, s3: true, tot: true, kpi: true, remarks: true,
@@ -634,8 +648,8 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
   /* ---- Calculations ---- */
   const k = ghgUnit === 'Ton CO₂e' ? 0.001 : 1;
   const rows: Calc[] = useMemo(
-    () => raws.map((r) => calcRow(r, factors, k, includeVehicles, shipUnit)),
-    [raws, factors, k, includeVehicles, shipUnit]
+    () => raws.map((r) => calcRow(r, factors, k, includeVehicles, shipUnit, productionSource)),
+    [raws, factors, k, includeVehicles, shipUnit, productionSource]
   );
   const total: Calc = useMemo(() => sumCalc(rows), [rows]);
 
@@ -727,7 +741,7 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
     return { html: h, totalCols };
   };
 
-  const activeSummary = `GHG Unit: ${ghgUnit} | Shipment Unit: ${shipUnit} | Vehicles Fuel in Scope 1: ${
+  const activeSummary = `GHG Unit: ${ghgUnit} | Production Basis: ${productionSource} | Production Unit: ${shipUnit} | Vehicles Fuel in Scope 1: ${
     includeVehicles ? 'Included' : 'Excluded'
   }`;
   const reportTitle = 'GHG Emission Summary (Scope 1, 2, 3)';
@@ -932,6 +946,15 @@ const GhgEmissionSummaryForm: React.FC<GhgEmissionSummaryFormProps> = ({
             >
               <option value="pcs">pcs</option>
               <option value="kg">kg</option>
+              <option value="sam">SAM</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-600">Production denominator source</label>
+            <select value={productionSource} onChange={(e) => setProductionSource(e.target.value as 'shipment' | 'floor')}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-800">
+              <option value="shipment">Production (Shipment)</option>
+              <option value="floor">Actual Production (Floor)</option>
             </select>
           </div>
           <label className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 cursor-pointer">

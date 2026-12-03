@@ -38,7 +38,7 @@ interface SustainabilitySummaryProps {
 
 type Freq = 'weekly' | 'monthly' | 'semi' | 'yearly';
 type DashId = 'sustainability' | 'compliance' | 'hr' | 'cost' | 'master';
-type Basis = 'Pcs' | 'Kg';
+type Basis = 'Pcs' | 'Kg' | 'SAM';
 type Comp = Record<string, number>;
 type ModKey = 'prod' | 'elec' | 'fuel' | 'boiler' | 'water' | 'ww' | 'waste' | 'air' | 'ref' | 'comm' | 'chem' | 'hr' | 'mcd';
 
@@ -302,6 +302,11 @@ const normalizeRows = (mod: ModKey, payload: any): any[] => {
       }
     } else if (mod === 'prod' && 'prodPcs' in row) {
       x.prod_pcs_stst = deepSum(row.prodPcs);
+      x.shipment_pcs = deepSum(row.shipPcs);
+      x.shipment_kg = deepSum(row.shipKg);
+      x.shipment_sam = deepSum(row.shipSam);
+      x.floor_kg = num(row.total_production_kg ?? row.totalProductionKg);
+      x.floor_sam = deepSum(row.prodSam) || (x.prod_pcs_stst * num(row.averageSMV));
     } else if (mod === 'water' && ('municipal' in row || 'ground' in row)) {
       x.total_withdrawal_m3 = deepSum(row.municipal) + deepSum(row.ground) + deepSum(row.rain) + deepSum(row.rainwater) + deepSum(row.surface);
       x.recycled_reuse_m3 = deepSum(row.reuse) + num(row.condensate);
@@ -354,12 +359,14 @@ const fuelRow = (r: any): Comp => {
   };
 };
 const prodRow = (r: any): Comp => {
-  const pcs = num(r.prod_pcs_stst) + num(r.prod_pcs_ca) + num(r.prod_pcs_ms) + num(r.prod_pcs_varner) + num(r.prod_pcs_next) + num(r.prod_pcs_fenatech) + num(r.prod_pcs_4f)
-    || fieldSum(r, /(pcs|piece|qty|quantity)/i, /bdt|cost|rate|smv|percent|%|npt|hour|efficiency/i);
+  const floorPcs = num(r.prod_pcs_stst) + num(r.prod_pcs_ca) + num(r.prod_pcs_ms) + num(r.prod_pcs_varner) + num(r.prod_pcs_next) + num(r.prod_pcs_fenatech) + num(r.prod_pcs_4f);
+  const pcs = num(r.shipment_pcs) || deepSum(r.shipPcs) || fieldSum(r, /(shipment|ship)[\s_.-]*(pcs|piece)/i, NOISE);
+  const kg = num(r.shipment_kg) || deepSum(r.shipKg) || fieldSum(r, /(shipment|ship)[\s_.-]*(kg|weight)/i, NOISE);
+  const sam = num(r.shipment_sam) || deepSum(r.shipSam) || fieldSum(r, /(shipment|ship)[\s_.-]*sam/i, NOISE);
   const smv = num(r.average_smv);
   const man = num(r.man_power);
   return {
-    pcs, kg: num(r.total_production_kg) || fieldSum(r, /(kg|weight)/i, NOISE),
+    pcs, kg, sam, floorPcs, floorKg: num(r.floor_kg) || num(r.total_production_kg), floorSam: num(r.floor_sam) || floorPcs * smv,
     smvSum: smv, smvN: smv > 0 ? 1 : 0, manSum: man, manN: man > 0 ? 1 : 0, prodWd: num(r.working_days),
   };
 };
@@ -613,7 +620,7 @@ const DEFAULT_PARAMS: Params = {
   tGrid: 12, tNg: 30, tDiesel: 105, tOct: 125, tCng: 43, tVehMaint: 0, tWaterM3: 8, tEtpM3: 25, tHazKg: 25, tNonHazKg: 3, tScrapKg: 25,
 };
 interface Metrics {
-  pcs: number; kg: number; smv: number;
+  pcs: number; kg: number; sam: number; floorPcs: number; floorKg: number; floorSam: number; smv: number;
   gridKwh: number; solarKwh: number; genKwh: number; ngM3: number; dieselGenL: number; dieselBoilerL: number; otherFuel: number;
   vDieselL: number; vCngM3: number; vOctL: number;
   mjGrid: number; mjSolar: number; mjNg: number; mjDiesel: number; mjOther: number; mjVeh: number; energyMJ: number; renewPct: number;
@@ -652,7 +659,9 @@ const deriveMetrics = (c: Comp, x: Ctx): Metrics => {
   AIR.forEach(a => { const n = C(c, `a_${a.k}_n`); air[a.k] = n > 0 ? C(c, `a_${a.k}`) / n : null; });
   const trees = C(c, 'trees');
   return {
-    pcs: C(c, 'pcs'), kg: C(c, 'kg'), smv: C(c, 'smvN') > 0 ? C(c, 'smvSum') / C(c, 'smvN') : 0,
+    pcs: C(c, 'pcs'), kg: C(c, 'kg'), sam: C(c, 'sam'),
+    floorPcs: C(c, 'floorPcs'), floorKg: C(c, 'floorKg'), floorSam: C(c, 'floorSam'),
+    smv: C(c, 'smvN') > 0 ? C(c, 'smvSum') / C(c, 'smvN') : 0,
     gridKwh: pe, solarKwh: solar, genKwh: C(c, 'genKwh'), ngM3: ng, dieselGenL: dG, dieselBoilerL: dB, otherFuel: oth,
     vDieselL: vD, vCngM3: vC, vOctL: vO,
     mjGrid, mjSolar, mjNg, mjDiesel, mjOther, mjVeh, energyMJ, renewPct: pctOf(mjSolar, energyMJ),
@@ -682,8 +691,10 @@ const KPI_DEFS: KpiDef[] = [
   { id: 'waste', label: 'Solid Waste', short: 'Waste', color: P.rose, icon: Trash2, abs: m => m.wasteGen, mult: 1000, absUnit: 'kg', intUnit: 'g' },
   { id: 'chem', label: 'Chemical', short: 'Chemical', color: P.emerald, icon: Beaker, abs: m => m.chemKg, mult: 1000, absUnit: 'kg', intUnit: 'g' },
 ];
-const intensityOf = (m: Metrics, k: KpiDef, basis: Basis): number | null => {
-  const den = basis === 'Pcs' ? m.pcs : m.kg;
+const intensityOf = (m: Metrics, k: KpiDef, basis: Basis, productionSource: 'shipment' | 'floor' = 'shipment'): number | null => {
+  const den = productionSource === 'floor'
+    ? basis === 'Pcs' ? m.floorPcs : basis === 'Kg' ? m.floorKg : m.floorSam
+    : basis === 'Pcs' ? m.pcs : basis === 'Kg' ? m.kg : m.sam;
   return den > 0 ? (k.abs(m) * k.mult) / den : null;
 };
 
@@ -1189,6 +1200,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const [half, setHalf] = useState(0);
   const [dash, setDash] = useState<DashId>('sustainability');
   const [basis, setBasis] = useState<Basis>('Pcs');
+  const [productionSource, setProductionSource] = useState<'shipment' | 'floor'>('shipment');
   const [trendKpi, setTrendKpi] = useState('energy');
   const [cmpMetric, setCmpMetric] = useState<'energy' | 'ghg' | 'waste' | 'cost'>('energy');
   const [tick, setTick] = useState(0);
@@ -1322,7 +1334,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
       return { found: true, name: list[0].name, ltPct: avg(t => t.ltPct), duration: Math.max(1, Math.round(avg(t => t.duration))), startYear: list[0].startYear, stStart: list[0].stStart, stEnd: list[0].stEnd, review: list[0].review, plan: list.flatMap(t => t.plan) };
     };
     const kpiRows = KPI_DEFS.map(k => {
-      const actual = intensityOf(cur, k, basis), b = hasBase ? intensityOf(base, k, basis) : null, t = tAgg(k.id);
+      const actual = intensityOf(cur, k, basis, productionSource), b = hasBase ? intensityOf(base, k, basis, productionSource) : null, t = tAgg(k.id);
       const elapsed = clamp(year - baseYear, 0, t ? t.duration : 99);
       const yearlyPct = t ? t.ltPct / t.duration : 0;
       const redToDate = t ? yearlyPct * elapsed : null;
@@ -1357,7 +1369,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
     const kr = rowOf(kd.id);
     const trend = {
       labels: buckets.map(b => b.label),
-      actual: buckets.map(b => intensityOf(deriveMetrics(b.comp, ctx), kd, basis)),
+      actual: buckets.map(b => intensityOf(deriveMetrics(b.comp, ctx), kd, basis, productionSource)),
       base: buckets.map(() => kr.base), target: buckets.map(() => kr.targetNow), lt: buckets.map(() => kr.targetLT), kd,
     };
     const prodBuckets = buckets.map(b => deriveMetrics(b.comp, ctx));
@@ -1452,7 +1464,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
       cur, base, hasBase, hasData, reporting, curComp, curMonthly, kpiRows, rowOf, cap, trend, prodBuckets, corr, perUnit, chemAgg, cost, baseCost, costDev,
       hr, mcd, compSummary, pillars, zdhcConf, scores: { env: envScore, comp: compSummary.legalPct, hr: hrScore, cost: costScore }, m12, cost12,
     };
-  }, [data, targets, compl, ctx, params, year, baseYear, freq, month, week, half, basis, trendKpi, hrPrev, mcdPrev, unitsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, targets, compl, ctx, params, year, baseYear, freq, month, week, half, basis, productionSource, trendKpi, hrPrev, mcdPrev, unitsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const { cur, base, hasBase, hasData, kpiRows, cap, cost, hr, mcd, compSummary } = model;
   const kdef = (id: string) => KPI_DEFS.find(k => k.id === id)!;
   const periodTxt = periodLabel(period);
@@ -1556,13 +1568,15 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
           <Tile label="Chemicals Used" value={fmtA(cur.chemKg)} unit="kg" icon={Beaker} color={P.violet} dev={model.rowOf('chem').dev} sub={`ZDHC ${model.zdhcConf === null ? '—' : fmt(model.zdhcConf, 0)}%`} progress={model.zdhcConf} sparkline={model.m12.map(m => m.chemKg)} />
         </div>
         <ScoreCard />
-        <Section icon={<Gauge size={16} />} title="Intensity Metrics — per Pcs and per Kg" sub={`Compared with ${baseYear} baseline • ${periodTxt}`}>
-          <DataTable head={['Metric', 'Unit / Pcs', 'Actual', 'Baseline', 'Dev %', 'Unit / Kg', 'Actual', 'Baseline', 'Dev %']}
+        <Section icon={<Gauge size={16} />} title="Intensity Metrics — per Pcs, Kg and SAM" sub={`Compared with ${baseYear} baseline • ${periodTxt}`}>
+          <DataTable head={['Metric', 'Unit / Pcs', 'Actual', 'Baseline', 'Dev %', 'Unit / Kg', 'Actual', 'Baseline', 'Dev %', 'Unit / SAM', 'Actual', 'Baseline', 'Dev %']}
             rows={['energy', 'ghg', 'water', 'waste', 'chem'].map(id => {
               const k = kdef(id);
-              const a1 = intensityOf(cur, k, 'Pcs'), b1 = hasBase ? intensityOf(base, k, 'Pcs') : null, a2 = intensityOf(cur, k, 'Kg'), b2 = hasBase ? intensityOf(base, k, 'Kg') : null;
+              const a1 = intensityOf(cur, k, 'Pcs', productionSource), b1 = hasBase ? intensityOf(base, k, 'Pcs', productionSource) : null;
+              const a2 = intensityOf(cur, k, 'Kg', productionSource), b2 = hasBase ? intensityOf(base, k, 'Kg', productionSource) : null;
+              const a3 = intensityOf(cur, k, 'SAM', productionSource), b3 = hasBase ? intensityOf(base, k, 'SAM', productionSource) : null;
               const d = (a: number | null, b: number | null) => (a !== null && b !== null && b > 0 ? ((a - b) / b) * 100 : null);
-              return [<b>{k.short}</b>, `${k.intUnit}/Pcs`, fmtA(a1), fmtA(b1), <DevBadge dev={d(a1, b1)} />, `${k.intUnit}/Kg`, fmtA(a2), fmtA(b2), <DevBadge dev={d(a2, b2)} />];
+              return [<b>{k.short}</b>, `${k.intUnit}/Pcs`, fmtA(a1), fmtA(b1), <DevBadge dev={d(a1, b1)} />, `${k.intUnit}/Kg`, fmtA(a2), fmtA(b2), <DevBadge dev={d(a2, b2)} />, `${k.intUnit}/SAM`, fmtA(a3), fmtA(b3), <DevBadge dev={d(a3, b3)} />];
             })} />
         </Section>
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6"><div className="xl:col-span-2"><TrendCard /></div><RadarCard /></div>
@@ -1999,7 +2013,13 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
           {(freq === 'weekly' || freq === 'monthly') && <Field label="Month"><select className={selectCls} value={month} onChange={e => { setMonth(Number(e.target.value)); setWeek(0); }}>{MONTHS_FULL.map((m, i) => <option key={m} value={i}>{m}</option>)}</select></Field>}
           {freq === 'weekly' && <Field label="Week"><select className={selectCls} value={Math.min(week, weeks - 1)} onChange={e => setWeek(Number(e.target.value))}>{Array.from({ length: weeks }, (_, i) => <option key={i} value={i}>Week {i + 1}</option>)}</select></Field>}
           {freq === 'semi' && <Field label="Half"><select className={selectCls} value={half} onChange={e => setHalf(Number(e.target.value))}><option value={0}>H1 (Jan–Jun)</option><option value={1}>H2 (Jul–Dec)</option></select></Field>}
-          <Field label="Intensity basis"><div className="flex rounded-lg border border-gray-300 overflow-hidden">{(['Pcs', 'Kg'] as Basis[]).map(b => <button key={b} onClick={() => setBasis(b)} className={`flex-1 px-3 py-2 text-sm font-semibold ${basis === b ? 'bg-emerald-600 text-white' : 'bg-white text-gray-600'}`}>per {b}</button>)}</div></Field>
+          <Field label="Intensity basis"><div className="flex rounded-lg border border-gray-300 overflow-hidden">{(['Pcs', 'Kg', 'SAM'] as Basis[]).map(b => <button key={b} onClick={() => setBasis(b)} className={`flex-1 px-3 py-2 text-sm font-semibold ${basis === b ? 'bg-emerald-600 text-white' : 'bg-white text-gray-600'}`}>per {b}</button>)}</div></Field>
+          <Field label="Production denominator source">
+            <select className={selectCls} value={productionSource} onChange={e => setProductionSource(e.target.value as 'shipment' | 'floor')}>
+              <option value="shipment">Production (Shipment)</option>
+              <option value="floor">Actual Production (Floor)</option>
+            </select>
+          </Field>
         </div>
         {freq === 'weekly' && <p className="text-[10px] text-gray-500 mt-2 flex items-center gap-1"><Info size={11} />Inventory modules record monthly totals; weekly figures are the month pro-rated by days in the week.</p>}
       </div>
