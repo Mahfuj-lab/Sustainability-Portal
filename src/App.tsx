@@ -30,6 +30,8 @@ import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
 import HumanResource from './modules/HumanResource';
 import DocumentsModule from './modules/DocumentsModule';
+import CorporateCalendar from './modules/CorporateCalendar';
+import AuditFilePlaceholder from './modules/AuditFilePlaceholder';
 import CustomExcelExport from './modules/CustomExcelExport';
 import { UNIT_DIRECTORY as FACTORY_DIRECTORY } from './utils/unitDirectory';
 import {
@@ -291,6 +293,7 @@ interface UserRecord {
   modulePermissions: Record<string, ModulePermission>;
   moduleAccess: Record<string, 'edit_export' | 'view_export' | 'none'>;
   settingsAccess: Record<string, 'none' | 'view' | 'edit'>;
+  searchAccess?: boolean;
   voiceAiAccess?: boolean;
 }
 
@@ -377,6 +380,8 @@ const normalizeUser = (raw: any): UserRecord => {
     modulePermissions,
     moduleAccess,
     settingsAccess,
+    searchAccess: raw?.searchAccess === true,
+    voiceAiAccess: raw?.voiceAiAccess === true,
   };
 };
 
@@ -416,7 +421,7 @@ const UNIT_DIRECTORY: Record<string, string> = {
 
 // Corporate Head Office consolidated pseudo-unit (aggregates all FACTORIES)
 const GROUP_UNIT = 'Epyllion Group';
-const GROUP_ALLOWED_MODULES = ['dashboard', 'user_management', 'settings'];
+const GROUP_ALLOWED_MODULES = ['dashboard', 'user_management', 'settings', 'doc_calendar', 'doc_audit_file'];
 
 // Backward-compatible alias used by all module props
 const UNIT_FULL_NAMES = UNIT_DIRECTORY;
@@ -563,6 +568,8 @@ const MODULES = [
       { id: 'doc_social', label: 'Social' },
       { id: 'doc_environment', label: 'Environment' },
       { id: 'doc_fire_safety', label: 'Fire, Health & Safety' },
+      { id: 'doc_calendar', label: 'Calendar' },
+      { id: 'doc_audit_file', label: 'Audit File' },
     ],
   },
 ];
@@ -621,6 +628,8 @@ const MONTH_INDEX = (value: unknown): number => {
 
 const moduleDisplayName = (moduleId: string): string => {
   const id = (moduleId || '').toLowerCase();
+  if (/doc_calendar/.test(id)) return 'Corporate Calendar';
+  if (/doc_audit_file/.test(id)) return 'Audit File & CAP Command Center';
   if (/production|prod_ops/.test(id)) return 'Production & Operations';
   if (/electric|solar/.test(id)) return 'Purchase Electricity & Solar';
   if (/natural|fuel|diesel|boiler/.test(id)) return 'Natural Gas, Diesel & Vehicles';
@@ -877,27 +886,187 @@ const searchHighlightTerms = (record: SavedWorkspaceRecord, query: string): stri
   return [match.month, ...values].filter(Boolean);
 };
 
+const speechAliases: Record<string, string> = {
+  utpadon: 'production', utpadan: 'production', উৎপাদন: 'production',
+  pani: 'water', paani: 'water', পানি: 'water',
+  biddut: 'electricity', bidyut: 'electricity', বিদ্যুৎ: 'electricity',
+  jonbol: 'manpower', jon: 'manpower', জনবল: 'manpower', জন: 'manpower',
+  meyad: 'expiry', মেয়াদ: 'expiry', মেয়াদ: 'expiry',
+  license: 'license', লাইসেন্স: 'license',
+  audit: 'audit', অডিট: 'audit',
+  koto: 'howmuch', কত: 'howmuch',
+  baki: 'remaining', বাকি: 'remaining',
+  din: 'days', দিন: 'days',
+  ase: 'is', ache: 'is', আছে: 'is', আসে: 'is',
+  fire: 'fire', ফায়ার: 'fire', ফায়ার: 'fire',
+};
+
+const normalizeSpeechQuery = (query: string): string => query.toLowerCase()
+  .replace(/উৎপাদন/g, ' production ')
+  .replace(/পানি/g, ' water ')
+  .replace(/বিদ্যুৎ/g, ' electricity ')
+  .replace(/জনবল/g, ' manpower ')
+  .replace(/লাইসেন্স(?:ের|এর)?/g, ' license ')
+  .replace(/মেয়াদ|মেয়াদ/g, ' expiry ')
+  .replace(/কত/g, ' howmuch ')
+  .replace(/দিন/g, ' days ')
+  .replace(/বাকি/g, ' remaining ')
+  .replace(/আছে|আসে/g, ' is ')
+  .replace(/ফায়ার|ফায়ার/g, ' fire ')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+  .split(/\s+/)
+  .filter(Boolean)
+  .map(term => speechAliases[term] || term)
+  .join(' ');
+
+const unitsMentionedInQuery = (query: string): string[] => {
+  const tokens = normalizeSpeechQuery(query).split(/\s+/).filter(Boolean);
+  return FACTORIES.filter(unit => tokens.includes(unit.toLowerCase()));
+};
+
+const tokenDistanceAtMostOne = (left: string, right: string): boolean => {
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < left.length && j < right.length) {
+    if (left[i] === right[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (left.length > right.length) i++;
+    else if (right.length > left.length) j++;
+    else { i++; j++; }
+  }
+  return edits + (i < left.length || j < right.length ? 1 : 0) <= 1;
+};
+
+const voiceTermMatches = (text: string, term: string): boolean => {
+  const normalizedText = normalizeSpeechQuery(text);
+  const normalizedTerm = normalizeSpeechQuery(term);
+  if (normalizedText.includes(normalizedTerm)) return true;
+  if (normalizedTerm.length < 5) return false;
+  return normalizedText.split(/\s+/).some(token => tokenDistanceAtMostOne(token, normalizedTerm));
+};
+
+type SmartMetric = 'Manpower' | 'Electricity' | 'Water' | 'GHG Emissions' | 'Shipment Production' | 'Actual Production';
+type SmartAnswer = { answer: string; record: SavedWorkspaceRecord; terms: string[] };
+
+const detectSmartMetric = (query: string): SmartMetric | null => {
+  const normalized = normalizeSpeechQuery(query);
+  if (/actual production|floor production|actualproduction|floorproduction/.test(normalized)) return 'Actual Production';
+  if (/shipment production|shipment|ship pcs/.test(normalized)) return 'Shipment Production';
+  if (/production|produce|output/.test(normalized)) return 'Shipment Production';
+  if (/manpower|man power|employee|attendance|attend|howmuch.*manpower/.test(normalized)) return 'Manpower';
+  if (/electricity|electric|kwh/.test(normalized)) return 'Electricity';
+  if (/water|withdraw/.test(normalized)) return 'Water';
+  if (/ghg|emission|carbon|co2/.test(normalized)) return 'GHG Emissions';
+  return null;
+};
+
+const directSmartMetricValue = (row: Record<string, any>, metric: SmartMetric): { value: number; unit: string } | null => {
+  if (metric === 'Shipment Production') {
+    const shipment = row.shipPcs ?? row.ship_pcs ?? row.shipmentPcs ?? row.shipment_pcs ?? row.shipmentProductionPcs;
+    if (shipment !== undefined && shipment !== null) return { value: sumNumericTree(shipment), unit: 'pcs' };
+    const shipmentFields = numericLeaves(row).filter(item => /shipment.*(pcs|piece)|(?:pcs|piece).*shipment/i.test(item.key));
+    if (shipmentFields.length) return { value: shipmentFields.reduce((sum, item) => sum + item.value, 0), unit: 'pcs' };
+    return null;
+  }
+  if (metric === 'Actual Production') {
+    const fields = numericLeaves(row);
+    const pieceFields = fields.filter(item => /prod_pcs_|actual.*production.*(pcs|piece)|floor.*production.*(pcs|piece)/i.test(item.key));
+    if (pieceFields.length) return { value: pieceFields.reduce((sum, item) => sum + item.value, 0), unit: 'pcs' };
+    const actualFields = fields.filter(item => /actual.*production|floor.*production|total_production_kg/i.test(item.key));
+    if (actualFields.length) return { value: actualFields.reduce((sum, item) => sum + item.value, 0), unit: /kg/i.test(actualFields[0].key) ? 'kg' : 'pcs' };
+    return null;
+  }
+  return voiceMetricValue(row, metric);
+};
+
+const queryMonthIndex = (query: string): number => {
+  const normalized = normalizeSpeechQuery(query);
+  const aliases = [
+    ['jan', 'january', 'জানুয়ারি', 'জানুয়ারি'], ['feb', 'february', 'ফেব্রুয়ারি', 'ফেব্রুয়ারি'],
+    ['mar', 'march', 'মার্চ'], ['apr', 'april', 'এপ্রিল'], ['may', 'মে'],
+    ['jun', 'june', 'জুন'], ['jul', 'july', 'জুলাই'], ['aug', 'august', 'আগস্ট'],
+    ['sep', 'sept', 'september', 'সেপ্টেম্বর'], ['oct', 'october', 'অক্টোবর'],
+    ['nov', 'november', 'নভেম্বর'], ['dec', 'december', 'ডিসেম্বর'],
+  ];
+  return aliases.findIndex(group => group.some(alias => normalized.includes(alias)));
+};
+
+const answerSmartMetric = (
+  query: string,
+  records: SavedWorkspaceRecord[],
+  activeUnit: string,
+  selectedYear: number,
+  allUnits: boolean,
+  selectedMonth: number,
+): SmartAnswer | null => {
+  const metric = detectSmartMetric(query);
+  if (!metric) return null;
+  const requestedYear = Number(query.match(/\b20\d{2}\b/)?.[0]) || selectedYear;
+  const queriedUnits = unitsMentionedInQuery(query);
+  const targetUnits = queriedUnits.length ? queriedUnits : allUnits || activeUnit === GROUP_UNIT ? FACTORIES : [activeUnit];
+  const queryMonth = queryMonthIndex(query);
+  const month = queryMonth >= 0 ? queryMonth : selectedMonth;
+  const scoped = records.filter(record =>
+    targetUnits.includes(String(record.unit || ''))
+    && String(record.year || '') === String(requestedYear),
+  );
+  const values: Array<{ record: SavedWorkspaceRecord; month: string; value: number; unit: string }> = [];
+  scoped.forEach(record => monthlyRows(record.data ?? record.config ?? record.rows).forEach(({ month: rowMonth, row }) => {
+    if (month >= 0 && MONTH_INDEX(rowMonth) !== month) return;
+    const value = directSmartMetricValue(row, metric);
+    if (value) values.push({ record, month: rowMonth, ...value });
+  }));
+  const preferred = metric === 'Shipment Production'
+    ? values.filter(item => /production_data|ship/i.test(`${item.record.moduleId || ''} ${item.record.id || ''}`))
+    : metric === 'Actual Production'
+      ? values.filter(item => /inv_production|production_operations|prod_ops/i.test(`${item.record.moduleId || ''} ${item.record.subModule || ''} ${item.record.id || ''}`))
+      : values;
+  const candidates = preferred.length ? preferred : values;
+  if (!candidates.length) return null;
+  const bestByUnit = new Map<string, typeof candidates[number]>();
+  candidates.forEach(item => {
+    const key = `${item.record.unit}:${item.month}`;
+    if (!bestByUnit.has(key)) bestByUnit.set(key, item);
+  });
+  const unique = [...bestByUnit.values()];
+  const total = unique.reduce((sum, item) => sum + item.value, 0);
+  const unit = unique[0].unit;
+  const metricLabelText = metric === 'Shipment Production' ? 'Shipment Production' : metric;
+  const unitLabelText = queriedUnits.length ? queriedUnits.join(', ') : allUnits || activeUnit === GROUP_UNIT ? 'Epyllion Group' : activeUnit;
+  const monthLabel = month >= 0 ? MONTH_NAMES[month] : 'all months';
+  const answer = `${unitLabelText} • ${requestedYear} • ${monthLabel} — ${metricLabelText}: ${total.toLocaleString()}${unit ? ` ${unit}` : ''}.`;
+  const first = unique[0];
+  return { answer, record: first.record, terms: [first.month, String(first.value)].filter(Boolean) };
+};
+
 const answerFromSavedRecords = (
   query: string,
   records: SavedWorkspaceRecord[],
   activeUnit: string,
   activeYear: number,
 ): { answer: string; record: SavedWorkspaceRecord; terms: string[] } | null => {
-  const normalized = query.toLowerCase();
-  const requestedYear = Number(normalized.match(/\b20\d{2}\b/)?.[0]) || activeYear;
-  let monthIndex = MONTH_NAMES.findIndex((month, index) =>
-    new RegExp(`\\b${month.toLowerCase()}\\w*\\b|\\b${['january','february','march','april','may','june','july','august','september','october','november','december'][index]}\\b`).test(normalized));
+  const normalized = normalizeSpeechQuery(query);
+  const parsedYear = Number(normalized.match(/\b20\d{2}\b/)?.[0]);
+  const requestedYear = parsedYear || activeYear;
+  let monthIndex = queryMonthIndex(query);
   if (monthIndex < 0 && /today|ajke|আজকে/.test(normalized)) monthIndex = new Date().getMonth();
-  const namedUnits = FACTORIES.filter(unit => normalized.includes(unit.toLowerCase()));
+  const namedUnits = unitsMentionedInQuery(query);
   const targetUnits = activeUnit === GROUP_UNIT ? (namedUnits.length ? namedUnits : FACTORIES) : [activeUnit];
   const scoped = records.filter(record =>
     targetUnits.includes(String(record.unit || ''))
     && String(record.year || '') === String(requestedYear),
   );
   const voiceTerms = normalized.split(/\s+/).filter(term => term.length > 2 && !/^(the|what|how|many|much|total|please|tell|me|is|was|for|in|of|and|koto|silo|ase|ki|er|meyad|din|baki|status|ki)$/.test(term));
-  const registerRecords = scoped.filter(record => /license|permit|legal|mrsl|rsl|document|policy|sop/i.test(
-    `${record.moduleId || ''} ${record.subModule || ''} ${record.category || ''} ${record.type || ''} ${record.id || ''}`,
-  ));
+  const registerRecords = records.filter(record =>
+    targetUnits.includes(String(record.unit || ''))
+    && (!parsedYear || String(record.year || '') === String(requestedYear))
+    && /license|permit|legal|mrsl|rsl|document|policy|sop/i.test(
+      `${record.moduleId || ''} ${record.subModule || ''} ${record.category || ''} ${record.type || ''} ${record.id || ''}`,
+    ));
   const collectObjects = (value: any, output: Record<string, any>[] = [], depth = 0): Record<string, any>[] => {
     if (!value || depth > 7) return output;
     if (Array.isArray(value)) value.forEach(item => collectObjects(item, output, depth + 1));
@@ -909,39 +1078,37 @@ const answerFromSavedRecords = (
   };
   const expiryMatch = registerRecords.flatMap(record => collectObjects(record.data ?? record.rows ?? record))
     .find(row => {
-      const text = `${row.name || ''} ${row.title || ''} ${row.policy || ''} ${row.license || ''} ${row.requirement || ''}`.toLowerCase();
-      return voiceTerms.some(term => text.includes(term)) && (row.validUpTo || row.expiryDate || row.expiry || row.status);
+      const text = `${row.name || ''} ${row.title || ''} ${row.policy || ''} ${row.license || ''} ${row.requirement || ''} ${row.documentName || ''} ${row.fileName || ''}`.toLowerCase();
+      return voiceTerms.some(term => voiceTermMatches(text, term)) && (row.validUpTo || row.expiryDate || row.expiry || row.status);
     });
   if (expiryMatch) {
     const name = String(expiryMatch.name || expiryMatch.title || expiryMatch.policy || expiryMatch.license || expiryMatch.requirement || 'Saved register entry');
     const expiry = String(expiryMatch.validUpTo || expiryMatch.expiryDate || expiryMatch.expiry || '');
-    if (expiry && /^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
+    if (expiry && Number.isFinite(Date.parse(expiry))) {
       const today = new Date();
-      const target = new Date(`${expiry}T00:00:00`);
+      const target = new Date(expiry.length === 10 ? `${expiry}T00:00:00` : expiry);
       const days = Math.ceil((target.getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
       const validity = days < 0 ? `expired ${Math.abs(days)} day${days === -1 ? '' : 's'} ago` : days === 0 ? 'expires today' : `${days} day${days === 1 ? '' : 's'} remaining`;
       const source = registerRecords.find(record => collectObjects(record.data ?? record.rows ?? record).includes(expiryMatch)) || registerRecords[0];
-      if (source) return { answer: `${name}: valid up to ${expiry}; ${validity}.`, record: source, terms: [name] };
+      const displayName = activeUnit === GROUP_UNIT && !namedUnits.length ? `${name} (${source?.unit || 'unit not listed'})` : name;
+      if (source) return { answer: `${displayName}: valid up to ${expiry}; ${validity}.`, record: source, terms: [name] };
     }
     const source = registerRecords.find(record => collectObjects(record.data ?? record.rows ?? record).includes(expiryMatch));
-    if (source) return { answer: `${name}: saved status is ${String(expiryMatch.status || 'not specified')}.`, record: source, terms: [name] };
+    const displayName = activeUnit === GROUP_UNIT && !namedUnits.length ? `${name} (${source?.unit || 'unit not listed'})` : name;
+    if (source) return { answer: `${displayName}: saved status is ${String(expiryMatch.status || 'not specified')}.`, record: source, terms: [name] };
   }
 
-  const metric = /manpower|man power|employee|attendance|attend|jon|জন/.test(normalized) ? 'Manpower'
-    : /electric|বিদ্যুৎ|kwh/.test(normalized) ? 'Electricity'
-      : /water|পানি|withdraw/.test(normalized) ? 'Water'
-        : /ghg|emission|carbon|co2/.test(normalized) ? 'GHG Emissions'
-          : /production|produce|output|utpadon|উৎপাদন/.test(normalized) ? 'Production' : '';
+  const metric = detectSmartMetric(query);
   if (metric) {
     const candidates: Array<{ record: SavedWorkspaceRecord; month: string; value: number; key: string }> = [];
     scoped.forEach(record => monthlyRows(record.data ?? record.config ?? record.rows).forEach(({ month, row }) => {
       if (monthIndex >= 0 && MONTH_INDEX(month) !== monthIndex) return;
-      const metricValue = voiceMetricValue(row, metric);
+      const metricValue = directSmartMetricValue(row, metric);
       if (metricValue && metricValue.value > 0) candidates.push({ record, month, value: metricValue.value, key: metricValue.unit });
     }));
     const sourceRank = (record: SavedWorkspaceRecord): number => {
       const source = `${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`.toLowerCase();
-      if (metric === 'Manpower' || metric === 'Production') return /prod_ops|production_data|production/.test(source) ? 0 : /human_resource|hr_|manpower/.test(source) ? 1 : 5;
+      if (metric === 'Manpower' || metric === 'Shipment Production' || metric === 'Actual Production') return /prod_ops|production_data|production/.test(source) ? 0 : /human_resource|hr_|manpower/.test(source) ? 1 : 5;
       if (metric === 'Electricity') return /elec_solar|energy_data|electric/.test(source) ? 0 : 5;
       if (metric === 'Water') return /water/.test(source) ? 0 : 5;
       return /ghg|emission/.test(source) ? 0 : /kpi|summary/.test(source) ? 1 : 5;
@@ -956,7 +1123,8 @@ const answerFromSavedRecords = (
     if (uniqueCandidates.length) {
       const total = uniqueCandidates.reduce((sum, item) => sum + item.value, 0);
       const monthName = monthIndex >= 0 ? MONTH_NAMES[monthIndex] : '';
-      const label = metric === 'Manpower' && /today|ajke|আজকে/.test(normalized) ? 'saved monthly manpower' : metric;
+      const label = metric === 'Manpower' && /today|ajke|আজকে|আজ/.test(normalized) ? 'saved monthly manpower'
+        : metric === 'Shipment Production' ? 'Shipment Production' : metric;
       const scopeName = namedUnits.length ? namedUnits.join(', ') : activeUnit;
       const unit = uniqueCandidates[0].key ? ` ${uniqueCandidates[0].key}` : '';
       const answer = `${scopeName} ${requestedYear}${monthName ? ` ${monthName}` : ''} ${label}: ${total.toLocaleString()}${unit}.`
@@ -967,18 +1135,61 @@ const answerFromSavedRecords = (
 
   const documentMatch = scoped.find(record => {
     const text = recordSearchText(record);
-    return voiceTerms.length > 0 && voiceTerms.some(term => text.includes(term));
+    return voiceTerms.length > 0 && voiceTerms.some(term => voiceTermMatches(text, term));
   });
   if (documentMatch) {
     const visibleFields = numericLeaves(documentMatch.data ?? documentMatch.config ?? documentMatch).slice(0, 4)
       .map(item => `${item.key.replace(/[_\.]/g, ' ')}: ${item.value.toLocaleString()}`).join('; ');
     return {
-      answer: `${moduleDisplayName(String(documentMatch.moduleId || documentMatch.subModule || ''))} record for ${documentMatch.unit || 'the selected unit'} (${documentMatch.year || requestedYear}) found${visibleFields ? ` — ${visibleFields}` : '.'}`,
+      answer: `${moduleDisplayName(routeForRecord(documentMatch) || String(documentMatch.moduleId || documentMatch.subModule || ''))} record for ${documentMatch.unit || 'the selected unit'} (${documentMatch.year || requestedYear}) found${visibleFields ? ` — ${visibleFields}` : '.'}`,
       record: documentMatch,
       terms: searchHighlightTerms(documentMatch, query),
     };
   }
   return null;
+};
+
+const answerInBangla = (answer: string): string => {
+  const metricNames: Record<string, string> = {
+    'Shipment Production': 'শিপমেন্ট উৎপাদন',
+    'Actual Production': 'প্রকৃত উৎপাদন',
+    'saved monthly manpower': 'সংরক্ষিত মাসিক জনবল',
+    Production: 'উৎপাদন',
+    Manpower: 'জনবল',
+    Electricity: 'বিদ্যুৎ ব্যবহার',
+    Water: 'পানি ব্যবহার',
+    'GHG Emissions': 'গ্রিনহাউস গ্যাস নির্গমন',
+  };
+  const banglaMonths = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+  const direct = answer.match(/^(.+?)\s*•\s*(20\d{2})\s*•\s*(.*?)\s*—\s*(.+?):\s*([\d,]+)(?:\s+([^\s.]+))?\.$/);
+  if (direct) {
+    const [, unit, year, month, metric, value, suffix = ''] = direct;
+    const monthIndex = MONTH_INDEX(month);
+    const banglaMonth = monthIndex >= 0 ? banglaMonths[monthIndex] : 'সব মাসে';
+    const banglaMetric = metricNames[metric] || metric;
+    return `${unit} ${year} সালের ${banglaMonth} মাসে ${banglaMetric}: ${value}${suffix ? ` ${suffix}` : ''}।`;
+  }
+  const savedMetric = answer.match(/^(.+?)\s+(20\d{2})(?:\s+([A-Za-z]{3}))?\s+(.+?):\s*([\d,]+)(?:\s+([^\s.]+))?\./);
+  if (savedMetric) {
+    const [, unit, year, month = '', metric, value, suffix = ''] = savedMetric;
+    const monthIndex = MONTH_INDEX(month);
+    const banglaMonth = monthIndex >= 0 ? banglaMonths[monthIndex] : 'সব মাসে';
+    return `${unit} ${year} সালের ${banglaMonth} মাসে ${metricNames[metric] || metric}: ${value}${suffix ? ` ${suffix}` : ''}।`;
+  }
+  const expiry = answer.match(/^(.+?): valid up to (\d{4}-\d{2}-\d{2}); (.+)\.$/);
+  if (expiry) {
+    const [, name, date, validity] = expiry;
+    const remaining = validity.match(/(\d+) day(?:s)? remaining/);
+    if (remaining) return `${name}-এর মেয়াদ ${date} পর্যন্ত; আর ${remaining[1]} দিন বাকি।`;
+    if (validity === 'expires today') return `${name}-এর মেয়াদ আজ শেষ হবে (${date})।`;
+    const expired = validity.match(/expired (\d+) days? ago/);
+    if (expired) return `${name}-এর মেয়াদ ${date}-এ শেষ হয়েছে; ${expired[1]} দিন আগে মেয়াদ শেষ হয়েছে।`;
+  }
+  const status = answer.match(/^(.+?): saved status is (.+)\.$/);
+  if (status) return `${status[1]}-এর সংরক্ষিত অবস্থা: ${status[2]}।`;
+  const notFound = answer.match(/^I couldn't find a matching saved record for "(.+)" in (.+) • (20\d{2})\.$/);
+  if (notFound) return `${notFound[2]} • ${notFound[3]}-এ "${notFound[1]}"-এর কোনো মিলে যাওয়া সংরক্ষিত তথ্য পাওয়া যায়নি।`;
+  return answer;
 };
 
 const emptyEnergyRow = (month: string): EnergyRow => ({
@@ -2662,12 +2873,12 @@ interface DashboardHomeProps {
   kpiSelection: string[]; onKpiToggle: (id: string) => void; onKpiReset: () => void;
   status: UnitStatus; onStatusChange: (key: keyof UnitStatus, value: string) => void;
   groupStatuses: Record<string, UnitStatus>; canEdit: boolean; ncv?: EmissionFactors;
-  restGet: (path: string) => Promise<any>; units: string[];
+  restGet: (path: string) => Promise<any>; units: string[]; calendarNotifications: string[];
 }
 
 const DashboardHome: React.FC<DashboardHomeProps> = ({
   unit, year, isGroup, dark, model, loading, error, updatedAt, onRefresh, kpiSelection, onKpiToggle, onKpiReset,
-  status, onStatusChange, groupStatuses, canEdit, ncv, restGet, units,
+  status, onStatusChange, groupStatuses, canEdit, ncv, restGet, units, calendarNotifications,
 }) => {
   const t = dTok(dark);
   const [customOpen, setCustomOpen] = useState(false);
@@ -2767,9 +2978,10 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
     if (enabled('chemical') && model?.kpi.chemical_expiring) {
       items.push(`${model.kpi.chemical_expiring} chemical SDS item(s) expired or expiring soon`);
     }
+    items.push(...calendarNotifications);
     if (Array.isArray(tickerConfig.customMessages)) items.push(...tickerConfig.customMessages);
     return items.slice(0, Math.max(1, Number(tickerConfig.maxItems) || 12));
-  }, [tickerConfig, model, isGroup, unit, expiryAlerts]);
+  }, [tickerConfig, model, isGroup, unit, expiryAlerts, calendarNotifications]);
 
   useEffect(() => {
     if (tickerConfig?.mode !== 'rotate' || tickerItems.length < 2) return;
@@ -2835,6 +3047,16 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
         </div>
       </section>
+
+      {calendarNotifications.length > 0 && (
+        <section aria-label="Upcoming calendar notifications" className="space-y-2">
+          {calendarNotifications.map((notice, index) => (
+            <div key={`${index}-${notice}`} className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900 shadow-sm">
+              {notice}
+            </div>
+          ))}
+        </section>
+      )}
 
       {tickerConfig?.enabled && tickerItems.length > 0 && (
         <section aria-label="Live sustainability and compliance insights" className="overflow-hidden rounded-2xl border border-slate-700/70 bg-gradient-to-r from-slate-950 via-emerald-950 to-slate-950 px-4 py-3 text-xs text-white shadow-lg">
@@ -3198,14 +3420,22 @@ const App: React.FC = () => {
   const [qualityAlerts, setQualityAlerts] = useState<DataQualityAlert[]>([]);
   const [verifiedQualityAlerts, setVerifiedQualityAlerts] = useState<string[]>([]);
   const [qualityScanError, setQualityScanError] = useState('');
+  const [calendarNotifications, setCalendarNotifications] = useState<string[]>([]);
   const [searchText, setSearchText] = useState('');
   const [searchCategory, setSearchCategory] = useState('All');
+  const [searchUnitScope, setSearchUnitScope] = useState<'active' | 'all'>('active');
+  const [searchYear, setSearchYear] = useState<number>(() => [2023, 2024, 2025, 2026].includes(year) ? year : 2026);
+  const [searchMonth, setSearchMonth] = useState(-1);
+  const [smartSearchAnswer, setSmartSearchAnswer] = useState<SmartAnswer | null>(null);
+  const [smartSearchLoading, setSmartSearchLoading] = useState(false);
   const [searchRecords, setSearchRecords] = useState<SavedWorkspaceRecord[] | null>(null);
   const [searchError, setSearchError] = useState('');
   const [highlightRequest, setHighlightRequest] = useState<{ terms: string[]; moduleId: string } | null>(null);
   const [voiceAnswer, setVoiceAnswer] = useState<{ answer: string; record?: SavedWorkspaceRecord; terms: string[] } | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState<'bn-BD' | 'en-US'>(() =>
+    typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('bn') ? 'bn-BD' : 'en-US');
   const [voiceError, setVoiceError] = useState('');
   const speechRecognition = useRef<SpeechRecognitionLike | null>(null);
   const [settingsStartTab, setSettingsStartTab] = useState('theme');
@@ -3365,6 +3595,19 @@ const App: React.FC = () => {
     if (moduleId === 'settings') {
       return Object.keys(settingsTabAccessId).some(canAccessSettingsTab) ? 'view_export' : 'none';
     }
+    if (moduleId === 'doc_calendar' || moduleId === 'doc_audit_file') {
+      const documentAccess = user.moduleAccess?.documents;
+      if (documentAccess === 'edit_export' || documentAccess === 'view_export') return documentAccess;
+      const assignedDocuments = ['doc_hr', 'doc_admin', 'doc_social', 'doc_environment', 'doc_fire_safety']
+        .map(id => user.moduleAccess?.[id])
+        .filter((access): access is 'edit_export' | 'view_export' => access === 'edit_export' || access === 'view_export');
+      if (assignedDocuments.includes('edit_export')) return 'edit_export';
+      if (assignedDocuments.includes('view_export')) return 'view_export';
+      if (user.allowedModules.includes('documents')) return user.role === 'viewer' ? 'view_export' : 'edit_export';
+      if (user.allowedModules.some(id => ['doc_hr', 'doc_admin', 'doc_social', 'doc_environment', 'doc_fire_safety'].includes(id))) {
+        return user.role === 'viewer' ? 'view_export' : 'edit_export';
+      }
+    }
     const parent = MODULES.find(module => module.subModules.some(sub => sub.id === moduleId));
     const parentId = parent?.id || moduleId;
     const storedAccess = user.moduleAccess;
@@ -3387,6 +3630,55 @@ const App: React.FC = () => {
     return user.moduleAccess?.[moduleId] ?? user.moduleAccess?.[parentId] ?? 'none';
   }, [isSuper, isAdmin, user, canAccessSettingsTab]);
   const activeModuleAccess = getModuleAccess(activeModule);
+  useEffect(() => {
+    if (!user || user.status !== 'approved') {
+      setCalendarNotifications([]);
+      return;
+    }
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const events = await restList('portal_calendar_events');
+        if (!active) return;
+        const allowedUnits = new Set(isSuper || isAdmin ? FACTORIES : user.allowedUnits);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const messages = events.flatMap(event => {
+          if (!(event.notify === true || event.notify === 'Yes')) return [];
+          if (event.unit && event.unit !== 'All Units' && !allowedUnits.has(String(event.unit))) return [];
+          if (factory !== GROUP_UNIT && event.unit && event.unit !== 'All Units' && event.unit !== factory) return [];
+          const dateText = String(event.date || event.start || '');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return [];
+          const date = new Date(`${dateText}T00:00:00`);
+          const days = Math.ceil((date.getTime() - today.getTime()) / 86400000);
+          if (days < 0 || days > 30) return [];
+          const title = String(event.note || event.title || event.tag || 'Calendar reminder');
+          const tag = String(event.tag || event.kind || '').toLowerCase();
+          if (/holiday|off-day|off day/.test(tag)) return [`🎉 Your holiday is coming, let's enjoy! ${title} (${dateText})`];
+          if (/audit/.test(tag)) return [`Audit reminder: ${title} is scheduled for ${dateText} (${days} day${days === 1 ? '' : 's'} remaining).`];
+          if (/submission/.test(tag)) return [`Submission reminder: ${title} is due ${dateText} (${days} day${days === 1 ? '' : 's'} remaining).`];
+          if (/buyer/.test(tag)) return [`Buyer mail reminder: ${title} (${dateText}).`];
+          return [`Calendar reminder: ${title} (${dateText}).`];
+        });
+        setCalendarNotifications(messages.slice(0, 8));
+      } catch (error) {
+        console.error('Could not load upcoming calendar notifications.', error);
+      } finally {
+        loading = false;
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(() => { void refresh(); }, 15 * 60 * 1000);
+    window.addEventListener('portal-calendar-events-changed', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('portal-calendar-events-changed', refresh);
+    };
+  }, [user, isSuper, isAdmin, factory]);
   const canEdit = activeModuleAccess === 'edit_export';
   const yearLocked = isDataLocked(factory, year);
   const effectivePageEditing = isDataEntryPage && canEdit && !yearLocked && (!requireEditUnlock || pageEditing);
@@ -3509,8 +3801,12 @@ const App: React.FC = () => {
   const speakAnswer = (text: string) => {
     if (voiceMuted || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = /[\u0980-\u09ff]/.test(text) ? 'bn-BD' : 'en-US';
+    const utterance = new SpeechSynthesisUtterance(voiceLanguage === 'bn-BD' ? answerInBangla(text) : text);
+    utterance.lang = voiceLanguage;
+    if (voiceLanguage === 'bn-BD') {
+      const banglaVoice = window.speechSynthesis.getVoices().find(voice => voice.lang.toLowerCase() === 'bn-bd');
+      if (banglaVoice) utterance.voice = banglaVoice;
+    }
     window.speechSynthesis.speak(utterance);
   };
 
@@ -3539,7 +3835,9 @@ const App: React.FC = () => {
     }
   };
 
+  const canUseGlobalSearch = isSuper || user?.searchAccess === true;
   const canUseVoiceAssistant = isSuper || user?.voiceAiAccess === true;
+  const canViewAllTenUnits = isSuper || isAdmin || FACTORIES.every(unit => (user?.allowedUnits || []).includes(unit));
   const startVoiceAssistant = () => {
     if (!canUseVoiceAssistant) return;
     setVoiceError('');
@@ -3558,7 +3856,7 @@ const App: React.FC = () => {
       return;
     }
     const recognition = new Recognition();
-    recognition.lang = navigator.language.toLowerCase().startsWith('bn') ? 'bn-BD' : 'en-US';
+    recognition.lang = voiceLanguage;
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     recognition.onresult = event => {
@@ -3581,33 +3879,67 @@ const App: React.FC = () => {
   };
 
   const renderSearchBar = () => (
-    <div className="relative w-full max-w-[360px]">
+    <div className="relative w-full max-w-[480px]">
       <div className="relative">
         <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-emerald-300/70" />
         <input
           value={searchText}
-          onChange={event => setSearchText(event.target.value)}
+          onChange={event => { setSearchText(event.target.value); setSmartSearchAnswer(null); }}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void performSmartSearch(); } }}
           onFocus={() => { if (searchText.trim().length >= 2 && !searchRecords) void loadSearchRecords().catch(() => undefined); }}
-          placeholder="Search saved data…"
-          aria-label="Search saved portal data"
+          placeholder="Ask AI about saved portal data…"
+          aria-label="AI smart search"
           className="w-full rounded-xl border border-emerald-400/25 bg-slate-950/85 py-2 pl-9 pr-3 text-xs text-slate-100 shadow-inner shadow-black/30 outline-none placeholder:text-slate-400 focus:border-emerald-300/60 focus:ring-1 focus:ring-emerald-300/30"
         />
       </div>
       {searchText.trim().length > 0 && (
-        <div className="absolute left-0 top-full z-[70] mt-2 w-[min(90vw,440px)] rounded-2xl border border-emerald-400/20 bg-slate-950/95 p-3 text-slate-100 shadow-2xl shadow-black/40 backdrop-blur-xl">
+        <div className="absolute left-0 top-full z-[70] mt-2 w-[min(90vw,520px)] rounded-2xl border border-emerald-400/20 bg-slate-950/95 p-3 text-slate-100 shadow-2xl shadow-black/40 backdrop-blur-xl">
+          <div className="mb-2 grid grid-cols-3 gap-1.5">
+            <label className="text-[9px] font-semibold text-slate-400">Unit
+              <select value={searchUnitScope} onChange={event => { setSearchUnitScope(event.target.value as 'active' | 'all'); setSmartSearchAnswer(null); }}
+                className="mt-1 w-full rounded-lg border border-white/10 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-100">
+                <option value="active">Active Unit</option>
+                <option value="all" disabled={!canViewAllTenUnits}>All 10 Units</option>
+              </select>
+            </label>
+            <label className="text-[9px] font-semibold text-slate-400">Year
+              <select value={searchYear} onChange={event => { setSearchYear(Number(event.target.value)); setSmartSearchAnswer(null); }}
+                className="mt-1 w-full rounded-lg border border-white/10 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-100">
+                {[2023, 2024, 2025, 2026].map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <label className="text-[9px] font-semibold text-slate-400">Month
+              <select value={searchMonth} onChange={event => { setSearchMonth(Number(event.target.value)); setSmartSearchAnswer(null); }}
+                className="mt-1 w-full rounded-lg border border-white/10 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-100">
+                <option value={-1}>All</option>
+                {MONTH_NAMES.map((month, index) => <option key={month} value={index}>{month}</option>)}
+              </select>
+            </label>
+          </div>
           <div className="mb-2 flex flex-wrap gap-1">
             {['All', 'Inventory', 'Baseline & Target', 'KPI & Summary', 'Licenses & Docs'].map(category => (
-              <button key={category} type="button" onClick={() => setSearchCategory(category)}
+              <button key={category} type="button" onClick={() => { setSearchCategory(category); setSmartSearchAnswer(null); }}
                 className={`rounded-full border px-2 py-1 text-[9px] font-semibold ${searchCategory === category ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-200' : 'border-white/10 text-slate-400 hover:bg-white/5'}`}>
                 {category}
               </button>
             ))}
           </div>
           {searchError && <p role="alert" className="px-2 py-2 text-[11px] text-rose-300">{searchError}</p>}
+          {smartSearchLoading && <p className="px-2 py-2 text-[11px] text-emerald-200">Checking live saved data…</p>}
+          {smartSearchAnswer && (
+            <div className="mb-2 rounded-xl border border-emerald-300/30 bg-emerald-400/10 p-3">
+              <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-200">Direct data answer</p>
+              <p className="mt-1 text-sm font-bold text-white">{smartSearchAnswer.answer}</p>
+              <button type="button" onClick={() => navigateToRecord(smartSearchAnswer.record, smartSearchAnswer.terms)}
+                className="mt-2 w-full rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-left text-[10px] font-bold text-amber-100 hover:bg-amber-400/20">
+                Open {moduleDisplayName(routeForRecord(smartSearchAnswer.record))} →
+              </button>
+            </div>
+          )}
           {searchText.trim().length < 2 ? <p className="px-2 py-3 text-[11px] text-slate-400">Enter at least 2 characters.</p>
             : !searchRecords ? <p className="px-2 py-3 text-[11px] text-slate-400">Loading saved records…</p>
               : searchResults.length ? searchResults.map((record, index) => {
-                const title = moduleDisplayName(String(record.moduleId || record.subModule || record.id || ''));
+                const title = moduleDisplayName(routeForRecord(record) || String(record.moduleId || record.subModule || record.id || ''));
                 return (
                   <button key={`${record.id || title}_${index}`} type="button"
                     onClick={() => navigateToRecord(record, searchHighlightTerms(record, searchText))}
@@ -3617,7 +3949,11 @@ const App: React.FC = () => {
                   </button>
                 );
               })
-                : <p className="px-2 py-3 text-[11px] text-slate-400">No matching saved records in this scope.</p>}
+                : !smartSearchAnswer && <p className="px-2 py-3 text-[11px] text-slate-400">No matching saved records in this scope.</p>}
+          {!smartSearchLoading && searchText.trim().length >= 2 && !smartSearchAnswer && (
+            <button type="button" onClick={() => void performSmartSearch()}
+              className="mt-1 w-full rounded-lg bg-emerald-600 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-500">Ask AI Data Search ↵</button>
+          )}
         </div>
       )}
     </div>
@@ -3713,17 +4049,30 @@ const App: React.FC = () => {
 
   const hasUnitAccess = isGroup ? canViewGroup : (isSuper || isAdmin || userAllowedFactories.includes(factory));
 
-  const loadSearchRecords = useCallback(async () => {
-    if (searchRecords) return searchRecords;
+  const loadSearchRecords = useCallback(async (refresh = false) => {
+    if (searchRecords && !refresh) return searchRecords;
     setSearchError('');
     try {
-      const [inventory, esg, energy, production] = await Promise.all([
+      const [inventory, esg, energy, production, calendar] = await Promise.all([
         restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
+        restList('portal_calendar_events'),
       ]);
       const records = [
         ...inventory, ...esg,
         ...energy.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'elec_solar' })),
         ...production.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'prod_ops' })),
+        ...calendar.flatMap(record => {
+          const date = String(record.date || record.start || '');
+          const eventUnits = record.unit === 'All Units' ? FACTORIES : [record.unit || ''];
+          return eventUnits.map(unit => ({
+            ...record,
+            unit,
+            moduleId: 'documents_repository',
+            subModule: 'doc_calendar',
+            year: record.year || String(new Date(date).getFullYear()),
+            data: { title: record.title, note: record.note, tag: record.tag, date, notify: record.notify },
+          }));
+        }),
       ].filter(record => !String(record.moduleId || '').includes('_certificate') && !String(record.moduleId || '').includes('_attachment')) as SavedWorkspaceRecord[];
       setSearchRecords(records);
       return records;
@@ -3794,29 +4143,70 @@ const App: React.FC = () => {
     };
   }, [user, hasUnitAccess, isGroup, factory, year]);
 
-  const activeQualityAlert = qualityAlerts.find(alert => !verifiedQualityAlerts.includes(alert.id))
-    || (qualityScanError && !verifiedQualityAlerts.includes('quality-scan-error')
+  const moduleQualityAlertQueue = activeModule === 'dashboard' ? [] : qualityAlerts
+    .filter(alert => routeForRecord({ moduleId: alert.moduleId } as SavedWorkspaceRecord) === activeModule);
+  const activeModuleQualityAlerts = moduleQualityAlertQueue.filter(alert => !verifiedQualityAlerts.includes(alert.id));
+  const activeQualityAlertPosition = moduleQualityAlertQueue.length - activeModuleQualityAlerts.length + 1;
+  const activeQualityAlert = activeModuleQualityAlerts[0]
+    || (activeModule !== 'dashboard' && qualityScanError && !verifiedQualityAlerts.includes('quality-scan-error')
       ? { id: 'quality-scan-error', message: qualityScanError, unit: factory, year: String(year), moduleId: '' }
       : undefined);
 
   const searchResults = useMemo(() => {
-    const queryTerms = searchQueryTokens(searchText);
+    const queryTerms = searchQueryTokens(normalizeSpeechQuery(searchText));
     if (!searchRecords || queryTerms.length === 0) return [];
-    const scope = isGroup ? FACTORIES : [factory];
+    const namedUnits = unitsMentionedInQuery(searchText);
+    const scope = searchUnitScope === 'all' && canViewAllTenUnits
+      ? namedUnits.length ? namedUnits : FACTORIES
+      : isGroup ? namedUnits.length ? namedUnits : FACTORIES : [factory];
+    const selectedYear = Number(normalizeSpeechQuery(searchText).match(/\b20\d{2}\b/)?.[0]) || searchYear;
+    const queryMonth = queryMonthIndex(searchText);
+    const selectedMonth = queryMonth >= 0 ? queryMonth : searchMonth;
     return searchRecords
       .filter(record => scope.includes(String(record.unit || '')))
+      .filter(record => String(record.year || '') === String(selectedYear))
+      .filter(record => selectedMonth < 0 || monthlyRows(record.data ?? record.config ?? record.rows).some(row => MONTH_INDEX(row.month) === selectedMonth)
+        || Number(String(record.date || '').slice(5, 7)) - 1 === selectedMonth)
       .filter(record => {
         const moduleId = routeForRecord(record);
         return Boolean(moduleId) && canAccessModule(moduleId);
       })
       .filter(record => searchCategory === 'All' || categoryForRecord(record) === searchCategory)
       .filter(record => {
-        const text = `${recordSearchText(record)} ${moduleDisplayName(String(record.moduleId || record.subModule || ''))} ${categoryForRecord(record)}`.toLowerCase();
-        return queryTerms.every(term => text.includes(term));
+        const text = `${recordSearchText(record)} ${moduleDisplayName(routeForRecord(record) || String(record.moduleId || record.subModule || ''))} ${categoryForRecord(record)}`.toLowerCase();
+        return queryTerms.every(term => voiceTermMatches(text, term));
       })
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
       .slice(0, 8);
-  }, [searchRecords, searchText, searchCategory, isGroup, factory, canAccessModule]);
+  }, [searchRecords, searchText, searchCategory, searchUnitScope, searchYear, searchMonth, isGroup, factory, canViewAllTenUnits, canAccessModule]);
+
+  const performSmartSearch = async () => {
+    if (searchText.trim().length < 2) return;
+    setSmartSearchLoading(true);
+    setSmartSearchAnswer(null);
+    setSearchError('');
+    try {
+      const records = await loadSearchRecords(true);
+      const canQueryAll = canViewAllTenUnits && searchUnitScope === 'all';
+      const unitScope = canQueryAll || isGroup ? FACTORIES : [factory];
+      const accessibleRecords = records.filter(record => {
+        const moduleId = routeForRecord(record);
+        return unitScope.includes(String(record.unit || '')) && Boolean(moduleId) && canAccessModule(moduleId);
+      });
+      const categoryRecords = searchCategory === 'All' ? accessibleRecords
+        : accessibleRecords.filter(record => categoryForRecord(record) === searchCategory);
+      const metricAnswer = answerSmartMetric(searchText, categoryRecords, factory, searchYear, canQueryAll || isGroup, searchMonth);
+      const direct = metricAnswer || (!detectSmartMetric(searchText)
+        ? answerFromSavedRecords(searchText, categoryRecords, factory, searchYear)
+        : null);
+      setSmartSearchAnswer(direct);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setSearchError(`Search could not load saved records: ${message}`);
+    } finally {
+      setSmartSearchLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (searchText.trim().length < 2 || searchRecords) return;
@@ -4507,7 +4897,7 @@ const App: React.FC = () => {
               <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 text-xs font-semibold shadow-sm hover:bg-gray-50 transition-colors">
                 <ArrowLeft size={14} /> Back
               </button>
-              <div className="hidden lg:block">{renderSearchBar()}</div>
+              {canUseGlobalSearch && <div className="hidden lg:block">{renderSearchBar()}</div>}
               {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Speak English, Bengali, or Banglish"
                 aria-label={voiceListening ? 'Stop voice assistant' : 'Start voice assistant'}
                 className={`rounded-xl border px-2.5 py-2 text-sm transition-colors ${voiceListening ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : 'border-emerald-400/25 bg-slate-950/85 text-emerald-200 hover:bg-slate-900'}`}>
@@ -4531,6 +4921,10 @@ const App: React.FC = () => {
           </div>
         </div>
 
+        {canUseGlobalSearch && <div className="hidden px-4 pb-2 md:flex lg:hidden">
+          <div className="w-full">{renderSearchBar()}</div>
+        </div>}
+
         <div className="md:hidden px-4 pb-2 flex flex-wrap items-center gap-2">
           <button onClick={handleBack} title="Go back" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-semibold shadow-sm">
             <ArrowLeft size={14} /> Back
@@ -4542,7 +4936,7 @@ const App: React.FC = () => {
             {!YEARS.includes(year) && <option value={year}>{year}</option>}
             {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
           </select>
-          <div className="w-full">{renderSearchBar()}</div>
+          {canUseGlobalSearch && <div className="w-full">{renderSearchBar()}</div>}
           {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Speak English, Bengali, or Banglish"
             aria-label={voiceListening ? 'Stop voice assistant' : 'Start voice assistant'}
             className={`rounded-xl border px-3 py-2 text-sm transition-colors ${voiceListening ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : 'border-emerald-400/25 bg-slate-950/85 text-emerald-200 hover:bg-slate-900'}`}>
@@ -4580,7 +4974,8 @@ const App: React.FC = () => {
         <main className="flex-1 min-w-0 p-4 sm:p-6 overflow-y-auto">
           {activeQualityAlert && (
             <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-              <span><strong className="mr-1">Data Quality Alert</strong>{activeQualityAlert.unit} • {activeQualityAlert.year} — {activeQualityAlert.message}</span>
+              <span><strong className="mr-1">Alert {activeModuleQualityAlerts.length ? `${activeQualityAlertPosition} of ${moduleQualityAlertQueue.length}` : '1 of 1'} · {moduleDisplayName(activeQualityAlert.moduleId || activeModule)}</strong>
+                {activeQualityAlert.unit} • {activeQualityAlert.year} — {activeQualityAlert.message}</span>
               <button type="button"
                 onClick={() => {
                   if (activeQualityAlert.id === 'quality-scan-error') setQualityScanError('');
@@ -4666,6 +5061,7 @@ const App: React.FC = () => {
               ncv={ncv}
               restGet={restGet}
               units={userAllowedFactories}
+              calendarNotifications={calendarNotifications}
             />
           ) : (
             <div className="mb-6 bg-white/60 backdrop-blur-xl rounded-2xl p-4 border border-white/60 shadow-sm flex items-center justify-between">
@@ -4953,15 +5349,29 @@ const App: React.FC = () => {
             />
           )}
 
-          {activeModule.startsWith('doc_') && (
-                         <DocumentsModule
+          {activeModule === 'doc_calendar' && (
+            <CorporateCalendar
+              selectedUnit={factory}
+              unitFullName={UNIT_FULL_NAMES[factory] || factory}
+              selectedYear={year.toString()}
+              userRole={effectiveModuleRole}
+              pageEditing={effectivePageEditing}
+              restList={restList}
+              restSet={restSet}
+            />
+          )}
+
+          {activeModule === 'doc_audit_file' && <AuditFilePlaceholder />}
+
+          {activeModule.startsWith('doc_') && activeModule !== 'doc_calendar' && activeModule !== 'doc_audit_file' && (
+            <DocumentsModule
                 activeSubModule={activeModule}
                 selectedUnit={factory}
                 unitFullName={UNIT_FULL_NAMES[factory] || factory}
                 selectedYear={year.toString()}
                 userRole={effectiveModuleRole}
-                           restGet={restGet}
-                           restSet={restSet}
+                restGet={restGet}
+                restSet={restSet}
               />
           )}
 
@@ -5246,7 +5656,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {(voiceAnswer || voiceError) && (
+      {canUseVoiceAssistant && (voiceAnswer || voiceError || voiceListening) && (
         <section aria-live="polite" className="fixed bottom-5 right-5 z-[80] w-[min(92vw,420px)] rounded-2xl border border-emerald-400/25 bg-slate-950/95 p-4 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between gap-3">
             <h2 className="text-xs font-extrabold tracking-wide text-emerald-200">AI Voice Assistant</h2>
@@ -5254,9 +5664,18 @@ const App: React.FC = () => {
               aria-label="Close voice answer" className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"><X size={15} /></button>
           </div>
           {voiceListening && <p className="mb-2 text-[11px] text-emerald-300">Listening…</p>}
-          {voiceAnswer && <p className="text-sm leading-relaxed text-slate-100">{voiceAnswer.answer}</p>}
+          {voiceAnswer && <p className="text-sm leading-relaxed text-slate-100">{voiceLanguage === 'bn-BD' ? answerInBangla(voiceAnswer.answer) : voiceAnswer.answer}</p>}
           {voiceError && <p role="alert" className="mt-2 text-[11px] text-rose-300">{voiceError}</p>}
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            <label className="mr-auto text-[10px] font-semibold text-slate-400">Voice
+              <select value={voiceLanguage} onChange={event => {
+                if (voiceListening) speechRecognition.current?.stop();
+                setVoiceLanguage(event.target.value as 'bn-BD' | 'en-US');
+              }} className="ml-1 rounded-lg border border-white/10 bg-slate-900 px-2 py-1 text-[10px] text-slate-100">
+                <option value="bn-BD">বাংলা</option>
+                <option value="en-US">English</option>
+              </select>
+            </label>
             <button type="button" onClick={() => {
               const nextMuted = !voiceMuted;
               setVoiceMuted(nextMuted);
