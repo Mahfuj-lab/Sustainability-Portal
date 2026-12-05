@@ -4082,15 +4082,16 @@ const App: React.FC = () => {
   };
   const startVoiceAssistant = () => {
     if (!canUseVoiceAssistant) return;
-    setVoiceError('');
-    if (voiceListening) {
-      if (liveConversationRef.current) stopVoiceAssistant();
-      else {
-        speechRecognition.current?.stop();
-        setVoiceListening(false);
-      }
+    if (liveConversationRef.current) {
+      stopVoiceAssistant(true);
       return;
     }
+    setVoiceError('');
+    setVoiceAnswer(null);
+    setVoiceConversationTurns([]);
+    voiceConversationRef.current = [];
+    liveConversationRef.current = true;
+    setLiveConversationMode(true);
     beginRecognition();
   };
 
@@ -5114,8 +5115,8 @@ const App: React.FC = () => {
                 <ArrowLeft size={14} /> Back
               </button>
               {canUseGlobalSearch && <div className="hidden lg:block">{renderSearchBar()}</div>}
-              {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Speak English, Bengali, or Banglish"
-                aria-label={voiceListening ? 'Stop voice assistant' : 'Start voice assistant'}
+              {canUseVoiceAssistant && <button type="button" onClick={startVoiceAssistant} title="Start or end a live voice conversation"
+                aria-label={liveConversationMode ? 'End voice conversation' : 'Start live voice conversation'}
                 className={`rounded-xl border px-2.5 py-2 text-sm transition-colors ${voiceListening ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : 'border-emerald-400/25 bg-slate-950/85 text-emerald-200 hover:bg-slate-900'}`}>
                 🎙️
               </button>}
@@ -5905,9 +5906,11 @@ const App: React.FC = () => {
       )}
 
       {canUseVoiceAssistant && (voiceAnswer || voiceError || voiceListening) && (
-        <section aria-live="polite" className="fixed bottom-5 right-5 z-[80] w-[min(92vw,420px)] rounded-2xl border border-emerald-400/25 bg-slate-950/95 p-4 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 sm:items-center sm:p-6">
+        <section role="dialog" aria-modal="true" aria-labelledby="voice-assistant-title" aria-live="polite"
+          className="w-full max-w-[480px] rounded-2xl border border-emerald-400/25 bg-slate-950/95 p-5 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between gap-3">
-            <h2 className="text-xs font-extrabold tracking-wide text-emerald-200">AI Voice Assistant</h2>
+            <h2 id="voice-assistant-title" className="text-sm font-extrabold tracking-wide text-emerald-200">Live AI Voice Conversation</h2>
             <button type="button" onClick={() => stopVoiceAssistant(true)}
               aria-label="Close voice answer" className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"><X size={15} /></button>
           </div>
@@ -5926,7 +5929,7 @@ const App: React.FC = () => {
             <span className="font-normal text-slate-500">• keeps up to 4 turns in context</span>
           </label>
           {voiceListening && <p className="mb-2 text-[11px] text-emerald-300">Listening…</p>}
-          {liveConversationMode && <p className="mb-2 text-[10px] text-slate-400">Say “Stop” or “বন্ধ করো” to end the conversation.</p>}
+          {liveConversationMode && <p className="mb-2 text-[10px] text-slate-400">Say “Stop”, “বন্ধ করো” or “থামো” to end the conversation.</p>}
           {voiceAnswer && <p className="text-sm leading-relaxed text-slate-100">{voiceLanguage === 'bn-BD' ? answerInBangla(voiceAnswer.answer) : voiceAnswer.answer}</p>}
           {voiceError && <p role="alert" className="mt-2 text-[11px] text-rose-300">{voiceError}</p>}
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
@@ -5946,8 +5949,8 @@ const App: React.FC = () => {
             }} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10">
               {voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}{voiceMuted ? 'Unmute' : 'Mute'}
             </button>
-            {liveConversationMode && <button type="button" onClick={() => stopVoiceAssistant()}
-              className="rounded-lg border border-rose-400/30 px-2.5 py-1.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/10">Stop conversation</button>}
+            {liveConversationMode && <button type="button" onClick={() => stopVoiceAssistant(true)}
+              className="rounded-lg border border-rose-400/30 px-2.5 py-1.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/10">End Conversation</button>}
             {voiceAnswer && <button type="button" disabled={voiceMuted} onClick={() => speakAnswer(voiceAnswer.answer)}
               className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10 disabled:opacity-40">Replay</button>}
             {voiceAnswer?.record && <button type="button" onClick={() => {
@@ -5956,6 +5959,7 @@ const App: React.FC = () => {
             }} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-500">Go to Module</button>}
           </div>
         </section>
+        </div>
       )}
 
       {/* PERMANENT DEVELOPER CREDIT & SUPPORT FOOTER */}

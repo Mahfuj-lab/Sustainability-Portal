@@ -5,6 +5,7 @@ import {
   CertificateUploadControl, useRegister, uid, today, daysUntil, resolveUnit, inp,
   exportExcel, printRegister, ActionBar, Alerts, Kpi, MetaItem, SelectAllHeader,
 } from './registerShared';
+import RegulatoryUpdatesWatcher from './RegulatoryUpdatesWatcher';
 
 // ============================================================
 // TYPES & CONSTANTS
@@ -223,6 +224,7 @@ const LicenseRegister: React.FC<RegisterProps> = ({
       </div>
 
       <Alerts status={reg.status} notice={reg.notice} extra={popupMsg} onReload={reg.reload} onOverwrite={reg.overwriteCloud} />
+      <RegulatoryUpdatesWatcher restGet={restGet} restSet={restSet} />
 
       {/* REGISTER TABLE */}
       {ready && (

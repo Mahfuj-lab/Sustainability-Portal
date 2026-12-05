@@ -6,10 +6,10 @@
 //            hr_manpower/{unit}_summary_{yyyy}      (compact daily summaries for period analytics)
 //            hr_manpower/{unit}_latest              (latest morning summary for the Dashboard)
 // localStorage mirrors: hr_manpower/{unit}_{date}, hr_manpower_summary_{unit}_{yyyy}, hr_manpower_latest_{unit}
-// HRMS Excel/CSV files are parsed in browser memory only — the file itself is never stored or uploaded.
+// HRMS XLS/XLSX/CSV/PDF files are parsed in browser memory only — the file itself is never stored or uploaded.
 // ============================================================
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { extractXlsxRows } from './documentTextIndex';
+import * as XLSX from 'xlsx';
 import {
   Activity, AlertTriangle, ArrowDownToLine, Briefcase, CalendarDays, CheckCircle2, Cog, FileSpreadsheet,
   HeartPulse, Layers, Lock, Plus, Printer, RefreshCw, Save, Target, Trash2, Unlock, Upload, UserCheck, UserX, Users,
@@ -528,6 +528,44 @@ const parseCsv = (text: string): string[][] => {
   }
   row.push(cell);
   if (row.some(value => value.trim())) rows.push(row);
+  return rows;
+};
+const parsePdfGrid = async (file: File): Promise<unknown[][]> => {
+  const pdfjs = await import('pdfjs-dist');
+  const workerUrl = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.default;
+  const loadingTask = pdfjs.getDocument({ data: await file.arrayBuffer() });
+  const document = await loadingTask.promise;
+  const rows: unknown[][] = [];
+  try {
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+      const page = await document.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const lines: { y: number; items: { x: number; width: number; text: string }[] }[] = [];
+      content.items.forEach((item: any) => {
+        if (typeof item.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) return;
+        const x = Number(item.transform[4]) || 0;
+        const y = Number(item.transform[5]) || 0;
+        let line = lines.find(candidate => Math.abs(candidate.y - y) < 2.5);
+        if (!line) { line = { y, items: [] }; lines.push(line); }
+        line.items.push({ x, width: Number(item.width) || 0, text: item.str.trim() });
+      });
+      lines.sort((a, b) => b.y - a.y).forEach(line => {
+        const cells: string[] = [];
+        let previous: { x: number; width: number; text: string } | undefined;
+        line.items.sort((a, b) => a.x - b.x).forEach(item => {
+          const last = previous;
+          if (!last || item.x - (last.x + last.width) > 18) cells.push(item.text);
+          else cells[cells.length - 1] = `${cells[cells.length - 1]} ${item.text}`;
+          previous = item;
+        });
+        if (cells.some(cell => cell.trim())) rows.push(cells);
+      });
+      page.cleanup();
+    }
+  } finally {
+    await loadingTask.destroy();
+  }
   return rows;
 };
 const parseClipboardGrid = (text: string) => text.replace(/\r/g, '').replace(/\n+$/, '').split('\n').map(row => row.split('\t'));
@@ -1128,12 +1166,22 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
     if (!file || !editable) return;
     setImporting(true);
     try {
-      if (!/\.(csv|xlsx)$/i.test(file.name)) {
-        setNotice({ tone: 'warn', text: 'Upload an HRMS CSV or XLSX workbook.' });
+      if (!/\.(csv|xls|xlsx|pdf)$/i.test(file.name)) {
+        setNotice({ tone: 'warn', text: 'Upload an HRMS XLS, XLSX, CSV, or text-based PDF file.' });
         return;
       }
       const result: ParseResult = { summary: {}, lines: new Map() };
-      const sheets = /\.xlsx$/i.test(file.name) ? await extractXlsxRows(file) : [parseCsv(await file.text())];
+      let sheets: unknown[][][];
+      if (/\.pdf$/i.test(file.name)) {
+        const rows = await parsePdfGrid(file);
+        sheets = [rows];
+      } else if (/\.csv$/i.test(file.name)) {
+        sheets = [parseCsv(await file.text())];
+      } else {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
+        sheets = workbook.SheetNames.map(sheetName =>
+          XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], { header: 1, raw: false, defval: '' }));
+      }
       sheets.forEach(sheet => parseSheetRows(sheet, result));
       const s = Object.keys(result.summary).length;
       const l = result.lines.size;
@@ -1410,11 +1458,11 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
             <span className="text-[11px] text-slate-400">Entry date: <b className="text-slate-200">{prettyDate(doc.date)}</b></span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <input ref={fileRef} type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={e => void onExcelPicked(e)} />
+            <input ref={fileRef} type="file" accept=".xls,.xlsx,.csv,.pdf,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" className="hidden" onChange={e => void onExcelPicked(e)} />
             <button type="button" disabled={!editable || importing} onClick={() => fileRef.current?.click()}
               title={editable ? 'Numbers are read in browser memory; the file is never stored' : 'Click Edit to enable extraction'}
               className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-40">
-              <Upload size={13} /> {importing ? 'Extracting…' : '📤 Extract from HRMS Excel / CSV'}
+              <Upload size={13} /> {importing ? 'Extracting…' : '📤 Extract HRMS XLS / XLSX / CSV / PDF'}
             </button>
             {entryView === 'lines' && editable && (
               <>
@@ -1579,7 +1627,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
           </div>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-4 py-2.5 text-[10px] text-slate-500">
-          <span className="inline-flex items-center gap-1.5"><CheckCircle2 size={12} className="text-emerald-400" /> Auto-saves to this device instantly and to the cloud 3 s after each change • Excel/CSV files are processed in memory and never stored.</span>
+          <span className="inline-flex items-center gap-1.5"><CheckCircle2 size={12} className="text-emerald-400" /> Auto-saves to this device instantly and to the cloud 3 s after each change • XLS/XLSX/CSV/PDF imports are processed in memory; raw files are never stored.</span>
           {doc.updatedAt && <span>Last saved {new Date(doc.updatedAt).toLocaleString()}{doc.updatedBy ? ` by ${doc.updatedBy}` : ''}</span>}
         </div>
       </section>

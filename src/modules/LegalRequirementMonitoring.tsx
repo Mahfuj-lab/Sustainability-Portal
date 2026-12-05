@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { CertificateAttachment } from './registerShared';
 import { CertificateUploadControl } from './registerShared';
+import RegulatoryUpdatesWatcher from './RegulatoryUpdatesWatcher';
 
 // ============================================================
 // TYPES & PROPS
@@ -369,6 +370,8 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
           <Kpi label="Overdue / Expired" value={kpi.bad} icon={<XCircle size={26} />} cls="bg-red-50 border-red-200 text-red-700" />
         </div>
       </div>
+
+      <RegulatoryUpdatesWatcher restGet={restGet} restSet={restSet} />
 
       {/* REGISTER TABLE */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">

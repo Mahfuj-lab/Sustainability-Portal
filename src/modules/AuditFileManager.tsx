@@ -9,7 +9,7 @@
 //               • `pageEditing` prop → unlocks inputs      • `portal-save-request`  → manual save
 //               • `portal-page-cancel` → restore last save  • Auto-save → debounced after every change
 //               Print / PDF and Excel export are ALWAYS active (even in View Mode).
-// AI            VITE_GEMINI_API_KEY (Gemini 2.0 Flash, text + vision) with an instant offline smart-parser /
+// AI            VITE_GEMINI_API_KEY (Gemini 2.5 Flash, text + vision) with a context-aware offline writer /
 //               smart-writer fallback, so every AI button works with or without a key.
 //
 // PORTAL-WIDE SYNC (named exports below)
@@ -22,12 +22,14 @@
 //   Dashboard hero ticker:    items.push(...auditTickerMessages(await loadAuditCapSummary(restGet, unit, year)));
 // =====================================================================================================
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   ClipboardCheck, ShieldAlert, CheckCircle2, AlarmClock, Gauge, UploadCloud, Sparkles, FileText,
   Printer, FileSpreadsheet, Plus, Trash2, Eye, Download, Lock, X, ChevronDown, ChevronRight,
   ScanLine, Layers, Table, List, Paperclip, Lightbulb, Camera, RefreshCw, Search, Pencil,
 } from 'lucide-react';
 import { getUnitSignatoryProfiles, resolveUnitSignatoryProfile } from './SettingsPanel';
+import { extractReadableFileText } from './documentTextIndex';
 
 // ============================================================
 // TYPES
@@ -81,7 +83,8 @@ const CHUNK = 700_000;
 const SUMMARY_LS_KEY = 'portal_audit_cap_summary_v1';
 const GLOBAL_OPTS_LS = 'audit_file_custom_options_v1';
 const GEMINI_KEY: string | undefined = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
-const GEMINI_URL = (k: string) => `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${k}`;
+const GEMINI_URL = (k: string) => `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${k}`;
+const AUDIT_FILE_ACCEPT = '.pdf,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/*';
 
 const CATEGORIES: { id: string; label: string; group: string; addLabel: string; subs: string[] }[] = [
   { id: 'buyer', label: 'Buyer CoC Audit', group: 'Buyer CoC', addLabel: '+ Add Buyer Name', subs: ['Buyer Name 1 (H&M)', 'Buyer Name 2 (M&S)', 'Buyer Name 3 (NEXT)', 'Buyer Name 4 (C&A)'] },
@@ -248,7 +251,7 @@ const publishSummary = (doc: AuditDoc) => {
 };
 
 // ============================================================
-// ATTACHMENTS (≤5 MB, JPG / PNG / PDF) — chunked Firestore storage + localStorage cache
+// ATTACHMENTS (≤5 MB) — chunked Firestore storage + localStorage cache
 // ============================================================
 const blobCache = new Map<string, string>();
 const readDataUrl = (file: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error('Could not read the file.')); r.readAsDataURL(file); });
@@ -264,11 +267,12 @@ const compressImage = (dataUrl: string): Promise<string> => new Promise(res => {
   img.onerror = () => res(dataUrl); img.src = dataUrl;
 });
 const makeAttachment = async (file: File): Promise<Attachment> => {
-  const okType = /^(image\/(jpeg|png)|application\/pdf)$/i.test(file.type) || /\.(jpe?g|png|pdf)$/i.test(file.name);
-  if (!okType) throw new Error(`"${file.name}" is not supported — upload JPG, PNG or PDF only.`);
+  const okType = /^image\//i.test(file.type) || /^(application\/pdf|application\/msword|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|text\/csv)$/i.test(file.type)
+    || /\.(pdf|xls|xlsx|csv|doc|docx|jpe?g|png)$/i.test(file.name);
+  if (!okType) throw new Error(`"${file.name}" is not a supported audit document.`);
   if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is ${(file.size / 1048576).toFixed(1)} MB — the limit is 5 MB.`);
   let url = await readDataUrl(file);
-  let mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/jpeg');
+  let mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : /\.csv$/i.test(file.name) ? 'text/csv' : /\.xlsx$/i.test(file.name) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : /\.xls$/i.test(file.name) ? 'application/vnd.ms-excel' : /\.docx$/i.test(file.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : /\.doc$/i.test(file.name) ? 'application/msword' : /^image\//i.test(file.type) ? file.type : 'application/octet-stream');
   if (/^image\//.test(mime) && file.size > 900_000) { url = await compressImage(url); mime = 'image/jpeg'; }
   const id = uid(); blobCache.set(id, url);
   if (url.length < 1_200_000) { try { localStorage.setItem(`audit_blob_${id}`, url); } catch { /* quota */ } }
@@ -393,8 +397,9 @@ const guessDept = (t: string) => pickTopic(t)?.dept || 'Compliance';
 const kwClean = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '');
 
 export const localWrite = (key: string, mode: Mode, kw: string, finding: string): string => {
-  const tp = pickTopic(`${kw} ${finding}`);
-  const k = kwClean(kw) || kwClean(finding) || 'the reported non-conformity';
+  const context = [kwClean(finding), kwClean(kw)].filter(Boolean).join('; ');
+  const tp = pickTopic(context);
+  const k = context || 'the reported non-conformity';
   const kl = k.toLowerCase();
   const subject = tp?.subject ?? kl;
   const cause = tp?.cause ?? `the controls governing ${kl} were not defined, implemented or verified on a routine basis`;
@@ -543,6 +548,51 @@ export const extractFromSource = async (opts: { text: string; dataUrl?: string |
     else note = 'Photo OCR needs VITE_GEMINI_API_KEY. Paste the findings text below and the smart parser will convert it instantly.';
   }
   return { items: src.trim() ? parseFindingsText(src) : [], engine: 'Smart Parser (offline)', note };
+};
+
+const extractSpreadsheetFindings = async (file: File): Promise<{ items: ExtractedNc[]; engine: string; note?: string }> => {
+  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
+  const sheetRows = workbook.SheetNames.map(name => ({
+    name,
+    rows: XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], { header: 1, raw: false, defval: '' }),
+  }));
+  const items: ExtractedNc[] = [];
+  let fallbackText = '';
+  sheetRows.forEach(({ name, rows }) => {
+    fallbackText += `\nSheet: ${name}\n${XLSX.utils.sheet_to_csv(workbook.Sheets[name])}`;
+    const headerIndex = rows.findIndex(row => row.some(cell => /finding|non.?conform|observation|description|issue|gap/i.test(String(cell))));
+    if (headerIndex < 0) return;
+    const header = rows[headerIndex].map(cell => String(cell).trim().toLowerCase());
+    const column = (pattern: RegExp) => header.findIndex(cell => pattern.test(cell));
+    const findingCol = column(/finding|non.?conform|observation|description|issue|gap/);
+    if (findingCol < 0) return;
+    const ncCol = column(/^(nc|nc no|nc number|finding no|item no|serial no|sl no)\b/);
+    const clauseCol = column(/clause|section|reference|standard/);
+    const deadlineCol = column(/deadline|due date|target date|closure date|timeline/);
+    const severityCol = column(/severity|criticality|rating/);
+    rows.slice(headerIndex + 1).forEach(row => {
+      const finding = String(row[findingCol] || '').trim();
+      if (finding.length < 4) return;
+      const nc = ncCol >= 0 ? String(row[ncCol] || '').trim() : '';
+      items.push({
+        ncNo: nc ? (/^nc[\s-]?/i.test(nc) ? nc : `NC-${nc}`) : `NC-${items.length + 1}`,
+        clause: clauseCol >= 0 ? String(row[clauseCol] || '').trim() : '',
+        finding,
+        deadline: deadlineCol >= 0 ? toISO(String(row[deadlineCol] || '')) : '',
+        severity: severityCol >= 0 ? normSev(String(row[severityCol] || '')) : '',
+      });
+    });
+  });
+  if (items.length) return { items, engine: 'Excel / CSV Parser' };
+  return extractFromSource({ text: fallbackText });
+};
+
+const extractAuditFile = async (file: File): Promise<{ items: ExtractedNc[]; engine: string; note?: string }> => {
+  if (/\.(xls|xlsx|csv)$/i.test(file.name)) return extractSpreadsheetFindings(file);
+  const text = await extractReadableFileText(file);
+  if (text.trim().length >= 40) return extractFromSource({ text });
+  const dataUrl = await readDataUrl(file);
+  return extractFromSource({ text: '', dataUrl });
 };
 
 // ============================================================
@@ -809,10 +859,44 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
   // ---------- uploads / viewer ----------
   const handleUpload = async (list: FileList | null, kind: 'audit' | 'evidence', rowId?: string) => {
     if (!list || !list.length || !editable || !audit) return;
-    const out: Attachment[] = []; const errs: string[] = [];
-    for (const f of Array.from(list)) { try { out.push(await makeAttachment(f)); } catch (e) { errs.push(e instanceof Error ? e.message : String(e)); } }
-    if (out.length) { if (kind === 'audit') { upAudit({ files: [...audit.files, ...out] }); setScanFileId(out[out.length - 1].id); } else if (rowId) upRow(rowId, { evidence: out[0] }); }
-    setUploadMsg(errs.join(' ') || (out.length ? `${out.length} file(s) added — saved automatically; use Save Data to confirm.` : ''));
+    const out: Attachment[] = []; const errs: string[] = []; const extracted: ExtractedNc[] = [];
+    for (const file of Array.from(list)) {
+      try {
+        out.push(await makeAttachment(file));
+      } catch (error) {
+        errs.push(error instanceof Error ? error.message : String(error));
+        continue;
+      }
+      if (kind === 'audit') {
+        try {
+          const result = await extractAuditFile(file);
+          extracted.push(...result.items);
+          if (result.note) errs.push(`${file.name}: ${result.note}`);
+        } catch (error) {
+          errs.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    if (out.length) {
+      if (kind === 'audit') { upAudit({ files: [...audit.files, ...out] }); setScanFileId(out[out.length - 1].id); }
+      else if (rowId) upRow(rowId, { evidence: out[0] });
+    }
+    if (kind === 'audit' && extracted.length) {
+      const rows = extracted.map(item => ({
+        ...newRow(audit.rows.length + 1), ncNo: item.ncNo, department: guessDept(item.finding), finding: item.finding,
+        target: item.deadline, custom: { col_clause: item.clause, col_severity: item.severity },
+      }));
+      edit(d => ({
+        ...d,
+        customCols: ensureCols(d.customCols),
+        audits: d.audits.map(item => item.id === audit.id ? { ...item, rows: [...item.rows, ...rows] } : item),
+      }));
+      setExpanded(current => ({ ...current, ...Object.fromEntries(rows.map(row => [row.id, true])) }));
+    }
+    const uploadedMessage = out.length
+      ? `${out.length} file(s) added${extracted.length ? `; ${extracted.length} finding(s) extracted into editable CAP rows` : ''} — saved automatically; use Save Data to confirm.`
+      : '';
+    setUploadMsg([uploadedMessage, ...errs].filter(Boolean).join(' '));
   };
   const blobOf = async (att: Attachment) => { const u = await loadDataUrl(att, restGet); if (!u) { setUploadMsg('File content is not available on this device yet.'); return null; } return (await fetch(u)).blob(); };
   const openAtt = async (att: Attachment) => { const b = await blobOf(att); if (b) setViewer({ name: att.name, url: URL.createObjectURL(b), mime: att.mime }); };
@@ -826,8 +910,10 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
   const aiFill = async (row: CapRow, key: string) => {
     if (!editable || !audit) return; const bk = `${row.id}:${key}`; setAiBusy(bk);
     try {
-      const res = await aiWrite(key, audit.mode, row.f[key] || '', row);
-      setUndoMap(u => ({ ...u, [bk]: row.f[key] || '' })); upF(row.id, key, res.text); setNote(`${fieldLabel(audit.mode, key)} written by ${res.engine}.`);
+      const keywords = row.f[key] || '';
+      const res = await aiWrite(key, audit.mode, keywords, row);
+      setUndoMap(u => ({ ...u, [bk]: keywords })); upF(row.id, key, res.text);
+      setNote(`${fieldLabel(audit.mode, key)} written by ${res.engine}.${res.engine !== 'Gemini' && !GEMINI_KEY ? ' Add VITE_GEMINI_API_KEY for Gemini AI generation.' : ''}`);
     } finally { setAiBusy(null); }
   };
   const aiFillAll = async (row: CapRow) => {
@@ -841,10 +927,15 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
   const convertScan = async () => {
     if (!editable || !audit) return; setScanBusy(true); setScanMsg('');
     try {
-      let dataUrl: string | null = null;
-      if (!scanText.trim()) { const f = audit.files.find(x => x.id === scanFileId) || audit.files[audit.files.length - 1]; if (f) dataUrl = await loadDataUrl(f, restGet); }
-      if (!scanText.trim() && !dataUrl) { setScanMsg('Upload a scan / PDF above, or paste the raw findings text, then convert.'); return; }
-      const res = await extractFromSource({ text: scanText, dataUrl });
+      let res: { items: ExtractedNc[]; engine: string; note?: string };
+      if (scanText.trim()) res = await extractFromSource({ text: scanText });
+      else {
+        const attachment = audit.files.find(file => file.id === scanFileId) || audit.files[audit.files.length - 1];
+        const dataUrl = attachment ? await loadDataUrl(attachment, restGet) : null;
+        if (!attachment || !dataUrl) { setScanMsg('Upload a scan / PDF above, or paste the raw findings text, then convert.'); return; }
+        const blob = await (await fetch(dataUrl)).blob();
+        res = await extractAuditFile(new File([blob], attachment.name, { type: attachment.mime }));
+      }
       if (!res.items.length) { setScanMsg(res.note || 'No findings were detected. Try pasting the text with one finding per line (e.g. "NC 1. …").'); return; }
       const rows: CapRow[] = res.items.map(x => ({ ...newRow(0), ncNo: x.ncNo, department: guessDept(x.finding), finding: x.finding, target: x.deadline, custom: { col_clause: x.clause, col_severity: x.severity } }));
       edit(d => ({ ...d, customCols: ensureCols(d.customCols), audits: d.audits.map(a => (a.id === aid ? { ...a, rows: [...a.rows, ...rows] } : a)) }));
@@ -1037,8 +1128,8 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
           <div className={`${glass} p-4`}>
             <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-white"><UploadCloud size={15} className="text-cyan-300" />Original Audit Report & Scan Uploader</h3>
             <div className="flex flex-wrap gap-2">
-              <label className={`${btnEmerald} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><UploadCloud size={13} />Upload Report / Scan<input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf" className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
-              <label className={`${btnGhost} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><Camera size={13} />Mobile Camera Scan<input type="file" accept="image/*" capture="environment" className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
+              <label className={`${btnEmerald} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><UploadCloud size={13} />Upload Report / Scan<input type="file" multiple accept={AUDIT_FILE_ACCEPT} className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
+              <label className={`${btnGhost} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><Camera size={13} />Mobile Camera Scan<input type="file" accept={AUDIT_FILE_ACCEPT} capture="environment" className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
             </div>
             <p className="mt-2 text-[11px] text-slate-400">JPG / PNG / PDF • max 5 MB per file • photos are auto-compressed.</p>
             <div className="mt-3 flex flex-wrap gap-2">{audit.files.map(f => attChip(f, () => upAudit({ files: audit.files.filter(x => x.id !== f.id) })))}{!audit.files.length && <span className="text-xs text-slate-500">No documents uploaded.</span>}</div>
@@ -1121,7 +1212,7 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Closure Evidence</span>
                 {r.evidence ? attChip(r.evidence, () => upRow(r.id, { evidence: null })) : <span className="text-xs text-slate-500">None attached</span>}
-                <label className={`${btnGhost} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><UploadCloud size={12} />Upload<input type="file" accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf" className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'evidence', r.id); e.target.value = ''; }} /></label>
+                <label className={`${btnGhost} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><UploadCloud size={12} />Upload<input type="file" accept={AUDIT_FILE_ACCEPT} className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'evidence', r.id); e.target.value = ''; }} /></label>
               </div>
               <button type="button" disabled={!editable} onClick={() => delRow(r.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/30 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"><Trash2 size={12} />Delete Row</button>
             </div>
@@ -1315,7 +1406,9 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
               </div>
             </div>
             <div className="min-h-0 flex-1 overflow-auto bg-slate-950">
-              {/pdf/i.test(viewer.mime) ? <iframe title={viewer.name} src={viewer.url} className="h-full w-full" /> : <img src={viewer.url} alt={viewer.name} className="mx-auto max-h-full max-w-full object-contain" />}
+              {/pdf|text\//i.test(viewer.mime) ? <iframe title={viewer.name} src={viewer.url} className="h-full w-full bg-white" />
+                : /^image\//i.test(viewer.mime) ? <img src={viewer.url} alt={viewer.name} className="mx-auto max-h-full max-w-full object-contain" />
+                  : <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-slate-300"><FileSpreadsheet size={28} /><p>Preview is not available for this file type. Use Download to open it.</p></div>}
             </div>
           </div>
         </div>
