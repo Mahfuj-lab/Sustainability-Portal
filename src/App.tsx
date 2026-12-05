@@ -86,31 +86,10 @@ const toFSFields = (obj: any): any => {
   return fields;
 };
 
-const restGet = async (path: string) => {
-  const r = await firestoreRequest(path);
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`GET ${path} failed: ${r.status}`);
-  const json = await r.json();
-  return { id: json.name?.split('/').pop(), ...fromFSFields(json.fields || {}) };
-};
+const FS_TTL=180000,fsM=new Map();const rC=(k:string,ig:boolean)=>{const m=fsM.get(k);if(m&&(ig||Date.now()-m.t<FS_TTL))return{h:1,d:m.d};try{const p=JSON.parse(localStorage.getItem('fsc_'+k)||'0');if(p&&(ig||Date.now()-p.t<FS_TTL)){fsM.set(k,p);return{h:1,d:p.d}}}catch{}return{h:0}};const wC=(k:string,d:any)=>{const e={t:Date.now(),d};fsM.set(k,e);try{localStorage.setItem('fsc_'+k,JSON.stringify(e))}catch{}};const invC=(p:string)=>{const col=p.split('/')[0];for(const k of [...fsM.keys()])if(k.includes(p)||k.includes('l:'+col))fsM.delete(k);try{Object.keys(localStorage).forEach(k=>{if(k.startsWith('fsc_')&&(k.includes(p)||k.includes('l:'+col)))localStorage.removeItem(k)})}catch{}};
+const restGet = async (path: string) => {const ck='g:'+path,f=rC(ck,false);if(f.h)return f.d;try{const r=await firestoreRequest(path);if(r.status===404){wC(ck,null);return null;}if(!r.ok){const s=rC(ck,true);if(s.h)return s.d;if(r.status===429)return null;throw new Error('GET '+path+' failed: '+r.status);}const j=await r.json(),res={id:j.name?.split('/').pop(),...fromFSFields(j.fields||{})};wC(ck,res);return res;}catch(e){const s=rC(ck,true);if(s.h)return s.d;return null;}};
 
-const restList = async (collectionId: string) => {
-  const docs: any[] = [];
-  let pageToken = '';
-  do {
-    const params = new URLSearchParams({ pageSize: '1000' });
-    if (pageToken) params.set('pageToken', pageToken);
-    const r = await firestoreRequest(`${collectionId}?${params}`);
-    if (!r.ok) {
-      if (r.status === 404) return [];
-      throw new Error(`LIST ${collectionId} failed: ${r.status}`);
-    }
-    const json = await r.json();
-    docs.push(...(json.documents || []).map((d: any) => ({ id: d.name?.split('/').pop(), ...fromFSFields(d.fields || {}) })));
-    pageToken = json.nextPageToken || '';
-  } while (pageToken);
-  return docs;
-};
+const restList = async (collectionId: string): Promise<any[]> => {const ck='l:'+collectionId,f=rC(ck,false);if(f.h)return f.d;try{const docs:any[]=[];let pt='';do{const p=new URLSearchParams({pageSize:'1000'});if(pt)p.set('pageToken',pt);const r=await firestoreRequest(collectionId+'?'+p);if(!r.ok){if(r.status===404){wC(ck,[]);return [];}const s=rC(ck,true);if(s.h)return s.d;if(r.status===429)return [];throw new Error('LIST '+collectionId+' failed: '+r.status);}const j=await r.json();docs.push(...(j.documents||[]).map((d:any)=>({id:d.name?.split('/').pop(),...fromFSFields(d.fields||{})})));pt=j.nextPageToken||'';}while(pt);wC(ck,docs);return docs;}catch(e){const s=rC(ck,true);if(s.h)return s.d;return [];}};
 
 const restListCollectionIds = async (parentPath = ''): Promise<string[]> => {
   const collectionIds: string[] = [];
@@ -6307,6 +6286,9 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
 };
 
 export default App;
+
+
+
 
 
 
