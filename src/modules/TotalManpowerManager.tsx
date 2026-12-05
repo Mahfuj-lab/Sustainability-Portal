@@ -435,14 +435,21 @@ const SECTION_PREFIX: [SectionId, RegExp][] = [
 const sectionOf = (s: string): SectionId | null => SECTION_FULL.find(([, rx]) => rx.test(s))?.[0] || null;
 const workstationStarts = (rows: unknown[][], headerRow: number): Partial<Record<Cat, number>> => {
   const starts: Partial<Record<Cat, number>> = {};
+  const CAT_ORDER: Cat[] = ['operator', 'asstOperator', 'ironman', 'inputman'];
+  let catIdx = 0;
   for (let r = headerRow; r >= Math.max(0, headerRow - 4); r -= 1) {
-    (rows[r] || []).forEach((value, column) => {
-      const cat = catOf(value);
-      if (cat && starts[cat] === undefined) starts[cat] = column;
-    });
+    const row = (rows[r] || []) ?? [];
+    for (let c = 0; c < row.length; c++) {
+      const cellVal = row[c];
+      const s = norm(cellVal);
+      if (s === 'budget' && catIdx < CAT_ORDER.length) {
+        starts[CAT_ORDER[catIdx]] = c;
+        catIdx++;
+      }
+    }
   }
-  const defaults: Record<Cat, number> = { operator: 2, asstOperator: 11, ironman: 22, inputman: 31 };
-  (Object.keys(defaults) as Cat[]).forEach(cat => { if (starts[cat] === undefined) starts[cat] = defaults[cat]; });
+  const defaults: Record<Cat, number> = { operator: 2, asstOperator: 12, ironman: 23, inputman: 32 };
+  Object.assign(starts, defaults);
   return starts;
 };
 const matchDesignation = (section: SectionId | null, label: string): RowDef | null => {
