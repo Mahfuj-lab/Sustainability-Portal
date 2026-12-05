@@ -190,16 +190,31 @@ const LegalRequirementMonitoring: React.FC<LegalRequirementMonitoringProps> = ({
     setSaving(true);
     const payload = { rows, meta: { ...meta, lastUpdated: today() } };
     setMeta(payload.meta);
-    try { localStorage.setItem(storeKey, JSON.stringify(payload)); } catch { /* ignore */ }
+    try { localStorage.setItem(storeKey, JSON.stringify(payload)); }
+    catch (error) { console.error('Could not save legal monitoring data locally.', error); }
     try {
-      if (restSet) await restSet('inventory_data', storeKey, payload);
+      if (!restSet) throw new Error('Cloud storage is unavailable.');
+      await restSet('inventory_data', storeKey, payload);
       setMsg('Saved successfully');
-    } catch {
-      setMsg('Saved locally (server sync failed)');
+      return true;
+    } catch (error) {
+      console.error('Could not save legal monitoring data to the cloud.', error);
+      setMsg(error instanceof Error ? `Cloud save failed: ${error.message}` : 'Cloud save failed.');
+      return false;
+    } finally {
+      setSaving(false);
+      setTimeout(() => setMsg(''), 3000);
     }
-    setSaving(false);
-    setTimeout(() => setMsg(''), 3000);
   }, [rows, meta, restSet, restPath, storeKey]);
+
+  useEffect(() => {
+    const onSaveRequest = (event: Event) => {
+      const request = event as CustomEvent<{ promises: Promise<boolean>[] }>;
+      request.detail?.promises?.push(save());
+    };
+    window.addEventListener('portal-save-request', onSaveRequest);
+    return () => window.removeEventListener('portal-save-request', onSaveRequest);
+  }, [save]);
 
   // ---------- ROW OPS ----------
   const upd = (id: string, patch: Partial<Row>) =>

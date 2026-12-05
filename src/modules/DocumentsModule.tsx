@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { 
-  FolderOpen, Search, UploadCloud, FileCheck, Shield, Users, Settings, HardHat, Download
+  FolderOpen, Search, UploadCloud, FileCheck, Shield, Users, Settings, HardHat, Download, Eye
 } from 'lucide-react';
-import { documentSearchMetadata, extractReadableFileText } from './documentTextIndex';
+import { documentSearchMetadata, extractIndexedFileText } from './documentTextIndex';
+import { loadFileBlob, saveFileBlob } from '../utils/filePersistence';
 
 type DocumentRestGet = (path: string) => Promise<any>;
 type DocumentRestSet = (collection: string, id: string, data: any) => Promise<any>;
@@ -143,15 +144,6 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
     return () => { active = false; };
   }, [restGet, storageId]);
 
-  useEffect(() => {
-    const acknowledgeSavedDocuments = (event: Event) => {
-      const request = event as CustomEvent<{ promises: Promise<boolean>[] }>;
-      request.detail.promises.push(Promise.resolve(true));
-    };
-    window.addEventListener('portal-save-request', acknowledgeSavedDocuments);
-    return () => window.removeEventListener('portal-save-request', acknowledgeSavedDocuments);
-  }, []);
-
   const saveDocuments = async (next: SavedDocument[]) => {
     if (!restSet) throw new Error('Document storage is unavailable.');
     await restSet('inventory_data', storageId, {
@@ -168,6 +160,23 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
     window.dispatchEvent(new CustomEvent('inventory-data-changed'));
   };
 
+  useEffect(() => {
+    const saveRequest = (event: Event) => {
+      const request = event as CustomEvent<{ promises: Promise<boolean>[] }>;
+      if (loading) {
+        request.detail.promises.push(Promise.resolve(false));
+        return;
+      }
+      request.detail.promises.push(saveDocuments(documents).then(() => true).catch(error => {
+        console.error('Could not save document repository data.', error);
+        setDocumentError(error instanceof Error ? error.message : 'Could not save document repository data.');
+        return false;
+      }));
+    };
+    window.addEventListener('portal-save-request', saveRequest);
+    return () => window.removeEventListener('portal-save-request', saveRequest);
+  }, [documents, loading, restSet, selectedUnit, selectedYear, activeSubModule]);
+
   const uploadDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
@@ -176,8 +185,8 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
       setDocumentError('Enter a document or policy name before uploading.');
       return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setDocumentError('Files must be 3 MB or smaller.');
+    if (file.size > 10 * 1024 * 1024) {
+      setDocumentError('Files must be 10 MB or smaller.');
       return;
     }
     if (!file.type.startsWith('image/') && !/\.(pdf|doc|docx|xls|xlsx|csv|txt)$/i.test(file.name)) {
@@ -191,48 +200,41 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
     setDocumentError('');
     setSaving(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read the selected file.'));
-        reader.onerror = () => reject(reader.error || new Error('Could not read the selected file.'));
-        reader.readAsDataURL(file);
-      });
-      const readableText = await extractReadableFileText(file);
       const id = `doc_${selectedUnit}_${selectedYear}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const chunkSize = 512 * 1024;
-      const chunks = Array.from({ length: Math.ceil(dataUrl.length / chunkSize) }, (_, index) =>
-        dataUrl.slice(index * chunkSize, (index + 1) * chunkSize));
-      await Promise.all(chunks.map((content, index) => restSet('document_files', `${id}_${index}`, {
-        unit: selectedUnit,
-        year: selectedYear,
-        moduleId: 'documents_repository_attachment',
-        attachmentId: id,
-        index,
-        chunkCount: chunks.length,
-        content,
-      })));
-      await restSet('document_search_index', id, {
+      const readableText = await extractIndexedFileText(file);
+      const fileMetadata = await saveFileBlob(id, file, restSet, readableText);
+      const indexData = {
         unit: selectedUnit,
         year: selectedYear,
         moduleId: 'documents_repository',
         subModule: activeSubModule,
         name: documentName.trim(),
         fileName: file.name,
-        data: { name: documentName.trim(), fileName: file.name, department: activeDept.title, status: documentStatus, extractedText: readableText },
-        updatedAt: new Date().toISOString(),
-      });
+        mimeType: fileMetadata.mimeType,
+        size: fileMetadata.size,
+        uploadedAt: fileMetadata.uploadedAt,
+        chunkCount: fileMetadata.chunkCount,
+        extractedText: readableText,
+        data: { name: documentName.trim(), fileName: file.name, department: activeDept.title, status: documentStatus },
+        updatedAt: fileMetadata.uploadedAt,
+      };
+      await Promise.all([
+        restSet('document_search_index', id, indexData),
+        restSet('portal_document_index', id, indexData),
+      ]);
       const entry: SavedDocument = {
         id,
         name: documentName.trim(),
         department: activeDept.title,
         fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        size: file.size,
-        chunkCount: chunks.length,
+        mimeType: fileMetadata.mimeType,
+        size: fileMetadata.size,
+        chunkCount: fileMetadata.chunkCount,
         validUpTo,
         status: documentStatus,
-        uploadedAt: new Date().toISOString(),
-        ...documentSearchMetadata(`${documentName.trim()} ${file.name} ${activeDept.title} ${documentStatus} ${readableText}`),
+        uploadedAt: fileMetadata.uploadedAt,
+        ...documentSearchMetadata(`${documentName.trim()} ${file.name} ${activeDept.title} ${documentStatus} ${readableText.slice(0, 4000)}`),
+        extractedText: readableText.slice(0, 4000),
       };
       await saveDocuments([entry, ...documents]);
       setDocumentName('');
@@ -246,29 +248,27 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
     }
   };
 
-  const downloadDocument = async (entry: SavedDocument) => {
-    if (!restGet) {
-      setDocumentError('Document storage is unavailable.');
-      return;
-    }
+  const openDocument = async (entry: SavedDocument, download: boolean) => {
     setDocumentError('');
     try {
-      const chunks = await Promise.all(Array.from({ length: entry.chunkCount }, (_, index) =>
-        restGet(`document_files/${entry.id}_${index}`)));
-      const contents = chunks.map(chunk => chunk?.content);
-      if (contents.some(content => typeof content !== 'string')) throw new Error('The saved file is incomplete.');
-      const blob = await fetch((contents as string[]).join('')).then(response => response.blob());
+      const blob = await loadFileBlob({
+        fileId: entry.id, chunkCount: entry.chunkCount, mimeType: entry.mimeType,
+      }, restGet);
       const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = entry.fileName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      if (download) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = entry.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
-      console.error('Could not download saved document.', error);
-      setDocumentError(error instanceof Error ? error.message : 'Could not download saved document.');
+      console.error('Could not open saved document.', error);
+      setDocumentError(error instanceof Error ? error.message : 'Could not open saved document.');
     }
   };
 
@@ -365,7 +365,8 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
                 <div className="col-span-3 text-right text-[10px] text-gray-500 sm:col-span-2 sm:text-left">{entry.uploadedAt ? new Date(entry.uploadedAt).toLocaleDateString() : '—'}</div>
                 <div className="col-span-3 flex items-center justify-end gap-2 sm:col-span-2">
                   <span className="hidden text-[10px] text-gray-400 md:inline">{(entry.size / (1024 * 1024)).toFixed(2)} MB</span>
-                  <button type="button" onClick={() => void downloadDocument(entry)} aria-label={`Download ${entry.name}`} title="Download document" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><Download size={16} /></button>
+                  <button type="button" onClick={() => void openDocument(entry, false)} aria-label={`Preview ${entry.name}`} title="Preview document" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><Eye size={16} /></button>
+                  <button type="button" onClick={() => void openDocument(entry, true)} aria-label={`Download ${entry.name}`} title="Download document" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><Download size={16} /></button>
                 </div>
               </div>
             ))}

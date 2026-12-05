@@ -258,3 +258,43 @@ textarea {
 [data-theme="midnight-dark"] [class*="hover:bg-neutral-"]:hover {
   background-color: rgba(255, 255, 255, 0.08) !important;
 }
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-emerald-50"], [class~="bg-emerald-100"], [class~="bg-emerald-200"],
+  [class~="bg-teal-50"], [class~="bg-teal-100"], [class~="bg-teal-200"]
+) {
+  background-color: rgba(16, 185, 129, 0.12) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-blue-50"], [class~="bg-blue-100"], [class~="bg-blue-200"],
+  [class~="bg-sky-50"], [class~="bg-sky-100"], [class~="bg-sky-200"]
+) {
+  background-color: rgba(14, 165, 233, 0.12) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-amber-50"], [class~="bg-amber-100"], [class~="bg-amber-200"]
+) {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-slate-100"], [class~="bg-slate-200"],
+  [class~="bg-gray-100"], [class~="bg-gray-200"]
+) {
+  background-color: rgba(15, 23, 42, 0.85) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-emerald-"], [class*="text-teal-"]
+) {
+  color: #6EE7B7 !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-blue-"], [class*="text-sky-"], [class*="text-amber-"],
+  [class*="text-slate-"], [class*="text-gray-"]
+) {
+  color: #E2E8F0 !important;
+}

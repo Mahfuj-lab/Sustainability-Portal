@@ -2,7 +2,8 @@
 // dual save (auto + manual), row selection, Print/PDF, Excel export and common UI.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Save, Printer, FileSpreadsheet, CheckCircle2, CloudOff, Loader2, AlertTriangle, Download, Eye, Upload } from 'lucide-react';
-import { documentSearchMetadata, extractReadableFileText } from './documentTextIndex';
+import { documentSearchMetadata, extractIndexedFileText } from './documentTextIndex';
+import { loadFileBlob, saveFileBlob } from '../utils/filePersistence';
 
 // ============================================================
 // TYPES
@@ -77,15 +78,7 @@ export const resolveUnit = (dir: UnitDirectory | undefined, unit: string, fallba
 
 export const inp = 'w-full px-2 py-1 text-xs border border-gray-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:bg-gray-50 disabled:text-gray-600';
 
-const CERTIFICATE_MAX_BYTES = 3 * 1024 * 1024;
-const CERTIFICATE_CHUNK_SIZE = 512 * 1024;
-
-const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read the selected file.'));
-  reader.onerror = () => reject(reader.error || new Error('Could not read the selected file.'));
-  reader.readAsDataURL(file);
-});
+const CERTIFICATE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const storeCertificate = async (
   file: File,
@@ -95,26 +88,12 @@ export const storeCertificate = async (
   rowId: string,
   restSet?: RestSet,
 ): Promise<CertificateAttachment> => {
-  if (file.size > CERTIFICATE_MAX_BYTES) throw new Error('File exceeds 3 MB limit. Please upload a file under 3 MB.');
+  if (file.size > CERTIFICATE_MAX_BYTES) throw new Error('File exceeds 10 MB limit. Please upload a file under 10 MB.');
   if (!restSet) throw new Error('Cloud storage is unavailable. Please try again when connected.');
 
-  const dataUrl = await readFileAsDataUrl(file);
-  const extractedText = await extractReadableFileText(file);
+  const extractedText = await extractIndexedFileText(file);
   const attachmentId = `cert_${moduleId}_${unit}_${rowId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const chunks = Array.from(
-    { length: Math.ceil(dataUrl.length / CERTIFICATE_CHUNK_SIZE) },
-    (_, index) => dataUrl.slice(index * CERTIFICATE_CHUNK_SIZE, (index + 1) * CERTIFICATE_CHUNK_SIZE),
-  );
-  await Promise.all(chunks.map((content, index) => restSet('inventory_data', `${attachmentId}_${index}`, {
-    unit,
-    year,
-    moduleId: `${moduleId}_certificate`,
-    attachmentId,
-    index,
-    chunkCount: chunks.length,
-    content,
-    updatedAt: new Date().toISOString(),
-  })));
+  const metadata = await saveFileBlob(attachmentId, file, restSet, extractedText);
   await restSet('document_search_index', attachmentId, {
     unit,
     year,
@@ -122,24 +101,45 @@ export const storeCertificate = async (
     subModule: moduleId === 'license_permit_register' ? 'lp_tracking' : 'legal_main',
     name: file.name,
     fileName: file.name,
-    data: { name: file.name, fileName: file.name, extractedText },
+    extractedText,
+    data: { name: file.name, fileName: file.name, mimeType: file.type, size: file.size },
     updatedAt: new Date().toISOString(),
+  });
+  await restSet('portal_document_index', attachmentId, {
+    unit, year, moduleId, subModule: moduleId === 'license_permit_register' ? 'lp_tracking' : 'legal_main',
+    fileId: attachmentId, fileName: file.name, mimeType: file.type || 'application/octet-stream',
+    size: file.size, uploadedAt: metadata.uploadedAt, chunkCount: metadata.chunkCount, extractedText,
+    updatedAt: metadata.uploadedAt,
   });
 
   return {
     id: attachmentId, fileName: file.name, mimeType: file.type || 'application/octet-stream', size: file.size,
-    chunkCount: chunks.length, ...documentSearchMetadata(`${file.name} ${extractedText}`),
+    chunkCount: metadata.chunkCount,
+    ...documentSearchMetadata(`${file.name} ${extractedText.slice(0, 4000)}`),
+    extractedText: extractedText.slice(0, 4000),
   };
 };
 
 const loadCertificateDataUrl = async (attachment: CertificateAttachment, restGet?: RestGet): Promise<string> => {
-  if (!restGet) throw new Error('Cloud storage is unavailable. Please try again when connected.');
-  const docs = await Promise.all(Array.from({ length: attachment.chunkCount }, (_, index) =>
-    restGet(`inventory_data/${attachment.id}_${index}`),
-  ));
-  const parts = docs.map(doc => doc?.content);
-  if (parts.some(part => typeof part !== 'string')) throw new Error('The saved certificate could not be loaded.');
-  return (parts as string[]).join('');
+  let blob: Blob;
+  try {
+    blob = await loadFileBlob({
+      fileId: attachment.id, chunkCount: attachment.chunkCount, mimeType: attachment.mimeType,
+    }, restGet);
+  } catch (error) {
+    if (!restGet) throw error;
+    const legacy = await Promise.all(Array.from({ length: attachment.chunkCount }, (_, index) =>
+      restGet(`inventory_data/${attachment.id}_${index}`)));
+    const contents = legacy.map(item => item?.content);
+    if (contents.some(content => typeof content !== 'string')) throw error;
+    blob = await fileBlobFromDataUrl((contents as string[]).join(''));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The saved certificate could not be opened.'));
+    reader.onerror = () => reject(reader.error || new Error('The saved certificate could not be opened.'));
+    reader.readAsDataURL(blob);
+  });
 };
 
 const fileBlobFromDataUrl = async (dataUrl: string): Promise<Blob> => {
@@ -169,7 +169,7 @@ export const CertificateUploadControl: React.FC<{
     event.currentTarget.value = '';
     if (!file) return;
     if (file.size > CERTIFICATE_MAX_BYTES) {
-      setError('File exceeds 3 MB limit. Please upload a file under 3 MB.');
+      setError('File exceeds 10 MB limit. Please upload a file under 10 MB.');
       return;
     }
     const validType = file.type === 'application/pdf' || file.type.startsWith('image/')
@@ -243,7 +243,7 @@ export const CertificateUploadControl: React.FC<{
         )}
       </div>
       {attachment && <div className="max-w-[200px] truncate text-[10px] text-gray-600" title={attachment.fileName}>{attachment.fileName}</div>}
-      <div className="text-[10px] text-gray-400">Maximum 3 MB</div>
+      <div className="text-[10px] text-gray-400">Maximum 10 MB</div>
       {error && <div role="alert" className="text-[10px] font-semibold text-red-600">{error}</div>}
     </div>
   );

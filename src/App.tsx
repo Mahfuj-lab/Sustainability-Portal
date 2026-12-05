@@ -605,9 +605,18 @@ const fmt = (v: number, d = 2): string => v.toLocaleString('en-US', { minimumFra
 const safeParse = (s: string | null): any => { if (!s) return null; try { return JSON.parse(s); } catch { return null; } };
 const ssGet = (k: string): string | null => { try { return sessionStorage.getItem(k); } catch { return null; } };
 const ssSet = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch {} };
-const GEMINI_VOICE_KEY: string | undefined = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
-const GEMINI_VOICE_URL = (key: string) =>
-  `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
+const requestPortalAi = async (payload: Record<string, unknown>): Promise<string> => {
+  const response = await fetch('/api/gemini-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json() as { reply?: string; error?: string };
+  if (!response.ok) throw new Error(result.error || `AI request failed (${response.status}).`);
+  const reply = String(result.reply || '').trim();
+  if (!reply) throw new Error('The AI service returned an empty response.');
+  return reply;
+};
 
 interface SavedWorkspaceRecord {
   id?: string;
@@ -849,6 +858,7 @@ const routeForRecord = (record: SavedWorkspaceRecord): string => {
   if (/license_permit/.test(id)) return 'lp_tracking';
   if (/legal/.test(id)) return 'legal_main';
   if (/mrsl|rsl/.test(id)) return 'mrsl_rsl_monitoring';
+  if (/doc_audit_file|audit.?file|audit.?cap/.test(id)) return 'doc_audit_file';
   if (/document|policy|sop/.test(id)) return 'doc_admin';
   return '';
 };
@@ -3903,7 +3913,7 @@ const App: React.FC = () => {
     window.dispatchEvent(request);
     try {
       if (!request.detail.promises.length) {
-        throw new Error('This page does not expose a manual cloud save operation.');
+        throw new Error('No saveable sections are registered for this page.');
       }
       const results = await Promise.all(request.detail.promises);
       if (results.some(saved => !saved)) throw new Error('One or more sections could not be saved to the cloud.');
@@ -3975,6 +3985,10 @@ const App: React.FC = () => {
     }
     utterance.onend = scheduleRecognitionRestart;
     utterance.onerror = scheduleRecognitionRestart;
+    if (liveConversationRef.current) {
+      if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = window.setTimeout(scheduleRecognitionRestart, Math.max(5000, Math.min(30000, text.length * 90)));
+    }
     window.speechSynthesis.speak(utterance);
   };
 
@@ -4041,92 +4055,63 @@ const App: React.FC = () => {
             data: serialized.length > 1800 ? `${serialized.slice(0, 1800)}…` : data,
           };
         });
+      const documentRecords = scopedRecords.filter(record =>
+        /document|policy|sop|certificate|license|legal|notice/i.test(
+          `${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''} ${record.category || ''}`,
+        ) && Boolean(record.extractedText || record.data?.extractedText || record.data?.data?.extractedText));
+      const indexedDocuments = documentRecords.slice(0, 20).map(record => {
+        const data = record.data ?? {};
+        return {
+          unit: record.unit,
+          year: record.year,
+          name: record.name || data.name || data.data?.name || record.fileName || data.fileName,
+          fileName: record.fileName || data.fileName || data.data?.fileName,
+          extractedText: String(record.extractedText || data.extractedText || data.data?.extractedText || '').slice(0, 5000),
+        };
+      });
       const voiceSnapshot = {
         selectedUnit: factory,
         selectedYear: year,
         liveManpower: liveManpower.filter(Boolean),
-        inventoryAndShipmentProduction: compactRecords(record =>
+        inventoryProductionEnergyAndGhg: compactRecords(record =>
           /inventory|shipment|production|prod_ops/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
+        processWiseElectricity: compactRecords(record =>
+          /process.?wise|electricity.?breakdown/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
+        mcdAndAuditCaps: compactRecords(record =>
+          /mcd|audit.?file|audit.?cap|doc_audit_file/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
         baselinesAndKpis: compactRecords(record =>
           /baseline|kpi/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
         licensesAndCalendar: compactRecords(record =>
           /license|permit|legal|calendar/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
-        indexedPoliciesAndSops: compactRecords(record =>
-          /document|policy|sop/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''} ${record.category || ''}`), 30),
+        indexedDocuments,
       };
-      const greeting = /^(hi|hello|hey|good morning|good afternoon|good evening|who are you|তুমি কে|আপনি কে|তুমি কেমন আছো|আপনি কেমন আছেন|কেমন আছো|কেমন আছেন)[!?।\s]*$/i.test(query);
-      const manpowerQuestion = /(manpower|head ?count|attendance|present staff|আজকের জনবল|জনবল|উপস্থিত|কর্মী সংখ্যা|কতজন|কত জন)/i.test(query);
       let answerText = '';
       let geminiFailure = '';
-      if (GEMINI_VOICE_KEY) {
-        try {
-          const history = previousTurns.flatMap(turn => [
-            { role: 'user', parts: [{ text: turn.question }] },
-            { role: 'model', parts: [{ text: turn.answer }] },
-          ]);
-          const languageName = voiceLanguage === 'bn-BD' ? 'Bangla (বাংলা)' : 'English';
-          const response = await fetch(GEMINI_VOICE_URL(GEMINI_VOICE_KEY), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              systemInstruction: {
-                parts: [{ text: `You are the warm, natural Epyllion Sustainability & ESG Portal AI Assistant. Converse fluently and naturally in ${languageName}, matching the selected voice language. For greetings and identity questions, introduce yourself warmly and offer help with production, energy, GHG, live manpower, license expiry, and policy documents. Use the supplied portal snapshot and conversation history for factual answers; never invent missing values, dates, or documents. For an unavailable fact, say clearly that it is not in the supplied portal data. Be concise, helpful, and conversational, not robotic.` }],
-              },
-              contents: [
-                ...history,
-                { role: 'user', parts: [{ text: `User question: ${query}\n\nLive structured portal snapshot:\n${JSON.stringify(voiceSnapshot)}` }] },
-              ],
-              generationConfig: { temperature: 0.7, maxOutputTokens: 700 },
-            }),
-          });
-          if (!response.ok) throw new Error(`Gemini request failed: ${response.status}`);
-          const payload = await response.json();
-          answerText = (payload.candidates?.[0]?.content?.parts || [])
-            .map((part: { text?: string }) => part.text || '').join('').trim();
-          if (!answerText) throw new Error('Gemini returned an empty voice response.');
-        } catch (error) {
-          geminiFailure = error instanceof Error ? error.message : String(error);
-          console.error('Gemini voice response failed; using the local assistant fallback.', error);
-        }
-      }
-      if (!answerText && greeting) {
-        answerText = voiceLanguage === 'bn-BD'
-          ? 'আমি ভালো আছি, ধন্যবাদ! আমি Epyllion Sustainability & ESG Portal-এর এআই অ্যাসিস্ট্যান্ট। আমি আপনার পোর্টালের ইউনিটগুলোর প্রোডাকশন, এনার্জি, GHG, আজকের লাইভ ম্যানপাওয়ার, লাইসেন্সের মেয়াদ ও পলিসি ডকুমেন্টের তথ্য দিয়ে সাহায্য করতে পারি—আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?'
-          : "I'm doing well, thank you! I'm the Epyllion Sustainability & ESG Portal AI Assistant. I can help with production, energy, GHG, today's live manpower, license expiry, and policy documents across your portal units. How can I help you today?";
-      }
-      if (!answerText && manpowerQuestion) {
-        const latest = voiceSnapshot.liveManpower as Array<Record<string, any>>;
-        if (latest.length) {
-          const total = latest.reduce((sum, item) => ({
-            budget: sum.budget + Number(item.budget || 0),
-            onRoll: sum.onRoll + Number(item.onRoll || 0),
-            present: sum.present + Number(item.present || 0),
-            absent: sum.absent + Number(item.absent || 0),
-            leave: sum.leave + Number(item.leave || 0) + Number(item.sick || 0),
-          }), { budget: 0, onRoll: 0, present: 0, absent: 0, leave: 0 });
-          const date = latest.map(item => String(item.date || '')).filter(Boolean).sort().pop() || 'তারিখ অনুপলব্ধ';
-          answerText = voiceLanguage === 'bn-BD'
-            ? `${factory === GROUP_UNIT ? 'Epyllion Group-এর' : `${factory}-এর`} সর্বশেষ লাইভ ম্যানপাওয়ার (${date}): বাজেট ${total.budget.toLocaleString()}, অন-রোল ${total.onRoll.toLocaleString()}, উপস্থিত ${total.present.toLocaleString()}, অনুপস্থিত ${total.absent.toLocaleString()}, ছুটি ${total.leave.toLocaleString()}।`
-            : `${factory === GROUP_UNIT ? 'Epyllion Group' : factory} latest live manpower (${date}): budget ${total.budget.toLocaleString()}, on roll ${total.onRoll.toLocaleString()}, present ${total.present.toLocaleString()}, absent ${total.absent.toLocaleString()}, and leave ${total.leave.toLocaleString()}.`;
-        } else {
-          answerText = voiceLanguage === 'bn-BD'
-            ? (hasManpowerAccess
-              ? `${factory}-এর জন্য কোনো সর্বশেষ HR লাইভ ম্যানপাওয়ার রেকর্ড পাওয়া যায়নি।`
-              : 'আপনার বর্তমান অ্যাক্সেসে লাইভ HR ম্যানপাওয়ার তথ্য পাওয়া যাচ্ছে না।')
-            : (hasManpowerAccess
-              ? `There is no latest live HR manpower record available for ${factory}.`
-              : 'Live HR manpower data is not available with your current access.');
-        }
+      const history = previousTurns.flatMap(turn => [
+        { role: 'user' as const, parts: [{ text: turn.question }] },
+        { role: 'model' as const, parts: [{ text: turn.answer }] },
+      ]);
+      const languageName = voiceLanguage === 'bn-BD' ? 'Bangla (বাংলা)' : 'English';
+      try {
+        answerText = await requestPortalAi({
+          task: 'voice_chat',
+          systemInstruction: `You are the warm, natural Epyllion Sustainability & ESG Portal AI Assistant. Converse fluently in ${languageName}, matching the selected voice language. Use the complete supplied portal snapshot and conversation history, including indexed document contents, for factual answers. Never invent values, dates, or documents. If a fact is missing, explain that naturally and offer a useful follow-up. Be concise, helpful, and conversational.`,
+          history,
+          prompt: `User question: ${query}\n\nLive structured portal data and indexed document contents:\n${JSON.stringify(voiceSnapshot)}`,
+        });
+      } catch (error) {
+        geminiFailure = error instanceof Error ? error.message : String(error);
+        console.error('Voice AI endpoint failed; using the local assistant fallback.', error);
       }
       if (!answerText) {
         const answer = answerFromSavedRecords(searchQuery, scopedRecords, factory, year);
         answerText = answer
           ? (voiceLanguage === 'bn-BD' ? answerInBangla(answer.answer) : answer.answer)
           : voiceLanguage === 'bn-BD'
-            ? `দুঃখিত, ${factory} • ${year}-এর সংরক্ষিত পোর্টাল তথ্যে "${query}"-এর উত্তর খুঁজে পাইনি।`
-            : `I couldn't find an answer for "${query}" in the saved portal records for ${factory} • ${year}.`;
+            ? `আপনার প্রশ্নটি বুঝেছি। ${factory} • ${year}-এর উপলব্ধ তথ্যে নির্দিষ্ট উত্তরটি এখন নিশ্চিত করতে পারছি না। আপনি চাইলে বিষয়টি একটু অন্যভাবে বলুন, অথবা কোন ইউনিট ও সময়ের তথ্য জানতে চান তা জানাতে পারেন।`
+            : `I understand your question. I can't verify that specific detail from the available ${factory} • ${year} records right now. You can rephrase it or tell me which unit and time period you mean.`;
       }
-      if (geminiFailure) setVoiceError(`Gemini is unavailable; using the local voice assistant. ${geminiFailure}`);
+      if (geminiFailure) setVoiceError(`The voice AI endpoint is unavailable; using the local assistant. ${geminiFailure}`);
       setVoiceAnswer({ answer: answerText, terms: [] });
       const turns = [...voiceConversationRef.current, { question: query, answer: answerText }].slice(-6);
       voiceConversationRef.current = turns;
@@ -4399,12 +4384,14 @@ const App: React.FC = () => {
     if (searchRecords && !refresh) return searchRecords;
     setSearchError('');
     try {
-      const [inventory, esg, energy, production, calendar, documentIndexes] = await Promise.all([
+      const [inventory, esg, energy, production, calendar, documentIndexes, indexedDocuments, auditFiles] = await Promise.all([
         restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
-        restList('portal_calendar_events'), restList('document_search_index'),
+        restList('portal_calendar_events'), restList('document_search_index'), restList('portal_document_index'),
+        restList('audit_files'),
       ]);
       const records = [
-        ...inventory, ...esg, ...documentIndexes,
+        ...inventory, ...esg, ...documentIndexes, ...indexedDocuments,
+        ...auditFiles.map(record => ({ ...record, moduleId: 'doc_audit_file', subModule: 'doc_audit_file' })),
         ...energy.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'elec_solar' })),
         ...production.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'prod_ops' })),
         ...calendar.flatMap(record => {
@@ -4545,7 +4532,33 @@ const App: React.FC = () => {
       const direct = metricAnswer || (!detectSmartMetric(searchText)
         ? answerFromSavedRecords(searchText, categoryRecords, factory, searchYear)
         : null);
-      setSmartSearchAnswer(direct);
+      const candidate = direct?.record || categoryRecords.find(record =>
+        /portal_document_index|document_search_index|document|policy|sop|certificate|license|legal/i.test(
+          `${record.id || ''} ${record.moduleId || ''} ${record.subModule || ''}`,
+        )) || categoryRecords[0];
+      if (candidate) {
+        const evidence = categoryRecords.slice(0, 12).map(record => ({
+          unit: record.unit,
+          year: record.year,
+          moduleId: record.moduleId,
+          name: record.name || record.data?.name || record.fileName,
+          data: record.data,
+          extractedText: record.extractedText || record.data?.extractedText || record.data?.data?.extractedText,
+        }));
+        try {
+          const answer = await requestPortalAi({
+            task: 'smart_search',
+            systemInstruction: 'Answer the user using only the supplied authorized sustainability portal records and indexed document text. Cite unit, year, document, or record details where available. If evidence is insufficient, state that clearly. Be concise.',
+            prompt: `Question: ${searchText}\n\nAuthorized matching portal records and document text:\n${JSON.stringify(evidence).slice(0, 50000)}`,
+          });
+          setSmartSearchAnswer({ answer, record: candidate, terms: searchQueryTokens(searchText) });
+        } catch (error) {
+          console.warn('AI Smart Search is unavailable; showing the matching saved-record answer.', error);
+          setSmartSearchAnswer(direct);
+        }
+      } else {
+        setSmartSearchAnswer(direct);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setSearchError(`Search could not load saved records: ${message}`);

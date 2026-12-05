@@ -3,13 +3,13 @@
 // Audit File & AI CAP Command Center  —  Documents → Audit File (doc_audit_file)
 //
 // PERSISTENCE   Firestore  audit_files/{unit}_{year}            (restGet / restSet)
-//               Firestore  audit_file_blobs/{attachmentId}_{n}  (chunked uploads, ≤5 MB each file)
+//               Firestore  portal_file_blobs/{attachmentId}_chunk_{n}  (chunked uploads, ≤10 MB each file)
 //               localStorage  audit_files/{unit}_{year}         (instant draft + offline fallback)
 // EDIT MODEL    Default LOCKED. The portal's top bar owns Edit / Save Data / Cancel:
 //               • `pageEditing` prop → unlocks inputs      • `portal-save-request`  → manual save
 //               • `portal-page-cancel` → restore last save  • Auto-save → debounced after every change
 //               Print / PDF and Excel export are ALWAYS active (even in View Mode).
-// AI            VITE_GEMINI_API_KEY (Gemini 2.5 Flash, text + vision) with a context-aware offline writer /
+// AI            server-side Gemini endpoint (text + vision) with a context-aware offline writer /
 //               smart-writer fallback, so every AI button works with or without a key.
 //
 // PORTAL-WIDE SYNC (named exports below)
@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { getUnitSignatoryProfiles, resolveUnitSignatoryProfile } from './SettingsPanel';
 import { extractReadableFileText } from './documentTextIndex';
+import { blobToDataUrl, cacheFileBlob, dataUrlToBlob, loadFileBlob, saveFileDataUrl } from '../utils/filePersistence';
 
 // ============================================================
 // TYPES
@@ -78,12 +79,9 @@ export interface AuditCapSummary {
 // ============================================================
 // CONSTANTS
 // ============================================================
-const MAX_BYTES = 5 * 1024 * 1024;
-const CHUNK = 700_000;
+const MAX_BYTES = 10 * 1024 * 1024;
 const SUMMARY_LS_KEY = 'portal_audit_cap_summary_v1';
 const GLOBAL_OPTS_LS = 'audit_file_custom_options_v1';
-const GEMINI_KEY: string | undefined = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
-const GEMINI_URL = (k: string) => `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${k}`;
 const AUDIT_FILE_ACCEPT = '.pdf,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/*';
 
 const CATEGORIES: { id: string; label: string; group: string; addLabel: string; subs: string[] }[] = [
@@ -251,7 +249,7 @@ const publishSummary = (doc: AuditDoc) => {
 };
 
 // ============================================================
-// ATTACHMENTS (≤5 MB) — chunked Firestore storage + localStorage cache
+// ATTACHMENTS (≤10 MB) — chunked Firestore storage + IndexedDB cache
 // ============================================================
 const blobCache = new Map<string, string>();
 const readDataUrl = (file: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error('Could not read the file.')); r.readAsDataURL(file); });
@@ -270,29 +268,45 @@ const makeAttachment = async (file: File): Promise<Attachment> => {
   const okType = /^image\//i.test(file.type) || /^(application\/pdf|application\/msword|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|text\/csv)$/i.test(file.type)
     || /\.(pdf|xls|xlsx|csv|doc|docx|jpe?g|png)$/i.test(file.name);
   if (!okType) throw new Error(`"${file.name}" is not a supported audit document.`);
-  if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is ${(file.size / 1048576).toFixed(1)} MB — the limit is 5 MB.`);
+  if (file.size > MAX_BYTES) throw new Error(`"${file.name}" is ${(file.size / 1048576).toFixed(1)} MB — the limit is 10 MB.`);
   let url = await readDataUrl(file);
   let mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : /\.csv$/i.test(file.name) ? 'text/csv' : /\.xlsx$/i.test(file.name) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : /\.xls$/i.test(file.name) ? 'application/vnd.ms-excel' : /\.docx$/i.test(file.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : /\.doc$/i.test(file.name) ? 'application/msword' : /^image\//i.test(file.type) ? file.type : 'application/octet-stream');
   if (/^image\//.test(mime) && file.size > 900_000) { url = await compressImage(url); mime = 'image/jpeg'; }
   const id = uid(); blobCache.set(id, url);
-  if (url.length < 1_200_000) { try { localStorage.setItem(`audit_blob_${id}`, url); } catch { /* quota */ } }
+  try { await cacheFileBlob(id, await dataUrlToBlob(url)); }
+  catch (error) { console.warn(`Could not cache audit file "${file.name}" locally.`, error); }
   return { id, name: file.name, mime, size: file.size, uploadedAt: new Date().toISOString(), stored: false };
 };
 const loadDataUrl = async (att: Attachment, restGet?: RestGet): Promise<string | null> => {
   const hit = blobCache.get(att.id); if (hit) return hit;
-  try { const l = localStorage.getItem(`audit_blob_${att.id}`); if (l) { blobCache.set(att.id, l); return l; } } catch { /* ignore */ }
-  if (restGet && att.chunks) {
-    let out = '';
-    for (let i = 0; i < att.chunks; i++) { const d = await restGet(`audit_file_blobs/${att.id}_${i}`); if (!d?.data) return null; out += d.data; }
-    blobCache.set(att.id, out); return out;
+  if (att.chunks) {
+    try {
+      const blob = await loadFileBlob({ fileId: att.id, chunkCount: att.chunks, mimeType: att.mime }, restGet);
+      const dataUrl = await blobToDataUrl(blob);
+      blobCache.set(att.id, dataUrl);
+      return dataUrl;
+    } catch (error) {
+      if (!restGet) throw error;
+      try {
+        let legacy = '';
+        for (let i = 0; i < att.chunks; i += 1) {
+          const chunk = await restGet(`audit_file_blobs/${att.id}_${i}`);
+          if (typeof chunk?.data !== 'string') return null;
+          legacy += chunk.data;
+        }
+        blobCache.set(att.id, legacy);
+        return legacy;
+      } catch {
+        throw error;
+      }
+    }
   }
   return null;
 };
 const storeBlob = async (att: Attachment, restSet: RestSet): Promise<number> => {
   const url = blobCache.get(att.id); if (!url) throw new Error(`Attachment "${att.name}" is no longer in memory — please upload it again.`);
-  const n = Math.ceil(url.length / CHUNK);
-  for (let i = 0; i < n; i++) await restSet('audit_file_blobs', `${att.id}_${i}`, { fileId: att.id, index: i, total: n, name: att.name, data: url.slice(i * CHUNK, (i + 1) * CHUNK) });
-  return n;
+  const metadata = await saveFileDataUrl(att.id, url, restSet, att.name, att.mime, att.size);
+  return metadata.chunkCount;
 };
 const allAttachments = (d: AuditDoc): Attachment[] => d.audits.flatMap(a => [...a.files, ...a.rows.map(r => r.evidence).filter((x): x is Attachment => !!x)]);
 
@@ -435,15 +449,19 @@ export const localWrite = (key: string, mode: Mode, kw: string, finding: string)
   }
 };
 
-const callGemini = async (parts: any[], json = false): Promise<string> => {
-  if (!GEMINI_KEY) throw new Error('No Gemini key');
-  const r = await fetch(GEMINI_URL(GEMINI_KEY), {
+const callGemini = async (prompt: string, file?: { base64: string; mimeType: string }, task = 'audit_cap_write'): Promise<string> => {
+  const r = await fetch('/api/gemini-chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) } }),
+    body: JSON.stringify({
+      task,
+      prompt,
+      ...(file ? { fileBase64: file.base64, mimeType: file.mimeType } : {}),
+      systemInstruction: 'You are a Senior RMG Compliance, ISO 14001/45001, Higg FEM 4.0 and ZDHC Lead Auditor. Be factual, specific to the exact non-conformity, and never invent evidence, names, dates, completed actions, or legal requirements.',
+    }),
   });
-  if (!r.ok) throw new Error(`Gemini ${r.status}`);
-  const j = await r.json();
-  return (j.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || '').join('').trim();
+  const payload = await r.json() as { reply?: string; error?: string };
+  if (!r.ok) throw new Error(payload.error || `AI request failed (${r.status}).`);
+  return String(payload.reply || '').trim();
 };
 
 const MODE_STYLE: Record<Mode, string> = {
@@ -453,16 +471,17 @@ const MODE_STYLE: Record<Mode, string> = {
   why5: '5-Why root cause analysis (Why 1 to Why 5 → Systemic Root Cause)',
 };
 export const aiWrite = async (key: string, mode: Mode, kw: string, row: CapRow): Promise<{ text: string; engine: 'Gemini' | 'Smart Writer' }> => {
-  const seed = kw.trim() || row.finding.trim();
-  if (GEMINI_KEY) {
-    try {
-      const ctx = Object.entries(row.f).filter(([k, v]) => v && k !== key).map(([k, v]) => `${fieldLabel(mode, k)}: ${v}`).join('\n');
-      const prompt = `You are a senior international social-compliance and EHS auditor writing a Corrective Action Plan response for a garment manufacturer in Bangladesh.\nFramework: ${MODE_STYLE[mode]}.\nWrite ONLY the "${fieldLabel(mode, key)}" section.\nNon-conformity: ${row.finding || '(not provided)'}\nBrief keywords from the user: ${seed}\n${ctx ? `Other sections already written:\n${ctx}\n` : ''}Rules: formal, humanized, specific and credible; 2 to 4 sentences; no markdown, no bullet symbols, no headings, no invented dates or names; past tense for causes and actions taken.`;
-      const t = await callGemini([{ text: prompt }]);
-      if (t) return { text: t.replace(/\*\*/g, '').trim(), engine: 'Gemini' };
-    } catch { /* fall back */ }
+  const keywords = kw.trim();
+  const ctx = Object.entries(row.f).filter(([field, value]) => value && field !== key)
+    .map(([field, value]) => `${fieldLabel(mode, field)}: ${value}`).join('\n');
+  const prompt = `Write only the "${fieldLabel(mode, key)}" section of an audit-grade CAP.\nActive framework: ${MODE_STYLE[mode]}.\nExact NC / Finding Description: ${row.finding || '(not provided)'}\nUser Keywords (must be considered, not treated as a replacement for the finding): ${keywords || '(none provided)'}\n${ctx ? `Other completed CAP sections:\n${ctx}\n` : ''}Use specific, evidence-led language tied directly to this finding. Distinguish root cause, immediate correction, preventive action, and verification as appropriate for the selected framework. Do not generate unrelated boilerplate or assert that an action is already complete unless the finding or provided context supports it. Use concise, editable language without markdown headings.`;
+  try {
+    const text = await callGemini(prompt);
+    if (text) return { text, engine: 'Gemini' };
+  } catch (error) {
+    console.error('Audit CAP AI generation failed; using the local writer.', error);
   }
-  return { text: localWrite(key, mode, kw.trim() ? kw : '', row.finding), engine: 'Smart Writer' };
+  return { text: localWrite(key, mode, keywords, row.finding), engine: 'Smart Writer' };
 };
 
 // ---------- date / text → NC rows ----------
@@ -532,25 +551,40 @@ const crudePdfText = (dataUrl: string): string => {
 };
 export const extractFromSource = async (opts: { text: string; dataUrl?: string | null }): Promise<{ items: ExtractedNc[]; engine: string; note?: string }> => {
   const { text, dataUrl } = opts;
-  if (GEMINI_KEY) {
-    try {
-      const parts: any[] = [{ text: EXTRACT_PROMPT }];
-      if (text.trim()) parts.push({ text: `AUDIT TEXT:\n${text}` });
-      else if (dataUrl) { const m = dataUrl.match(/^data:([^;]+);base64,(.*)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); }
-      const items = parseJsonList(await callGemini(parts, true));
-      if (items.length) return { items, engine: 'Gemini Vision/Text AI' };
-    } catch { /* fall back */ }
+  try {
+    const file = dataUrl?.match(/^data:([^;]+);base64,(.*)$/);
+    const prompt = `${EXTRACT_PROMPT}${text.trim() ? `\n\nAUDIT TEXT:\n${text}` : ''}`;
+    const reply = await callGemini(prompt, !text.trim() && file ? { mimeType: file[1], base64: file[2] } : undefined, 'extract_audit_cap');
+    const items = parseJsonList(reply);
+    if (items.length) return { items, engine: 'Gemini AI' };
+  } catch (error) {
+    console.error('Audit file AI extraction failed; using the local parser.', error);
   }
   let src = text;
   let note: string | undefined;
   if (!src.trim() && dataUrl) {
-    if (/^data:application\/pdf/i.test(dataUrl)) { src = crudePdfText(dataUrl); if (src.trim().length < 40) note = 'This PDF is image-based, so the offline parser cannot read it. Paste the findings text below, or set VITE_GEMINI_API_KEY to enable full OCR.'; }
-    else note = 'Photo OCR needs VITE_GEMINI_API_KEY. Paste the findings text below and the smart parser will convert it instantly.';
+    if (/^data:application\/pdf/i.test(dataUrl)) { src = crudePdfText(dataUrl); if (src.trim().length < 40) note = 'This scanned PDF could not be read by the server AI. Paste the findings text below and retry.'; }
+    else note = 'This image could not be read by the server AI. Paste the findings text below and retry.';
   }
   return { items: src.trim() ? parseFindingsText(src) : [], engine: 'Smart Parser (offline)', note };
 };
 
 const extractSpreadsheetFindings = async (file: File): Promise<{ items: ExtractedNc[]; engine: string; note?: string }> => {
+  try {
+    const dataUrl = await readDataUrl(file);
+    const encoded = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+    if (encoded) {
+      const reply = await callGemini(
+        `${EXTRACT_PROMPT}\nRead the attached spreadsheet and extract each NC, its clause, finding, severity, and any target/deadline.`,
+        { mimeType: encoded[1], base64: encoded[2] },
+        'extract_audit_cap',
+      );
+      const aiItems = parseJsonList(reply);
+      if (aiItems.length) return { items: aiItems, engine: 'Gemini Spreadsheet Extraction' };
+    }
+  } catch (error) {
+    console.error('Audit spreadsheet AI extraction failed; using the local parser.', error);
+  }
   const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
   const sheetRows = workbook.SheetNames.map(name => ({
     name,
@@ -913,7 +947,7 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
       const keywords = row.f[key] || '';
       const res = await aiWrite(key, audit.mode, keywords, row);
       setUndoMap(u => ({ ...u, [bk]: keywords })); upF(row.id, key, res.text);
-      setNote(`${fieldLabel(audit.mode, key)} written by ${res.engine}.${res.engine !== 'Gemini' && !GEMINI_KEY ? ' Add VITE_GEMINI_API_KEY for Gemini AI generation.' : ''}`);
+      setNote(`${fieldLabel(audit.mode, key)} written by ${res.engine}.`);
     } finally { setAiBusy(null); }
   };
   const aiFillAll = async (row: CapRow) => {
@@ -1131,7 +1165,7 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
               <label className={`${btnEmerald} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><UploadCloud size={13} />Upload Report / Scan<input type="file" multiple accept={AUDIT_FILE_ACCEPT} className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
               <label className={`${btnGhost} ${editable ? 'cursor-pointer' : 'pointer-events-none opacity-40'}`}><Camera size={13} />Mobile Camera Scan<input type="file" accept={AUDIT_FILE_ACCEPT} capture="environment" className="hidden" disabled={!editable} onChange={e => { void handleUpload(e.target.files, 'audit'); e.target.value = ''; }} /></label>
             </div>
-            <p className="mt-2 text-[11px] text-slate-400">JPG / PNG / PDF • max 5 MB per file • photos are auto-compressed.</p>
+            <p className="mt-2 text-[11px] text-slate-400">JPG / PNG / PDF • max 10 MB per file • photos are auto-compressed.</p>
             <div className="mt-3 flex flex-wrap gap-2">{audit.files.map(f => attChip(f, () => upAudit({ files: audit.files.filter(x => x.id !== f.id) })))}{!audit.files.length && <span className="text-xs text-slate-500">No documents uploaded.</span>}</div>
             {uploadMsg && <p className="mt-2 text-[11px] text-amber-300">{uploadMsg}</p>}
           </div>
@@ -1139,7 +1173,7 @@ const AuditFileManager: React.FC<AuditFileManagerProps> = ({ selectedUnit, unitF
           {/* AI scan → CAP */}
           <div className={`${glass} border-violet-400/20 p-4`}>
             <h3 className="mb-1 flex items-center gap-2 text-sm font-bold text-white"><ScanLine size={15} className="text-violet-300" />✨ AI Scan-to-Editable CAP Extractor</h3>
-            <p className="mb-2 text-[11px] text-slate-400">Engine: {GEMINI_KEY ? 'Gemini Vision / Text AI (VITE_GEMINI_API_KEY detected)' : 'Instant smart parser (add VITE_GEMINI_API_KEY for photo / scanned-PDF OCR)'}</p>
+            <p className="mb-2 text-[11px] text-slate-400">Engine: server-side Gemini AI with a local parser fallback for text extraction.</p>
             {audit.files.length > 0 && (
               <select className={`${inp} mb-2`} disabled={!editable} value={scanFileId || audit.files[audit.files.length - 1].id} onChange={e => setScanFileId(e.target.value)}>
                 {audit.files.map(f => <option key={f.id} value={f.id}>Source file: {f.name}</option>)}

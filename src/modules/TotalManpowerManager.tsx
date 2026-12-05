@@ -30,6 +30,7 @@ type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 interface LineRow { id: string; floor: string; name: string; cats: Partial<Record<Cat, LineCell>>; machines?: number | null; }
 interface DayDoc {
   unit: string; date: string; summary: Record<string, SummaryCell>; lines: LineRow[];
+  machineTotal?: number;
   updatedAt?: string; updatedBy?: string; source?: string; carriedFrom?: string;
 }
 interface Calc {
@@ -253,10 +254,12 @@ const normalizeDoc = (raw: any, unit: string, date: string): DayDoc => {
   return {
     unit, date, summary, lines, updatedAt: raw?.updatedAt || undefined, updatedBy: raw?.updatedBy || undefined,
     source: raw?.source || undefined, carriedFrom: raw?.carriedFrom || undefined,
+    machineTotal: raw?.machineTotal == null ? undefined : num(raw.machineTotal),
   };
 };
 const hasData = (d: DayDoc) =>
   Object.values(d.summary).some(c => Object.values(c || {}).some(v => v !== null && v !== undefined))
+  || d.machineTotal !== undefined
   || d.lines.some(l => num(l.machines) > 0 || Object.values(l.cats).some(c => Object.values(c || {}).some(v => v !== null && v !== undefined)));
 const carryForward = (prev: DayDoc, unit: string, date: string): DayDoc => {
   const summary: Record<string, SummaryCell> = {};
@@ -277,7 +280,7 @@ const buildDaySummary = (d: DayDoc): DaySummary => {
     date: d.date, updatedAt: d.updatedAt || new Date().toISOString(),
     budget: t.grand.budget, onRoll: t.grand.onRoll, toBePresent: t.grand.toBePresent, present: t.grand.present,
     absent: t.grand.absent, leave: t.grand.leave, sick: t.grand.sick, gap: t.grand.gap,
-    machines: d.lines.reduce((a, l) => a + num(l.machines), 0), groups,
+    machines: d.machineTotal ?? d.lines.reduce((a, l) => a + num(l.machines), 0), groups,
     lines: d.lines.map(l => { const x = lineTotal(l); return { name: l.name, present: x.total, budget: x.budget }; }),
   };
 };
@@ -392,7 +395,7 @@ const periodCaption = (date: string, period: Period) => {
 
 // ---------- HRMS Excel / CSV extraction (in-memory only) ----------
 interface ParsedLine { name: string; floor?: string; cats: Partial<Record<Cat, LineCell>>; machines?: number; }
-interface ParseResult { summary: Record<string, SummaryCell>; lines: Map<string, ParsedLine>; }
+interface ParseResult { summary: Record<string, SummaryCell>; lines: Map<string, ParsedLine>; machineTotal?: number; }
 const isNumeric = (v: unknown) => (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' && /^\s*-?[\d,]+(\.\d+)?\s*$/.test(v));
 const metricOf = (cell: unknown): string | null => {
   const raw = String(cell ?? '');
@@ -430,10 +433,22 @@ const SECTION_PREFIX: [SectionId, RegExp][] = [
   ['SEWING', /^sewing\b/], ['CUTTING', /^cutting\b/], ['FINISHING', /^finishing\b/], ['QUALITY', /^(quality|qa|qc)\b/], ['HR_OTHERS', /^hr( and)? others\b/],
 ];
 const sectionOf = (s: string): SectionId | null => SECTION_FULL.find(([, rx]) => rx.test(s))?.[0] || null;
+const workstationStarts = (rows: unknown[][], headerRow: number): Partial<Record<Cat, number>> => {
+  const starts: Partial<Record<Cat, number>> = {};
+  for (let r = headerRow; r >= Math.max(0, headerRow - 4); r -= 1) {
+    (rows[r] || []).forEach((value, column) => {
+      const cat = catOf(value);
+      if (cat && starts[cat] === undefined) starts[cat] = column;
+    });
+  }
+  const defaults: Record<Cat, number> = { operator: 2, asstOperator: 11, ironman: 22, inputman: 31 };
+  (Object.keys(defaults) as Cat[]).forEach(cat => { if (starts[cat] === undefined) starts[cat] = defaults[cat]; });
+  return starts;
+};
 const matchDesignation = (section: SectionId | null, label: string): RowDef | null => {
   const s = norm(label);
   if (!s || /total|grand/.test(s)) return null;
-  if (section === 'HR_OTHERS' && s === 'others') return ROW_DEFS.find(d => d.key === 'hr_others') || null;
+  if ((section === 'HR_OTHERS' && s === 'others') || /^(hr|human resources?) others$/.test(s)) return ROW_DEFS.find(d => d.key === 'hr_others') || null;
   const tryIn = (sec: SectionId, text: string) => INPUT_DEFS.find(d => d.section === sec && d.match?.test(text)) || null;
   if (section) { const hit = tryIn(section, s); if (hit) return hit; }
   for (const [sec, rx] of SECTION_PREFIX) {
@@ -450,6 +465,9 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     const metrics = header.map(metricOf);
     if (metrics.filter(Boolean).length < 2) { r += 1; continue; }
     const above = (rows[r - 1] || []) as unknown[];
+    const groupStarts = workstationStarts(rows, r);
+    const hasWorkstationGroups = rows.slice(Math.max(0, r - 4), r + 1)
+      .some(row => row.filter(value => catOf(value)).length >= 2);
     const cats: (Cat | null)[] = [];
     let carry: Cat | null = null;
     for (let c = 0; c < Math.max(header.length, above.length); c++) {
@@ -463,9 +481,11 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     let i = r + 1;
     for (; i < rows.length; i++) {
       const row = (rows[i] || []) as unknown[];
-      const runningMachineTotal = row.some(value => /total running machine/i.test(String(value ?? '')))
-        ? row.find(value => isNumeric(value) && num(value) > 0)
+      const machineLabelColumn = row.findIndex(value => /total running machine/i.test(String(value ?? '')));
+      const runningMachineTotal = machineLabelColumn >= 0
+        ? row.slice(machineLabelColumn + 1).find(value => isNumeric(value) && num(value) >= 0)
         : undefined;
+      if (runningMachineTotal !== undefined) result.machineTotal = Math.round(num(runningMachineTotal));
       const hasNums = metrics.some((m, c) => m && isNumeric(row[c])) || runningMachineTotal !== undefined;
       if (!hasNums && row.map(metricOf).filter(Boolean).length >= 2) break;
       const texts = row.slice(0, 4).map((v, c) => ({ c, s: String(v ?? '').trim() })).filter(t => t.s && !isNumeric(t.s) && !metrics[t.c]);
@@ -475,7 +495,7 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
       const floorMatch = joined.match(/\b(unit|floor)\s*0*(\d{1,2})\b/);
       if (floorMatch && !lineMatch) floor = `${floorMatch[1] === 'unit' ? 'Unit' : 'Floor'} ${pad(Number(floorMatch[2]))}`;
       if (!hasNums) { const sec = sectionOf(joined); if (sec) section = sec; continue; }
-      if (lineMatch && (wide || !matchDesignation(section, joined))) {
+      if (lineMatch && (wide || hasWorkstationGroups || !matchDesignation(section, joined))) {
         const name = `Line-${Number(lineMatch[1])}`;
         const rowFloor = floorMatch ? `${floorMatch[1] === 'unit' ? 'Unit' : 'Floor'} ${pad(Number(floorMatch[2]))}` : floor;
         const entry = result.lines.get(lineKey(name)) || { name, cats: {} };
@@ -483,8 +503,19 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
         const fallbackCat = catOf(joined.replace(/\b(?:line|ln)\s*\d+\b/, '')) || 'operator';
         const metricColumnCount = metrics.filter(m => m && m !== 'machines').length;
         if (runningMachineTotal !== undefined && entry.machines === undefined) entry.machines = Math.round(num(runningMachineTotal));
+        if (hasWorkstationGroups) {
+          (Object.entries(groupStarts) as [Cat, number][]).forEach(([cat, start]) => {
+            const cell = { ...(entry.cats[cat] || {}) };
+            (['budget', 'onRoll', 'present', 'gatePass'] as LineMetric[]).forEach((metric, offset) => {
+              const value = row[start + offset];
+              if (isNumeric(value)) cell[metric] = Math.round(num(value));
+            });
+            if (Object.keys(cell).length) entry.cats[cat] = cell;
+          });
+        }
         metrics.forEach((m, c) => {
           if (!m || !isNumeric(row[c])) return;
+          if (wide || hasWorkstationGroups) return;
           const v = Math.round(num(row[c]));
           if (m === 'machines') { entry.machines = v; return; }
           if (!['budget', 'onRoll', 'present', 'gatePass'].includes(m)) return;
@@ -1094,7 +1125,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
   const setLineField = (id: string, field: 'floor' | 'name', v: string) =>
     mutate(d => ({ ...d, lines: d.lines.map(l => (l.id === id ? { ...l, [field]: v } : l)) }));
   const setMachines = (id: string, v: number | null) =>
-    mutate(d => ({ ...d, lines: d.lines.map(l => (l.id === id ? { ...l, machines: v } : l)) }));
+    mutate(d => ({ ...d, machineTotal: undefined, lines: d.lines.map(l => (l.id === id ? { ...l, machines: v } : l)) }));
   const nextLineName = (lines: LineRow[]) => {
     const nums = lines.map(l => Number(lineKey(l.name).match(/(\d+)/)?.[1] || 0));
     return `Line-${Math.max(0, ...nums) + 1}`;
@@ -1212,7 +1243,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
           CATS.forEach(c => { const pc = p.cats[c.id]; if (pc) line!.cats[c.id] = { ...(line!.cats[c.id] || {}), ...pc }; });
           if (p.machines !== undefined) line.machines = p.machines;
         });
-        return { ...d, summary, lines, source: 'hrms-excel' };
+        return { ...d, summary, lines, machineTotal: result.machineTotal, source: 'hrms-excel' };
       });
       setNotice({ tone: 'ok', text: `Extracted ${s} designation row(s) and ${l} sewing line(s) from "${file.name}" in browser memory. Only the numbers were kept — the file itself was not uploaded or stored.` });
     } catch (error) {
@@ -1303,7 +1334,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
     ];
     doc.lines.forEach(l => aoa.push([l.floor, l.name, ...lineValues(l.cats, num(l.machines))]));
     const totalCats = Object.fromEntries(CATS.map(c => [c.id, sumLineCells(doc.lines.map(l => l.cats[c.id]))])) as Partial<Record<Cat, LineCell>>;
-    aoa.push(['TOTAL', '', ...lineValues(totalCats, doc.lines.reduce((a, l) => a + num(l.machines), 0))]);
+    aoa.push(['TOTAL', '', ...lineValues(totalCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0))]);
     return aoa;
   };
   const kpiAoa = (): (string | number)[][] => [
@@ -1614,7 +1645,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                 })}
                 {(() => {
                   const tCats = Object.fromEntries(CATS.map(c => [c.id, sumLineCells(doc.lines.map(l => l.cats[c.id]))])) as Partial<Record<Cat, LineCell>>;
-                  const vals = lineValues(tCats, doc.lines.reduce((a, l) => a + num(l.machines), 0));
+                  const vals = lineValues(tCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0));
                   return (
                     <tr className="bg-gradient-to-r from-emerald-500/25 to-cyan-500/15 font-extrabold text-white">
                       <td className="sticky left-0 z-10 bg-emerald-900 px-2 py-2">ALL</td>

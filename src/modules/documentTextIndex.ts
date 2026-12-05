@@ -144,6 +144,42 @@ export const extractReadableFileText = async (file: File): Promise<string> => {
   return '';
 };
 
+export const extractIndexedFileText = async (file: File): Promise<string> => {
+  const localText = await extractReadableFileText(file);
+  const needsVisionExtraction = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  if (!needsVisionExtraction) return localText;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read the selected document.'));
+    reader.onerror = () => reject(reader.error || new Error('Could not read the selected document.'));
+    reader.readAsDataURL(file);
+  });
+  const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+  if (!match) return localText;
+  try {
+    const response = await fetch('/api/gemini-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        task: 'extract_document_text',
+        prompt: 'Extract all readable text from this policy, SOP, certificate, license, or legal notice. Preserve clause numbers, names, dates, and headings. Return only the extracted text.',
+        fileBase64: match[2],
+        mimeType: match[1],
+      }),
+    });
+    if (!response.ok) throw new Error(`Document text extraction failed (${response.status}).`);
+    const payload = await response.json() as { reply?: string };
+    const text = String(payload.reply || '').trim();
+    return (text || localText).slice(0, MAX_INDEXED_TEXT);
+  } catch (error) {
+    if (localText.length >= 40) {
+      console.warn('AI text extraction failed; using text extracted locally from the file.', error);
+      return localText;
+    }
+    throw error;
+  }
+};
+
 export const documentSearchMetadata = (extractedText: string) => ({
   extractedText: extractedText.slice(0, MAX_METADATA_TEXT),
   indexedAt: new Date().toISOString(),

@@ -35,10 +35,6 @@ const HISTORY_KEY = 'regulatory_notification_history';
 const HISTORY_ID = 'bd-national-and-international';
 const COLLECTION = 'regulatory_notification_history';
 const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const GEMINI_KEY: string | undefined = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
-const GEMINI_URL = (key: string) =>
-  `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
-
 const SOURCES: Source[] = [
   { id: 'doe', name: 'Bangladesh DoE', url: 'https://doe.gov.bd/site/view/notices' },
   { id: 'dife', name: 'Bangladesh DIFE', url: 'https://dife.gov.bd/site/view/notices' },
@@ -93,35 +89,37 @@ const directSourceCheck = async (source: Source, previous?: SourceSummary): Prom
 };
 
 const summarizeWithGemini = async (lastCheckedAt: string, previousSummaries: SourceSummary[]): Promise<SourceSummary[]> => {
-  if (!GEMINI_KEY) {
-    return Promise.all(SOURCES.map(source => directSourceCheck(source, previousSummaries.find(item => item.id === source.id))));
+  const captures = await Promise.all(SOURCES.map(source =>
+    directSourceCheck(source, previousSummaries.find(item => item.id === source.id))));
+  try {
+    const response = await fetch('/api/gemini-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        task: 'regulatory_update_summary',
+        systemInstruction: 'Summarize only the supplied public-source capture results. Do not infer a regulation or legal obligation that is not present in the supplied evidence.',
+        prompt: `Compare the supplied official-source capture statuses with the previous capture since ${lastCheckedAt || 'the previous 24 hours'}. Return ONLY a JSON array with one item per source using id, status ("updated", "unchanged", or "unavailable"), and a concise summary. Treat unavailable captures as unavailable. Do not provide legal advice.\n${JSON.stringify(captures)}`,
+      }),
+    });
+    if (!response.ok) throw new Error(`Server-side regulatory AI is unavailable (${response.status}).`);
+    const body = await response.json() as { reply?: string };
+    const parsed = JSON.parse(String(body.reply || '').replace(/```json|```/g, '').trim());
+    if (!Array.isArray(parsed)) throw new Error('The server returned an invalid regulatory summary.');
+    const byId = new Map(parsed.map(item => [String(item.id || ''), item]));
+    return SOURCES.map(source => {
+      const item = byId.get(source.id);
+      const validStatus = item?.status === 'updated' || item?.status === 'unchanged' || item?.status === 'unavailable';
+      const summary = String(item?.summary || '').replace(/\s+/g, ' ').trim();
+      return {
+        ...source,
+        status: validStatus ? item.status : captures.find(capture => capture.id === source.id)?.status || 'unavailable',
+        summary: summary || 'This official source could not be verified during the current check.',
+      };
+    });
+  } catch (error) {
+    console.warn('Server-side regulatory AI failed; using direct source comparisons.', error);
+    return captures;
   }
-  const prompt = `Review the official public sources below for newly published or effective regulatory, restricted-substance, MRSL/RSL, or portal-guidance changes since ${lastCheckedAt || 'the previous 24 hours'}. Return one JSON array item per source with keys id, status ("updated", "unchanged", or "unavailable"), and summary. Each summary must be 2 concise sentences, cite only facts found at that source, and include the relevant update date/version when visible. If a source cannot be verified or has no dated update information, say so explicitly and use status "unavailable"; do not infer that nothing changed. Do not provide legal advice.\n${SOURCES.map(source => `${source.id} | ${source.name} | ${source.url}`).join('\n')}`;
-  const response = await fetch(GEMINI_URL(GEMINI_KEY), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      tools: [{ url_context: {} }],
-      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
-    }),
-  });
-  if (!response.ok) throw new Error(`Gemini regulatory review failed (${response.status}).`);
-  const body = await response.json();
-  const content = (body.candidates?.[0]?.content?.parts || []).map((part: { text?: string }) => part.text || '').join('');
-  const parsed = JSON.parse(content.replace(/```json|```/g, '').trim());
-  if (!Array.isArray(parsed)) throw new Error('Gemini returned an invalid regulatory summary.');
-  const byId = new Map(parsed.map(item => [String(item.id || ''), item]));
-  return SOURCES.map(source => {
-    const item = byId.get(source.id);
-    const validStatus = item?.status === 'updated' || item?.status === 'unchanged' || item?.status === 'unavailable';
-    const summary = String(item?.summary || '').replace(/\s+/g, ' ').trim();
-    return {
-      ...source,
-      status: validStatus ? item.status : 'unavailable',
-      summary: summary || 'This official source could not be verified during the current check.',
-    };
-  });
 };
 
 const isDue = (checkedAt: string): boolean => {
