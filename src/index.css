@@ -47,3 +47,214 @@ textarea {
   resize: vertical;
   overflow-wrap: anywhere;
 }
+
+/* Midnight Pro is intentionally scoped so all existing light presets stay untouched. */
+[data-theme="midnight-dark"] {
+  color-scheme: dark;
+  color: #f1f5f9;
+  background-color: #090f1e;
+}
+
+[data-theme="midnight-dark"] :is(
+  .bg-white,
+  .bg-gray-50,
+  .bg-gray-100,
+  .bg-slate-50,
+  .bg-slate-100,
+  .bg-neutral-50,
+  .bg-neutral-100,
+  .bg-zinc-50,
+  .bg-zinc-100,
+  .bg-stone-50,
+  .bg-stone-100
+) {
+  background-color: #0f172a !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-white/90"],
+  [class~="bg-white/95"],
+  [class~="bg-white/80"],
+  [class~="bg-white/75"],
+  [class~="bg-white/70"],
+  [class~="bg-white/60"],
+  [class~="bg-white/50"],
+  [class~="bg-white/40"],
+  [class~="bg-white/30"],
+  [class~="bg-white/20"],
+  [class~="bg-white/10"]
+) {
+  background-color: rgba(15, 23, 42, 0.88) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="bg-gray-50"], [class~="bg-gray-100"],
+  [class~="bg-slate-50"], [class~="bg-slate-100"],
+  [class~="bg-neutral-50"], [class~="bg-neutral-100"],
+  [class~="bg-zinc-50"], [class~="bg-zinc-100"],
+  [class~="bg-stone-50"], [class~="bg-stone-100"],
+  [class~="bg-red-50"], [class~="bg-red-100"],
+  [class~="bg-orange-50"], [class~="bg-orange-100"],
+  [class~="bg-amber-50"], [class~="bg-amber-100"],
+  [class~="bg-yellow-50"], [class~="bg-yellow-100"],
+  [class~="bg-lime-50"], [class~="bg-lime-100"],
+  [class~="bg-green-50"], [class~="bg-green-100"],
+  [class~="bg-emerald-50"], [class~="bg-emerald-100"],
+  [class~="bg-teal-50"], [class~="bg-teal-100"],
+  [class~="bg-cyan-50"], [class~="bg-cyan-100"],
+  [class~="bg-sky-50"], [class~="bg-sky-100"],
+  [class~="bg-blue-50"], [class~="bg-blue-100"],
+  [class~="bg-indigo-50"], [class~="bg-indigo-100"],
+  [class~="bg-violet-50"], [class~="bg-violet-100"],
+  [class~="bg-purple-50"], [class~="bg-purple-100"],
+  [class~="bg-fuchsia-50"], [class~="bg-fuchsia-100"],
+  [class~="bg-pink-50"], [class~="bg-pink-100"],
+  [class~="bg-rose-50"], [class~="bg-rose-100"]
+) {
+  background-color: #0f172a !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="from-emerald-50"], [class~="from-emerald-50/70"], [class~="from-emerald-100"],
+  [class~="from-slate-50"], [class~="from-slate-100"], [class~="from-teal-50"]
+) {
+  --tw-gradient-from: #0f172a !important;
+  --tw-gradient-to: rgb(15 23 42 / 0) !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="via-white"], [class~="via-sky-50"]
+) {
+  --tw-gradient-via: #0f172a !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class~="to-white"], [class~="to-sky-50"], [class~="to-cyan-50/50"],
+  [class~="to-emerald-50"], [class~="to-emerald-50/50"],
+  [class~="to-slate-200"], [class~="to-indigo-50"]
+) {
+  --tw-gradient-to: #0f172a !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  .text-gray-900,
+  .text-gray-800,
+  .text-gray-700,
+  .text-gray-600,
+  .text-gray-950,
+  .text-slate-900,
+  .text-slate-800,
+  .text-slate-700,
+  .text-slate-950,
+  .text-neutral-900,
+  .text-neutral-800,
+  .text-neutral-700,
+  .text-neutral-950,
+  .text-zinc-900,
+  .text-zinc-800,
+  .text-zinc-700,
+  .text-zinc-950,
+  .text-stone-900,
+  .text-stone-800,
+  .text-stone-700,
+  .text-stone-950,
+  .text-black
+) {
+  color: #f1f5f9 !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  .text-gray-500,
+  .text-gray-400,
+  .text-slate-600,
+  .text-slate-500,
+  .text-neutral-600,
+  .text-neutral-500
+) {
+  color: #94a3b8 !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-red-7"], [class*="text-red-8"], [class*="text-red-9"],
+  [class*="text-rose-7"], [class*="text-rose-8"], [class*="text-rose-9"]
+) {
+  color: #fda4af !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-orange-7"], [class*="text-orange-8"], [class*="text-orange-9"],
+  [class*="text-amber-7"], [class*="text-amber-8"], [class*="text-amber-9"],
+  [class*="text-yellow-7"], [class*="text-yellow-8"], [class*="text-yellow-9"]
+) {
+  color: #fcd34d !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-lime-7"], [class*="text-lime-8"], [class*="text-lime-9"],
+  [class*="text-green-7"], [class*="text-green-8"], [class*="text-green-9"],
+  [class*="text-emerald-7"], [class*="text-emerald-8"], [class*="text-emerald-9"]
+) {
+  color: #6ee7b7 !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-teal-7"], [class*="text-teal-8"], [class*="text-teal-9"],
+  [class*="text-cyan-7"], [class*="text-cyan-8"], [class*="text-cyan-9"],
+  [class*="text-sky-7"], [class*="text-sky-8"], [class*="text-sky-9"],
+  [class*="text-blue-7"], [class*="text-blue-8"], [class*="text-blue-9"],
+  [class*="text-indigo-7"], [class*="text-indigo-8"], [class*="text-indigo-9"]
+) {
+  color: #7dd3fc !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  [class*="text-violet-7"], [class*="text-violet-8"], [class*="text-violet-9"],
+  [class*="text-purple-7"], [class*="text-purple-8"], [class*="text-purple-9"],
+  [class*="text-fuchsia-7"], [class*="text-fuchsia-8"], [class*="text-fuchsia-9"],
+  [class*="text-pink-7"], [class*="text-pink-8"], [class*="text-pink-9"]
+) {
+  color: #c4b5fd !important;
+}
+
+[data-theme="midnight-dark"] :is(
+  .border-gray-100,
+  .border-gray-200,
+  .border-gray-300,
+  .border-slate-100,
+  .border-slate-200,
+  .border-slate-300,
+  .border-neutral-100,
+  .border-neutral-200,
+  .border-neutral-300,
+  .divide-gray-100,
+  .divide-gray-200,
+  .divide-slate-100,
+  .divide-slate-200
+) {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+[data-theme="midnight-dark"] input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="range"]),
+[data-theme="midnight-dark"] select,
+[data-theme="midnight-dark"] textarea {
+  color: #f1f5f9;
+  background-color: #0f172a;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="midnight-dark"] input::placeholder,
+[data-theme="midnight-dark"] textarea::placeholder {
+  color: #94a3b8;
+}
+
+[data-theme="midnight-dark"] option {
+  color: #f1f5f9;
+  background-color: #0f172a;
+}
+
+[data-theme="midnight-dark"] [class*="hover:bg-white"]:hover,
+[data-theme="midnight-dark"] [class*="hover:bg-gray-"]:hover,
+[data-theme="midnight-dark"] [class*="hover:bg-slate-"]:hover,
+[data-theme="midnight-dark"] [class*="hover:bg-neutral-"]:hover {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}

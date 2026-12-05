@@ -605,6 +605,9 @@ const fmt = (v: number, d = 2): string => v.toLocaleString('en-US', { minimumFra
 const safeParse = (s: string | null): any => { if (!s) return null; try { return JSON.parse(s); } catch { return null; } };
 const ssGet = (k: string): string | null => { try { return sessionStorage.getItem(k); } catch { return null; } };
 const ssSet = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch {} };
+const GEMINI_VOICE_KEY: string | undefined = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
+const GEMINI_VOICE_URL = (key: string) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
 
 interface SavedWorkspaceRecord {
   id?: string;
@@ -3955,6 +3958,12 @@ const App: React.FC = () => {
     }
   };
 
+  const scheduleRecognitionRestart = () => {
+    if (!liveConversationRef.current) return;
+    if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 300);
+  };
+
   const speakAnswer = (text: string) => {
     if (voiceMuted || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
@@ -3964,11 +3973,8 @@ const App: React.FC = () => {
       const banglaVoice = window.speechSynthesis.getVoices().find(voice => voice.lang.toLowerCase() === 'bn-bd');
       if (banglaVoice) utterance.voice = banglaVoice;
     }
-    utterance.onend = () => {
-      if (liveConversationRef.current) {
-        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 350);
-      }
-    };
+    utterance.onend = scheduleRecognitionRestart;
+    utterance.onerror = scheduleRecognitionRestart;
     window.speechSynthesis.speak(utterance);
   };
 
@@ -3977,40 +3983,161 @@ const App: React.FC = () => {
     if (!query) return;
     voiceProcessingRef.current = true;
     setVoiceError('');
-    const previousTurns = voiceConversationRef.current.slice(-4);
+    const previousTurns = voiceConversationRef.current.slice(-6);
     const isFollowUp = /^(and|also|what about|how about|এর|আর|ওটা|ওটার|সেটা|সেটার|তাহলে)\b/i.test(query)
       || query.split(/\s+/).length <= 3;
     const priorQuestion = previousTurns[previousTurns.length - 1]?.question;
     const searchQuery = isFollowUp && priorQuestion ? `${priorQuestion} ${query}` : query;
     try {
-      const records = await loadSearchRecords();
+      let records: SavedWorkspaceRecord[] = [];
+      try {
+        records = await loadSearchRecords();
+      } catch (error) {
+        console.error('Could not load saved records for the voice assistant.', error);
+      }
       const permittedRecords = records.filter(record => {
         const moduleId = routeForRecord(record);
         return Boolean(moduleId) && canAccessModule(moduleId);
       });
-      const answer = answerFromSavedRecords(searchQuery, permittedRecords, factory, year);
-      if (!answer) {
-        const notFound = `I couldn't find a matching saved record for "${query}" in ${factory} • ${year}.`;
-        setVoiceAnswer({ answer: notFound, terms: [] });
-        const turns = [...voiceConversationRef.current, { question: query, answer: notFound }].slice(-4);
-        voiceConversationRef.current = turns;
-        setVoiceConversationTurns(turns);
-        speakAnswer(notFound);
-        return;
+      const voiceUnits = factory === GROUP_UNIT
+        ? (canViewAllTenUnits ? FACTORIES : userAllowedFactories)
+        : [factory];
+      const scopedRecords = permittedRecords.filter(record => voiceUnits.includes(String(record.unit || '')));
+      const hasManpowerAccess = canAccessModule('hr_total_manpower');
+      const liveManpower = hasManpowerAccess ? await Promise.all(voiceUnits.map(async unit => {
+        const key = `hr_manpower_latest_${unit}`;
+        let latest = null;
+        try {
+          latest = safeParse(localStorage.getItem(key));
+        } catch (error) {
+          console.warn(`Could not read local live manpower for ${unit}.`, error);
+        }
+        try {
+          const remote = await restGet(`hr_manpower/${unit}_latest`);
+          if (remote?.date && (!latest?.date || String(remote.date) > String(latest.date)
+            || (String(remote.date) === String(latest.date)
+              && String(remote.updatedAt || '') > String(latest.updatedAt || '')))) {
+            latest = remote;
+            try {
+              localStorage.setItem(key, JSON.stringify(remote));
+            } catch (error) {
+              console.warn(`Could not cache live manpower for ${unit}.`, error);
+            }
+          }
+        } catch (error) {
+          console.warn(`Could not refresh live manpower for ${unit}; using the local latest record.`, error);
+        }
+        return latest ? { unit, ...latest } : null;
+      })) : [];
+      const compactRecords = (predicate: (record: SavedWorkspaceRecord) => boolean, limit = 20) =>
+        scopedRecords.filter(predicate).slice(0, limit).map(record => {
+          const data = record.data ?? record.config ?? record.rows ?? {};
+          const serialized = JSON.stringify(data);
+          return {
+            unit: record.unit,
+            year: record.year,
+            moduleId: record.moduleId,
+            subModule: record.subModule,
+            data: serialized.length > 1800 ? `${serialized.slice(0, 1800)}…` : data,
+          };
+        });
+      const voiceSnapshot = {
+        selectedUnit: factory,
+        selectedYear: year,
+        liveManpower: liveManpower.filter(Boolean),
+        inventoryAndShipmentProduction: compactRecords(record =>
+          /inventory|shipment|production|prod_ops/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
+        baselinesAndKpis: compactRecords(record =>
+          /baseline|kpi/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
+        licensesAndCalendar: compactRecords(record =>
+          /license|permit|legal|calendar/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''}`)),
+        indexedPoliciesAndSops: compactRecords(record =>
+          /document|policy|sop/i.test(`${record.moduleId || ''} ${record.subModule || ''} ${record.id || ''} ${record.category || ''}`), 30),
+      };
+      const greeting = /^(hi|hello|hey|good morning|good afternoon|good evening|who are you|তুমি কে|আপনি কে|তুমি কেমন আছো|আপনি কেমন আছেন|কেমন আছো|কেমন আছেন)[!?।\s]*$/i.test(query);
+      const manpowerQuestion = /(manpower|head ?count|attendance|present staff|আজকের জনবল|জনবল|উপস্থিত|কর্মী সংখ্যা|কতজন|কত জন)/i.test(query);
+      let answerText = '';
+      let geminiFailure = '';
+      if (GEMINI_VOICE_KEY) {
+        try {
+          const history = previousTurns.flatMap(turn => [
+            { role: 'user', parts: [{ text: turn.question }] },
+            { role: 'model', parts: [{ text: turn.answer }] },
+          ]);
+          const languageName = voiceLanguage === 'bn-BD' ? 'Bangla (বাংলা)' : 'English';
+          const response = await fetch(GEMINI_VOICE_URL(GEMINI_VOICE_KEY), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: `You are the warm, natural Epyllion Sustainability & ESG Portal AI Assistant. Converse fluently and naturally in ${languageName}, matching the selected voice language. For greetings and identity questions, introduce yourself warmly and offer help with production, energy, GHG, live manpower, license expiry, and policy documents. Use the supplied portal snapshot and conversation history for factual answers; never invent missing values, dates, or documents. For an unavailable fact, say clearly that it is not in the supplied portal data. Be concise, helpful, and conversational, not robotic.` }],
+              },
+              contents: [
+                ...history,
+                { role: 'user', parts: [{ text: `User question: ${query}\n\nLive structured portal snapshot:\n${JSON.stringify(voiceSnapshot)}` }] },
+              ],
+              generationConfig: { temperature: 0.7, maxOutputTokens: 700 },
+            }),
+          });
+          if (!response.ok) throw new Error(`Gemini request failed: ${response.status}`);
+          const payload = await response.json();
+          answerText = (payload.candidates?.[0]?.content?.parts || [])
+            .map((part: { text?: string }) => part.text || '').join('').trim();
+          if (!answerText) throw new Error('Gemini returned an empty voice response.');
+        } catch (error) {
+          geminiFailure = error instanceof Error ? error.message : String(error);
+          console.error('Gemini voice response failed; using the local assistant fallback.', error);
+        }
       }
-      setVoiceAnswer(answer);
-      const turns = [...voiceConversationRef.current, { question: query, answer: answer.answer }].slice(-4);
+      if (!answerText && greeting) {
+        answerText = voiceLanguage === 'bn-BD'
+          ? 'আমি ভালো আছি, ধন্যবাদ! আমি Epyllion Sustainability & ESG Portal-এর এআই অ্যাসিস্ট্যান্ট। আমি আপনার পোর্টালের ইউনিটগুলোর প্রোডাকশন, এনার্জি, GHG, আজকের লাইভ ম্যানপাওয়ার, লাইসেন্সের মেয়াদ ও পলিসি ডকুমেন্টের তথ্য দিয়ে সাহায্য করতে পারি—আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?'
+          : "I'm doing well, thank you! I'm the Epyllion Sustainability & ESG Portal AI Assistant. I can help with production, energy, GHG, today's live manpower, license expiry, and policy documents across your portal units. How can I help you today?";
+      }
+      if (!answerText && manpowerQuestion) {
+        const latest = voiceSnapshot.liveManpower as Array<Record<string, any>>;
+        if (latest.length) {
+          const total = latest.reduce((sum, item) => ({
+            budget: sum.budget + Number(item.budget || 0),
+            onRoll: sum.onRoll + Number(item.onRoll || 0),
+            present: sum.present + Number(item.present || 0),
+            absent: sum.absent + Number(item.absent || 0),
+            leave: sum.leave + Number(item.leave || 0) + Number(item.sick || 0),
+          }), { budget: 0, onRoll: 0, present: 0, absent: 0, leave: 0 });
+          const date = latest.map(item => String(item.date || '')).filter(Boolean).sort().pop() || 'তারিখ অনুপলব্ধ';
+          answerText = voiceLanguage === 'bn-BD'
+            ? `${factory === GROUP_UNIT ? 'Epyllion Group-এর' : `${factory}-এর`} সর্বশেষ লাইভ ম্যানপাওয়ার (${date}): বাজেট ${total.budget.toLocaleString()}, অন-রোল ${total.onRoll.toLocaleString()}, উপস্থিত ${total.present.toLocaleString()}, অনুপস্থিত ${total.absent.toLocaleString()}, ছুটি ${total.leave.toLocaleString()}।`
+            : `${factory === GROUP_UNIT ? 'Epyllion Group' : factory} latest live manpower (${date}): budget ${total.budget.toLocaleString()}, on roll ${total.onRoll.toLocaleString()}, present ${total.present.toLocaleString()}, absent ${total.absent.toLocaleString()}, and leave ${total.leave.toLocaleString()}.`;
+        } else {
+          answerText = voiceLanguage === 'bn-BD'
+            ? (hasManpowerAccess
+              ? `${factory}-এর জন্য কোনো সর্বশেষ HR লাইভ ম্যানপাওয়ার রেকর্ড পাওয়া যায়নি।`
+              : 'আপনার বর্তমান অ্যাক্সেসে লাইভ HR ম্যানপাওয়ার তথ্য পাওয়া যাচ্ছে না।')
+            : (hasManpowerAccess
+              ? `There is no latest live HR manpower record available for ${factory}.`
+              : 'Live HR manpower data is not available with your current access.');
+        }
+      }
+      if (!answerText) {
+        const answer = answerFromSavedRecords(searchQuery, scopedRecords, factory, year);
+        answerText = answer
+          ? (voiceLanguage === 'bn-BD' ? answerInBangla(answer.answer) : answer.answer)
+          : voiceLanguage === 'bn-BD'
+            ? `দুঃখিত, ${factory} • ${year}-এর সংরক্ষিত পোর্টাল তথ্যে "${query}"-এর উত্তর খুঁজে পাইনি।`
+            : `I couldn't find an answer for "${query}" in the saved portal records for ${factory} • ${year}.`;
+      }
+      if (geminiFailure) setVoiceError(`Gemini is unavailable; using the local voice assistant. ${geminiFailure}`);
+      setVoiceAnswer({ answer: answerText, terms: [] });
+      const turns = [...voiceConversationRef.current, { question: query, answer: answerText }].slice(-6);
       voiceConversationRef.current = turns;
       setVoiceConversationTurns(turns);
-      speakAnswer(answer.answer);
+      speakAnswer(answerText);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setVoiceError(`Voice search failed: ${message}`);
     } finally {
       voiceProcessingRef.current = false;
-      if (liveConversationRef.current && voiceMuted) {
-        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 350);
-      }
+      scheduleRecognitionRestart();
     }
   };
 
@@ -4055,15 +4182,17 @@ const App: React.FC = () => {
     recognition.onerror = event => {
       setVoiceError(`Speech recognition error: ${event.error}.`);
       setVoiceListening(false);
-      if (event.error !== 'no-speech' && event.error !== 'aborted') {
+      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(event.error)) {
         liveConversationRef.current = false;
         setLiveConversationMode(false);
+      } else if (event.error !== 'aborted' && liveConversationRef.current) {
+        scheduleRecognitionRestart();
       }
     };
     recognition.onend = () => {
       setVoiceListening(false);
       if (liveConversationRef.current && !voiceProcessingRef.current && !window.speechSynthesis?.speaking) {
-        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 400);
+        scheduleRecognitionRestart();
       }
     };
     speechRecognition.current = recognition;
@@ -4076,9 +4205,9 @@ const App: React.FC = () => {
     }
   };
   restartRecognitionRef.current = () => {
-    if (liveConversationRef.current && !voiceListening && !voiceProcessingRef.current && !window.speechSynthesis?.speaking) {
-      beginRecognition();
-    }
+    if (!liveConversationRef.current || voiceListening || voiceProcessingRef.current) return;
+    if (window.speechSynthesis?.speaking) { scheduleRecognitionRestart(); return; }
+    beginRecognition();
   };
   const startVoiceAssistant = () => {
     if (!canUseVoiceAssistant) return;
@@ -5086,7 +5215,8 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className={`relative h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
+    <div data-theme={currentTheme === 'midnight' ? 'midnight-dark' : undefined}
+      className={`relative h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
       <div aria-hidden className="pointer-events-none absolute inset-0 z-0" style={{
         backgroundImage: isDark
           ? 'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.20), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(99,102,241,.14), transparent 60%)'
@@ -5922,11 +6052,12 @@ const App: React.FC = () => {
               if (!enabled) {
                 if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
                 speechRecognition.current?.stop();
+                window.speechSynthesis?.cancel();
                 setVoiceListening(false);
               } else if (!voiceListening) beginRecognition();
             }} className="accent-emerald-500" />
             Live Conversation Mode
-            <span className="font-normal text-slate-500">• keeps up to 4 turns in context</span>
+            <span className="font-normal text-slate-500">• keeps up to 6 turns in context</span>
           </label>
           {voiceListening && <p className="mb-2 text-[11px] text-emerald-300">Listening…</p>}
           {liveConversationMode && <p className="mb-2 text-[10px] text-slate-400">Say “Stop”, “বন্ধ করো” or “থামো” to end the conversation.</p>}

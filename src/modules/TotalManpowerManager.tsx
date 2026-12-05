@@ -95,7 +95,7 @@ const ROW_DEFS: RowDef[] = [
   R('q_mcd_qi', 'MCD QI', 'QUALITY', 'quality', /mcd/),
   R('q_size_set_qi', 'Size Set-QI + Operator', 'QUALITY', 'quality', /size/),
   R('q_subtotal', 'Auto Sub-Total (Quality)', 'QUALITY', 'quality', undefined,
-    ['q_staff', 'q_non_mgt_staff', 'q_sewing_qi', 'q_finishing_qi', 'q_cutting_qi', 'q_mcd_qi', 'q_size_set_qi']),
+    ['q_sewing_qi', 'q_finishing_qi', 'q_cutting_qi', 'q_mcd_qi', 'q_size_set_qi']),
   R('hr_others', 'HR Others', 'HR_OTHERS', 'hr', /^(hr|human|admin)/),
   R('hr_ie', 'IE', 'HR_OTHERS', 'others', /^ie\b|industrial/),
   R('hr_mcd', 'MCD', 'HR_OTHERS', 'others', /^mcd\b|merchandis/),
@@ -433,6 +433,7 @@ const sectionOf = (s: string): SectionId | null => SECTION_FULL.find(([, rx]) =>
 const matchDesignation = (section: SectionId | null, label: string): RowDef | null => {
   const s = norm(label);
   if (!s || /total|grand/.test(s)) return null;
+  if (section === 'HR_OTHERS' && s === 'others') return ROW_DEFS.find(d => d.key === 'hr_others') || null;
   const tryIn = (sec: SectionId, text: string) => INPUT_DEFS.find(d => d.section === sec && d.match?.test(text)) || null;
   if (section) { const hit = tryIn(section, s); if (hit) return hit; }
   for (const [sec, rx] of SECTION_PREFIX) {
@@ -462,7 +463,10 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     let i = r + 1;
     for (; i < rows.length; i++) {
       const row = (rows[i] || []) as unknown[];
-      const hasNums = metrics.some((m, c) => m && isNumeric(row[c]));
+      const runningMachineTotal = row.some(value => /total running machine/i.test(String(value ?? '')))
+        ? row.find(value => isNumeric(value) && num(value) > 0)
+        : undefined;
+      const hasNums = metrics.some((m, c) => m && isNumeric(row[c])) || runningMachineTotal !== undefined;
       if (!hasNums && row.map(metricOf).filter(Boolean).length >= 2) break;
       const texts = row.slice(0, 4).map((v, c) => ({ c, s: String(v ?? '').trim() })).filter(t => t.s && !isNumeric(t.s) && !metrics[t.c]);
       if (!texts.length) continue;
@@ -477,12 +481,14 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
         const entry = result.lines.get(lineKey(name)) || { name, cats: {} };
         if (rowFloor) entry.floor = rowFloor;
         const fallbackCat = catOf(joined.replace(/\b(?:line|ln)\s*\d+\b/, '')) || 'operator';
+        const metricColumnCount = metrics.filter(m => m && m !== 'machines').length;
+        if (runningMachineTotal !== undefined && entry.machines === undefined) entry.machines = Math.round(num(runningMachineTotal));
         metrics.forEach((m, c) => {
           if (!m || !isNumeric(row[c])) return;
           const v = Math.round(num(row[c]));
           if (m === 'machines') { entry.machines = v; return; }
           if (!['budget', 'onRoll', 'present', 'gatePass'].includes(m)) return;
-          const cat = wide ? cats[c] : fallbackCat;
+          const cat = cats[c] || catOf(header[c]) || (metricColumnCount === 1 ? fallbackCat : null);
           if (!cat) return;
           entry.cats[cat] = { ...(entry.cats[cat] || {}), [m]: v };
         });
