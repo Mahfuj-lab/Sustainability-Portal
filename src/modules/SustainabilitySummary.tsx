@@ -20,6 +20,8 @@ import {
   CheckCircle2, AlertTriangle, Info, Layers, Recycle, Sprout, Gauge, ClipboardCheck, HardHat, Shirt as ShirtIcon, Package, Activity,
 } from 'lucide-react';
 import { getUnitSignatoryProfiles, resolveUnitSignatoryProfile } from './SettingsPanel';
+import { loadAuditCapSummary } from './AuditFileManager';
+import type { AuditCapSummary } from './AuditFileManager';
 
 // ============================================================
 // TYPES & PROPS
@@ -1225,6 +1227,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const [mcdDocs, setMcdDocs] = useState<Record<string, any>>({});
   const [targets, setTargets] = useState<Record<string, Record<string, TargetCfg>>>({});
   const [compl, setCompl] = useState<Record<string, ComplianceUnit>>({});
+  const [auditCapByUnit, setAuditCapByUnit] = useState<Record<string, AuditCapSummary | null>>({});
   const [factors, setFactors] = useState<Factors>(DEFAULT_FACTORS);
   const [ncv, setNcv] = useState<Factors>(DEFAULT_NCV);
   const [params, setParamsState] = useState<Params>(() => ({ ...DEFAULT_PARAMS, ...(readLS('sus_summary_params_v1') || {}) }));
@@ -1243,6 +1246,24 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const scopeName = isGroup ? GROUP_LABEL : `${UNIT_NAMES[scope] || scope} (${scope})`;
   const period: Period = { freq, year, month, week: Math.min(week, weekFractions(year, month).length - 1), half };
   const needCompliance = dash === 'compliance' || dash === 'master';
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      const entries = await Promise.all(scopeUnits.map(async unit => [
+        unit, await loadAuditCapSummary(restGet, unit, String(year)),
+      ] as const));
+      if (!cancelled) setAuditCapByUnit(Object.fromEntries(entries));
+    };
+    void refresh();
+    window.addEventListener('portal-audit-cap-changed', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('portal-audit-cap-changed', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [restGet, unitsKey, year]);
 
   // ---------- settings: emission factors + NCV ----------
   useEffect(() => {
@@ -1820,6 +1841,15 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
     const L = compSummary.legal;
     const ncRate = compSummary.ncOpen + compSummary.ncClosed > 0 ? pctOf(compSummary.ncClosed, compSummary.ncOpen + compSummary.ncClosed) : null;
     const pctTxt = (v: number | null) => (v === null ? 'Awaiting data' : `${fmt(v, 1)}%`);
+    const auditCaps = scopeUnits.map(unit => auditCapByUnit[unit]).filter((item): item is AuditCapSummary => !!item);
+    const auditTotalCaps = auditCaps.reduce((sum, item) => sum + item.totalCaps, 0);
+    const auditClosedCaps = auditCaps.reduce((sum, item) => sum + item.closedCaps, 0);
+    const auditOpenNcs = auditCaps.reduce((sum, item) => sum + item.openNcs, 0);
+    const auditOverdueCaps = auditCaps.reduce((sum, item) => sum + item.overdueCaps, 0);
+    const auditClosureRate = auditTotalCaps > 0 ? pctOf(auditClosedCaps, auditTotalCaps) : null;
+    const upcomingAuditCaps = auditCaps.flatMap(item => item.upcoming.map(upcoming => ({
+      ...upcoming, unit: isGroup ? item.unit : '',
+    }))).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6);
     return (
       <div className="space-y-6">
         {!compSummary.loaded && <Pending text="Loading compliance records…" />}
@@ -1853,6 +1883,25 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
             </div>
           </Section>
         </div>
+        <Section icon={<ClipboardCheck size={16} />} title="Audit & CAP Command Center"
+          sub={`${auditCaps.length} unit(s) • live from Documents → Audit File`}>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Tile label="Audits Recorded" value={fmtA(auditCaps.reduce((sum, item) => sum + item.totalAudits, 0))} icon={ClipboardCheck} color={P.cyan} />
+            <Tile label="Open Findings" value={fmtA(auditOpenNcs)} icon={AlertTriangle} color={P.amber} />
+            <Tile label="CAP Closure Rate" value={auditClosureRate === null ? '—' : fmt(auditClosureRate, 1)} unit="%" icon={CheckCircle2} color={GOOD} progress={auditClosureRate} />
+            <Tile label="Overdue CAPs" value={fmtA(auditOverdueCaps)} icon={AlertTriangle} color={BAD} />
+          </div>
+          {upcomingAuditCaps.length > 0 ? (
+            <div className="mt-4 space-y-2">
+              {upcomingAuditCaps.map(item => (
+                <div key={`${item.unit}-${item.date}-${item.label}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 px-3 py-2 text-xs">
+                  <span className="font-semibold text-gray-700">{item.unit ? `${item.unit} • ` : ''}{item.label}</span>
+                  <span className="text-gray-500">{item.date} • {item.days === 0 ? 'Due today' : `${item.days} day(s) remaining`}</span>
+                </div>
+              ))}
+            </div>
+          ) : <p className="mt-3 text-xs text-gray-500">No upcoming audit or CAP deadlines are currently recorded.</p>}
+        </Section>
         {!isGroup ? (
           <Section icon={<FileSpreadsheet size={16} />} title="Audit-Readiness Inputs" sub="Saved to esg_data/{unit}_{year}_sus_summary_audit. Fire/electrical/structural closure auto-fills from Fire & Safety rows when blank."
             badge={canEdit ? <button onClick={saveAudit} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Save {auditMsg && `• ${auditMsg}`}</button> : <Chip tone="mute">View only</Chip>}>

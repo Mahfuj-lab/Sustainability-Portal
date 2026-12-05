@@ -30,9 +30,10 @@ import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
 import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
+import { HR_KPI_OPTIONS, useHrManpowerLive } from './modules/TotalManpowerManager';
 import DocumentsModule from './modules/DocumentsModule';
 import CorporateCalendar from './modules/CorporateCalendar';
-import AuditFilePlaceholder from './modules/AuditFilePlaceholder';
+import AuditFileManager, { auditTickerMessages, loadAuditCapSummary } from './modules/AuditFileManager';
 import CustomExcelExport from './modules/CustomExcelExport';
 import { UNIT_DIRECTORY as FACTORY_DIRECTORY } from './utils/unitDirectory';
 import {
@@ -1146,10 +1147,21 @@ const answerFromSavedRecords = (
     return voiceTerms.length > 0 && voiceTerms.some(term => voiceTermMatches(text, term));
   });
   if (documentMatch) {
+    const indexedText = collectObjects(documentMatch.data ?? documentMatch)
+      .map(row => typeof row.extractedText === 'string' ? row.extractedText : '')
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    const matchIndex = indexedText
+      ? Math.max(0, voiceTerms.map(term => indexedText.toLowerCase().indexOf(term.toLowerCase())).find(index => index >= 0) ?? 0)
+      : -1;
+    const excerpt = matchIndex >= 0
+      ? `${matchIndex > 0 ? '…' : ''}${indexedText.slice(Math.max(0, matchIndex - 100), matchIndex + 260).trim()}${matchIndex + 260 < indexedText.length ? '…' : ''}`
+      : '';
     const visibleFields = numericLeaves(documentMatch.data ?? documentMatch.config ?? documentMatch).slice(0, 4)
       .map(item => `${item.key.replace(/[_\.]/g, ' ')}: ${item.value.toLocaleString()}`).join('; ');
     return {
-      answer: `${moduleDisplayName(routeForRecord(documentMatch) || String(documentMatch.moduleId || documentMatch.subModule || ''))} record for ${documentMatch.unit || 'the selected unit'} (${documentMatch.year || requestedYear}) found${visibleFields ? ` — ${visibleFields}` : '.'}`,
+      answer: `${moduleDisplayName(routeForRecord(documentMatch) || String(documentMatch.moduleId || documentMatch.subModule || ''))} record for ${documentMatch.unit || 'the selected unit'} (${documentMatch.year || requestedYear}) found${excerpt ? ` — ${excerpt}` : visibleFields ? ` — ${visibleFields}` : '.'}`,
       record: documentMatch,
       terms: searchHighlightTerms(documentMatch, query),
     };
@@ -1877,10 +1889,10 @@ const buildDashModel = (
 // ---------- Dashboard KPI catalogue (GRI / Higg FEM 4.0 / SBTi) ----------
 interface KpiOption {
   id: string; label: string; unit: string; icon: any; color: string; decimals: number;
-  group: 'Energy' | 'Emissions' | 'Water' | 'Waste' | 'Production' | 'Chemical'; standard: string;
+  group: 'Energy' | 'Emissions' | 'Water' | 'Waste' | 'Production' | 'Chemical' | 'Human Resource'; standard: string;
   better: 'up' | 'down' | 'flat'; ring?: boolean;
 }
-const KPI_GROUPS: KpiOption['group'][] = ['Energy', 'Emissions', 'Water', 'Waste', 'Production', 'Chemical'];
+const KPI_GROUPS: KpiOption['group'][] = ['Energy', 'Emissions', 'Water', 'Waste', 'Production', 'Chemical', 'Human Resource'];
 const KPI_OPTIONS: KpiOption[] = [
   { id: 'electricity', label: 'Total Purchased Electricity', unit: 'kWh', icon: Zap, color: '#f59e0b', decimals: 2, group: 'Energy', standard: 'GRI 302-1', better: 'down' },
   { id: 'ghg', label: 'Total GHG Footprint', unit: 'Ton CO₂e', icon: Cloud, color: '#e11d48', decimals: 2, group: 'Emissions', standard: 'GRI 305 • SBTi', better: 'down' },
@@ -1907,6 +1919,7 @@ const KPI_OPTIONS: KpiOption[] = [
   { id: 'chemical_zdhc_l2_pct', label: 'ZDHC Level 2 Compliance', unit: '%', icon: ShieldCheck, color: '#3b82f6', decimals: 2, group: 'Chemical', standard: 'ZDHC MRSL', better: 'up', ring: true },
   { id: 'chemical_zdhc_l3_pct', label: 'ZDHC Level 3 Compliance', unit: '%', icon: ShieldCheck, color: '#8b5cf6', decimals: 2, group: 'Chemical', standard: 'ZDHC MRSL', better: 'up', ring: true },
   { id: 'chemical_expiring', label: 'Expired / Expiring Chemicals', unit: 'chemicals', icon: AlertCircle, color: '#f97316', decimals: 0, group: 'Chemical', standard: 'ZDHC CMSIG', better: 'down' },
+  ...HR_KPI_OPTIONS,
 ];
 const CHEMICAL_KPI_IDS = new Set(['chemical_total', 'chemical_usage', 'chemical_zdhc_l1_pct', 'chemical_zdhc_l2_pct', 'chemical_zdhc_l3_pct', 'chemical_expiring']);
 const MAX_KPI_CARDS = 6;
@@ -2894,11 +2907,13 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [tickerConfig, setTickerConfig] = useState<any>(null);
   const [expiryAlerts, setExpiryAlerts] = useState<string[]>([]);
   const [processTickerAlerts, setProcessTickerAlerts] = useState<string[]>([]);
+  const [auditCapTickerAlerts, setAuditCapTickerAlerts] = useState<string[]>([]);
   const [tickerIndex, setTickerIndex] = useState(0);
   let brandLogo = '/epyllion-logo.png';
   try { brandLogo = localStorage.getItem('corporate_brand_logo') || '/epyllion-logo.png'; } catch {}
   const reporting = (model?.perUnit || []).filter(u => u.has).length;
   const groupList = FACTORIES.map(f => groupStatuses[f] || DEFAULT_STATUS);
+  const hrLive = useHrManpowerLive(isGroup ? FACTORIES : [unit], restGet);
 
   useEffect(() => {
     const readTicker = () => {
@@ -3066,6 +3081,24 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
     return () => { cancelled = true; };
   }, [tickerConfig, restGet, unit, year, isGroup, units]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const monitoredUnits = isGroup ? FACTORIES : [unit];
+    const refreshAuditSummaries = async () => {
+      const summaries = await Promise.all(monitoredUnits.map(name => loadAuditCapSummary(restGet, name, String(year))));
+      if (cancelled) return;
+      setAuditCapTickerAlerts(summaries.flatMap(summary => auditTickerMessages(summary)));
+    };
+    void refreshAuditSummaries();
+    window.addEventListener('portal-audit-cap-changed', refreshAuditSummaries);
+    window.addEventListener('storage', refreshAuditSummaries);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('portal-audit-cap-changed', refreshAuditSummaries);
+      window.removeEventListener('storage', refreshAuditSummaries);
+    };
+  }, [restGet, unit, year, isGroup]);
+
   const tickerItems = useMemo(() => {
     if (!tickerConfig?.enabled) return [];
     const enabled = (key: string) => tickerConfig.sources?.[key]?.enabled !== false;
@@ -3081,15 +3114,17 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
     }
     if (enabled('compliance')) {
       items.push(...(expiryAlerts.length ? expiryAlerts : ['No upcoming license or audit expiries found']));
+      items.push(...auditCapTickerAlerts);
     }
     if (enabled('chemical') && model?.kpi.chemical_expiring) {
       items.push(`${model.kpi.chemical_expiring} chemical SDS item(s) expired or expiring soon`);
     }
     if (tickerConfig.sources?.process_electricity?.enabled !== false) items.push(...processTickerAlerts);
+    if (tickerConfig.sources?.human_resource?.enabled !== false) items.push(...hrLive.tickerItems);
     items.push(...calendarNotifications);
     if (Array.isArray(tickerConfig.customMessages)) items.push(...tickerConfig.customMessages);
     return items.slice(0, Math.max(1, Number(tickerConfig.maxItems) || 12));
-  }, [tickerConfig, model, isGroup, unit, expiryAlerts, processTickerAlerts, calendarNotifications]);
+  }, [tickerConfig, model, isGroup, unit, expiryAlerts, processTickerAlerts, calendarNotifications, auditCapTickerAlerts, hrLive.tickerItems]);
 
   useEffect(() => {
     if (tickerConfig?.mode !== 'rotate' || tickerItems.length < 2) return;
@@ -3245,9 +3280,9 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
               const opt = KPI_OPTIONS.find(o => o.id === id) || KPI_OPTIONS[0];
               return (
                 <KpiCard key={`${id}-${year}-${unit}`} opt={opt} index={i} year={year} dark={dark}
-                  value={model?.kpi[opt.id] || 0}
+                  value={hrLive.kpi[opt.id] ?? model?.kpi[opt.id] ?? 0}
                   prev={model && model.prevHas && !CHEMICAL_KPI_IDS.has(opt.id) ? model.prevKpi[opt.id] ?? 0 : null}
-                  series={model?.monthlyKpi[opt.id] || Array(12).fill(0)} />
+                  series={hrLive.series[opt.id] || model?.monthlyKpi[opt.id] || Array(12).fill(0)} />
               );
             })}
           </div>
@@ -3541,11 +3576,20 @@ const App: React.FC = () => {
   const [highlightRequest, setHighlightRequest] = useState<{ terms: string[]; moduleId: string } | null>(null);
   const [voiceAnswer, setVoiceAnswer] = useState<{ answer: string; record?: SavedWorkspaceRecord; terms: string[] } | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
+  const [liveConversationMode, setLiveConversationMode] = useState(false);
+  const [voiceConversationTurns, setVoiceConversationTurns] = useState<Array<{ question: string; answer: string }>>([]);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceLanguage, setVoiceLanguage] = useState<'bn-BD' | 'en-US'>(() =>
     typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('bn') ? 'bn-BD' : 'en-US');
   const [voiceError, setVoiceError] = useState('');
   const speechRecognition = useRef<SpeechRecognitionLike | null>(null);
+  const liveConversationRef = useRef(false);
+  const voiceProcessingRef = useRef(false);
+  const voiceConversationRef = useRef<Array<{ question: string; answer: string }>>([]);
+  const restartRecognitionRef = useRef<() => void>(() => undefined);
+  const restartTimerRef = useRef<number | null>(null);
+  useEffect(() => { liveConversationRef.current = liveConversationMode; }, [liveConversationMode]);
+  useEffect(() => { voiceConversationRef.current = voiceConversationTurns; }, [voiceConversationTurns]);
   const [settingsStartTab, setSettingsStartTab] = useState('theme');
   const [gridSelection, setGridSelection] = useState<{ kind: 'row' | 'column'; count: number; rowCount: number } | null>(null);
   const isDataEntryPage = activeModule.startsWith('inv_') || activeModule.startsWith('fp_')
@@ -3920,45 +3964,72 @@ const App: React.FC = () => {
       const banglaVoice = window.speechSynthesis.getVoices().find(voice => voice.lang.toLowerCase() === 'bn-bd');
       if (banglaVoice) utterance.voice = banglaVoice;
     }
+    utterance.onend = () => {
+      if (liveConversationRef.current) {
+        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 350);
+      }
+    };
     window.speechSynthesis.speak(utterance);
   };
 
   const answerVoiceQuestion = async (question: string) => {
     const query = question.trim();
     if (!query) return;
+    voiceProcessingRef.current = true;
     setVoiceError('');
+    const previousTurns = voiceConversationRef.current.slice(-4);
+    const isFollowUp = /^(and|also|what about|how about|এর|আর|ওটা|ওটার|সেটা|সেটার|তাহলে)\b/i.test(query)
+      || query.split(/\s+/).length <= 3;
+    const priorQuestion = previousTurns[previousTurns.length - 1]?.question;
+    const searchQuery = isFollowUp && priorQuestion ? `${priorQuestion} ${query}` : query;
     try {
       const records = await loadSearchRecords();
       const permittedRecords = records.filter(record => {
         const moduleId = routeForRecord(record);
         return Boolean(moduleId) && canAccessModule(moduleId);
       });
-      const answer = answerFromSavedRecords(query, permittedRecords, factory, year);
+      const answer = answerFromSavedRecords(searchQuery, permittedRecords, factory, year);
       if (!answer) {
         const notFound = `I couldn't find a matching saved record for "${query}" in ${factory} • ${year}.`;
         setVoiceAnswer({ answer: notFound, terms: [] });
+        const turns = [...voiceConversationRef.current, { question: query, answer: notFound }].slice(-4);
+        voiceConversationRef.current = turns;
+        setVoiceConversationTurns(turns);
         speakAnswer(notFound);
         return;
       }
       setVoiceAnswer(answer);
+      const turns = [...voiceConversationRef.current, { question: query, answer: answer.answer }].slice(-4);
+      voiceConversationRef.current = turns;
+      setVoiceConversationTurns(turns);
       speakAnswer(answer.answer);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setVoiceError(`Voice search failed: ${message}`);
+    } finally {
+      voiceProcessingRef.current = false;
+      if (liveConversationRef.current && voiceMuted) {
+        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 350);
+      }
     }
   };
 
   const canUseGlobalSearch = isSuper || user?.searchAccess === true;
   const canUseVoiceAssistant = isSuper || user?.voiceAiAccess === true;
   const canViewAllTenUnits = isSuper || isAdmin || FACTORIES.every(unit => (user?.allowedUnits || []).includes(unit));
-  const startVoiceAssistant = () => {
-    if (!canUseVoiceAssistant) return;
-    setVoiceError('');
-    if (voiceListening) {
-      speechRecognition.current?.stop();
-      setVoiceListening(false);
-      return;
+  const stopVoiceAssistant = (closePanel = false) => {
+    liveConversationRef.current = false;
+    setLiveConversationMode(false);
+    if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
+    speechRecognition.current?.stop();
+    window.speechSynthesis?.cancel();
+    setVoiceListening(false);
+    if (closePanel) {
+      setVoiceAnswer(null);
+      setVoiceError('');
     }
+  };
+  const beginRecognition = () => {
     const speechWindow = window as Window & {
       SpeechRecognition?: SpeechRecognitionConstructor;
       webkitSpeechRecognition?: SpeechRecognitionConstructor;
@@ -3974,13 +4045,27 @@ const App: React.FC = () => {
     recognition.maxAlternatives = 1;
     recognition.onresult = event => {
       const transcript = Array.from(event.results).map(result => result[0]?.transcript || '').join(' ').trim();
-      if (transcript) void answerVoiceQuestion(transcript);
+      if (!transcript) return;
+      if (/^(stop|বন্ধ করো|বন্ধ কর|থামো)[.!?।\s]*$/i.test(transcript)) {
+        stopVoiceAssistant();
+        return;
+      }
+      void answerVoiceQuestion(transcript);
     };
     recognition.onerror = event => {
       setVoiceError(`Speech recognition error: ${event.error}.`);
       setVoiceListening(false);
+      if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        liveConversationRef.current = false;
+        setLiveConversationMode(false);
+      }
     };
-    recognition.onend = () => setVoiceListening(false);
+    recognition.onend = () => {
+      setVoiceListening(false);
+      if (liveConversationRef.current && !voiceProcessingRef.current && !window.speechSynthesis?.speaking) {
+        restartTimerRef.current = window.setTimeout(() => restartRecognitionRef.current(), 400);
+      }
+    };
     speechRecognition.current = recognition;
     setVoiceListening(true);
     try {
@@ -3989,6 +4074,24 @@ const App: React.FC = () => {
       setVoiceListening(false);
       setVoiceError(error instanceof Error ? error.message : 'Speech recognition could not start.');
     }
+  };
+  restartRecognitionRef.current = () => {
+    if (liveConversationRef.current && !voiceListening && !voiceProcessingRef.current && !window.speechSynthesis?.speaking) {
+      beginRecognition();
+    }
+  };
+  const startVoiceAssistant = () => {
+    if (!canUseVoiceAssistant) return;
+    setVoiceError('');
+    if (voiceListening) {
+      if (liveConversationRef.current) stopVoiceAssistant();
+      else {
+        speechRecognition.current?.stop();
+        setVoiceListening(false);
+      }
+      return;
+    }
+    beginRecognition();
   };
 
   const renderSearchBar = () => (
@@ -4166,12 +4269,12 @@ const App: React.FC = () => {
     if (searchRecords && !refresh) return searchRecords;
     setSearchError('');
     try {
-      const [inventory, esg, energy, production, calendar] = await Promise.all([
+      const [inventory, esg, energy, production, calendar, documentIndexes] = await Promise.all([
         restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
-        restList('portal_calendar_events'),
+        restList('portal_calendar_events'), restList('document_search_index'),
       ]);
       const records = [
-        ...inventory, ...esg,
+        ...inventory, ...esg, ...documentIndexes,
         ...energy.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'elec_solar' })),
         ...production.map(record => ({ ...record, unit: record.unit || record.factory, moduleId: record.moduleId || 'prod_ops' })),
         ...calendar.flatMap(record => {
@@ -5335,8 +5438,6 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
-              restGet={restGet}
-              restSet={restSet}
             />
           )}
 
@@ -5429,6 +5530,8 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              restGet={restGet}
+              restSet={restSet}
             />
           )}
 
@@ -5455,6 +5558,9 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              pageEditing={effectivePageEditing}
+              restGet={restGet}
+              restSet={restSet}
             />
           )}
 
@@ -5465,6 +5571,9 @@ const App: React.FC = () => {
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              pageEditing={effectivePageEditing}
+              restGet={restGet}
+              restSet={restSet}
             />
           )}
 
@@ -5480,7 +5589,16 @@ const App: React.FC = () => {
             />
           )}
 
-          {activeModule === 'doc_audit_file' && <AuditFilePlaceholder />}
+          {activeModule === 'doc_audit_file' && (
+            <AuditFileManager
+              selectedUnit={factory}
+              unitFullName={UNIT_FULL_NAMES[factory] || factory}
+              selectedYear={year.toString()}
+              userRole={effectiveModuleRole}
+              restGet={restGet}
+              restSet={restSet}
+            />
+          )}
 
           {activeModule.startsWith('doc_') && activeModule !== 'doc_calendar' && activeModule !== 'doc_audit_file' && (
             <DocumentsModule
@@ -5534,6 +5652,7 @@ const App: React.FC = () => {
               selectedUnit={factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              pageEditing={effectivePageEditing}
               restGet={restGet}
               restSet={restSet}
             />
@@ -5789,10 +5908,25 @@ const App: React.FC = () => {
         <section aria-live="polite" className="fixed bottom-5 right-5 z-[80] w-[min(92vw,420px)] rounded-2xl border border-emerald-400/25 bg-slate-950/95 p-4 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between gap-3">
             <h2 className="text-xs font-extrabold tracking-wide text-emerald-200">AI Voice Assistant</h2>
-            <button type="button" onClick={() => { setVoiceAnswer(null); setVoiceError(''); window.speechSynthesis?.cancel(); }}
+            <button type="button" onClick={() => stopVoiceAssistant(true)}
               aria-label="Close voice answer" className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"><X size={15} /></button>
           </div>
+          <label className="mb-2 flex items-center gap-2 text-[11px] font-semibold text-slate-300">
+            <input type="checkbox" checked={liveConversationMode} onChange={event => {
+              const enabled = event.target.checked;
+              liveConversationRef.current = enabled;
+              setLiveConversationMode(enabled);
+              if (!enabled) {
+                if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
+                speechRecognition.current?.stop();
+                setVoiceListening(false);
+              } else if (!voiceListening) beginRecognition();
+            }} className="accent-emerald-500" />
+            Live Conversation Mode
+            <span className="font-normal text-slate-500">• keeps up to 4 turns in context</span>
+          </label>
           {voiceListening && <p className="mb-2 text-[11px] text-emerald-300">Listening…</p>}
+          {liveConversationMode && <p className="mb-2 text-[10px] text-slate-400">Say “Stop” or “বন্ধ করো” to end the conversation.</p>}
           {voiceAnswer && <p className="text-sm leading-relaxed text-slate-100">{voiceLanguage === 'bn-BD' ? answerInBangla(voiceAnswer.answer) : voiceAnswer.answer}</p>}
           {voiceError && <p role="alert" className="mt-2 text-[11px] text-rose-300">{voiceError}</p>}
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
@@ -5812,6 +5946,8 @@ const App: React.FC = () => {
             }} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10">
               {voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}{voiceMuted ? 'Unmute' : 'Mute'}
             </button>
+            {liveConversationMode && <button type="button" onClick={() => stopVoiceAssistant()}
+              className="rounded-lg border border-rose-400/30 px-2.5 py-1.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/10">Stop conversation</button>}
             {voiceAnswer && <button type="button" disabled={voiceMuted} onClick={() => speakAnswer(voiceAnswer.answer)}
               className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-white/10 disabled:opacity-40">Replay</button>}
             {voiceAnswer?.record && <button type="button" onClick={() => {

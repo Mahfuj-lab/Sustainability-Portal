@@ -136,6 +136,10 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
         if (column && typeof column.id === 'string') options.set(column.id, { id: column.id, name: String(column.name || column.id) });
       });
     });
+    DEFAULT_PROCESSES.forEach(name => {
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      if (!options.has(id)) options.set(id, { id, name });
+    });
     return [...options.values()];
   }, [bundles, baseYear, assessYear]);
   useEffect(() => {

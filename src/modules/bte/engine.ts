@@ -56,7 +56,10 @@ export const WASTE_TYPES = ['All Waste', 'Non-Hazardous Waste', 'Hazardous Waste
 export const NONHAZ_ITEMS = ['Textile Waste / Jhut', 'Carton', 'Plastic / Poly', 'Paper', 'Metal Scrap', 'Food Waste'];
 export const HAZ_ITEMS = ['Electronics Waste (E-Waste)', 'Electrical Waste', 'Chemical Drum', 'Burn Oil / Used Oil', 'ETP Sludge'];
 export const DISPOSAL_METHODS = ['Recycled / Reused', 'Landfill', 'Incineration', 'All Disposed'];
-export const DEFAULT_PROCESSES = ['Weaving', 'Spinning', 'Dyeing', 'Washing', 'Printing', 'Cutting', 'Sewing', 'Pressing (Iron)', 'Finishing'];
+export const DEFAULT_PROCESSES = [
+  'Admin & Office', 'Canteen & Dining', 'Ground / Childcare / Medical', 'Utility', 'MCD / Store',
+  'Cutting', 'Sewing', 'Finishing', 'Packaging',
+];
 export const PLAN_STATUSES = ['Implemented', 'Partially Implemented', 'In progress', 'Continuous Practice', 'Non implemented'];
 
 export interface Selection {

@@ -21,6 +21,7 @@ export interface ProcessWiseElectricityBreakdownProps {
   selectedUnit: string;
   selectedYear: string;
   userRole?: string;
+  pageEditing?: boolean;
   restGet?: InventoryRestGet;
   restSet?: InventoryRestSet;
   [key: string]: any;
@@ -37,6 +38,7 @@ interface ProcessColumn {
 }
 
 type ValueMap = Record<string, Record<string, string>>;
+type ManualProductionMap = Record<string, { pcs: string; kg: string }>;
 
 interface LinkedData {
   pcs: number[];
@@ -542,6 +544,7 @@ export default function ProcessWiseElectricityBreakdown({
   selectedUnit,
   selectedYear,
   userRole,
+  pageEditing,
   restGet,
   restSet,
 }: ProcessWiseElectricityBreakdownProps) {
@@ -553,13 +556,13 @@ export default function ProcessWiseElectricityBreakdown({
 
   const [columns, setColumns] = useState<ProcessColumn[]>(makeDefaultColumns);
   const [values, setValues] = useState<ValueMap>({});
+  const [productionValues, setProductionValues] = useState<ManualProductionMap>({});
   const [remarks, setRemarks] = useState<Record<string, string>>({});
-  const [isEditing, setIsEditing] = useState(false);
+  const [localEditing, setLocalEditing] = useState(false);
+  const isEditing = pageEditing === undefined ? localEditing : pageEditing;
   const [isSaved, setIsSaved] = useState(false);
   const [loadedKey, setLoadedKey] = useState('');
   const [newGroup, setNewGroup] = useState<ProcessGroup>('production');
-  const [linked, setLinked] = useState<LinkedData>(emptyLinked);
-  const [linkTick, setLinkTick] = useState(0);
   const [selectedPrintProfileId, setSelectedPrintProfileId] = useState('');
   const printProfiles = getUnitSignatoryProfiles(safeUnit);
   useEffect(() => { setSelectedPrintProfileId(''); }, [safeUnit]);
@@ -570,7 +573,7 @@ export default function ProcessWiseElectricityBreakdown({
     year: safeYear,
     moduleId: 'process_electricity',
     storageKey,
-    payload: { columns, values, remarks },
+    payload: { columns, values, remarks, productionValues },
     restGet,
     restSet,
     enabled: !isViewer && isEditing,
@@ -581,7 +584,7 @@ export default function ProcessWiseElectricityBreakdown({
   useEffect(() => {
     let cancelled = false;
     setLoadedKey('');
-    setIsEditing(false);
+    setLocalEditing(false);
 
     const load = async () => {
       const parsed: any = await loadInventoryPayload({
@@ -596,6 +599,7 @@ export default function ProcessWiseElectricityBreakdown({
         const cols = sanitizeColumns(parsed?.columns);
         const nextValues: ValueMap = {};
         const nextRemarks: Record<string, string> = {};
+        const nextProductionValues: ManualProductionMap = {};
         MONTHS.forEach(m => {
           nextValues[m] = {};
           cols.forEach(c => {
@@ -603,15 +607,21 @@ export default function ProcessWiseElectricityBreakdown({
             nextValues[m][c.id] = raw === undefined || raw === null ? '' : String(raw);
           });
           nextRemarks[m] = String(parsed?.remarks?.[m] ?? '');
+          nextProductionValues[m] = {
+            pcs: String(parsed?.productionValues?.[m]?.pcs ?? ''),
+            kg: String(parsed?.productionValues?.[m]?.kg ?? ''),
+          };
         });
         setColumns(cols);
         setValues(nextValues);
         setRemarks(nextRemarks);
+        setProductionValues(nextProductionValues);
       } catch (e) {
         console.error('Failed to parse process-wise electricity data', e);
         setColumns(makeDefaultColumns());
         setValues({});
         setRemarks({});
+        setProductionValues({});
       }
       if (!cancelled) setLoadedKey(storageKey);
     };
@@ -620,63 +630,13 @@ export default function ProcessWiseElectricityBreakdown({
     return () => { cancelled = true; };
   }, [storageKey, safeUnit, safeYear, restGet]);
 
-  /* ---------------- Live link: Production + Electricity ---------------- */
-  useEffect(() => {
-    const bump = () => setLinkTick(t => t + 1);
-    window.addEventListener('inventory-data-changed', bump);
-    window.addEventListener('focus', bump);
-    return () => {
-      window.removeEventListener('inventory-data-changed', bump);
-      window.removeEventListener('focus', bump);
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadLinked = async () => {
-      // Production & Operations is stored under moduleId "prod_ops"
-      const [prod, elec] = await Promise.all([
-        fetchLinkedPayload(safeUnit, safeYear, 'prod_ops', [
-          `prod_ops_${safeUnit}_${safeYear}`,
-          `production_operations_${safeUnit}_${safeYear}`,
-          `production_${safeUnit}_${safeYear}`,
-        ], restGet),
-        fetchLinkedPayload(safeUnit, safeYear, 'elec_solar', [
-          `elec_solar_${safeUnit}_${safeYear}`,
-          `electricity_solar_${safeUnit}_${safeYear}`,
-        ], restGet),
-      ]);
-      if (cancelled) return;
-      const next = emptyLinked();
-      next.loading = false;
-      if (prod) {
-        const rows = toMonthRows(prod);
-        rows.forEach((row, i) => { next.pcs[i] = extractShipPcs(row); });
-        next.pcsFound = next.pcs.some(v => v > 0);
-      }
-      if (elec) {
-        const rows = toMonthRows(elec);
-        rows.forEach((row, i) => {
-          const e = extractElectricity(row);
-          next.purchase[i] = e.purchase;
-          next.solar[i] = e.solar;
-          next.generated[i] = e.generated;
-        });
-        next.elecFound = rows.some((_, i) => next.purchase[i] + next.solar[i] + next.generated[i] > 0);
-      }
-      setLinked(next);
-    };
-    void loadLinked();
-    return () => { cancelled = true; };
-  }, [safeUnit, safeYear, restGet, linkTick]);
-
   /* ---------------- Editing actions ---------------- */
   const handleSave = () => {
     if (isViewer || !isEditing) return;
     void saveNow().then((saved: any) => {
       if (!saved) return;
       setIsSaved(true);
-      setIsEditing(false);
+      if (pageEditing === undefined) setLocalEditing(false);
       setTimeout(() => setIsSaved(false), 3000);
     });
   };
@@ -700,6 +660,19 @@ export default function ProcessWiseElectricityBreakdown({
   const setRemark = (month: string, text: string) => {
     if (isViewer || !isEditing) return;
     setRemarks(prev => ({ ...prev, [month]: text }));
+  };
+
+  const setProductionValue = (month: string, field: 'pcs' | 'kg', raw: string) => {
+    if (isViewer || !isEditing) return;
+    const value = raw === '' ? '' : normalizeNumericInput(raw);
+    if (value === null) {
+      reportGridError(raw.trim().startsWith('-') ? 'Negative value not allowed' : 'Invalid text pasted in numeric cell');
+      return;
+    }
+    setProductionValues(prev => ({
+      ...prev,
+      [month]: { ...(prev[month] || { pcs: '', kg: '' }), [field]: value },
+    }));
   };
 
   const updateColumn = (id: string, patch: Partial<ProcessColumn>) => {
@@ -784,10 +757,8 @@ export default function ProcessWiseElectricityBreakdown({
     () => MONTHS.map(m => columns.reduce((s, c) => s + cellKwh(m, c.id), 0)),
     [columns, cellKwh],
   );
-  const monthFactory = useMemo(
-    () => MONTHS.map((_, i) => linked.purchase[i] + linked.solar[i] + linked.generated[i]),
-    [linked],
-  );
+  const monthPcs = useMemo(() => MONTHS.map(month => n(productionValues[month]?.pcs)), [productionValues]);
+  const monthKg = useMemo(() => MONTHS.map(month => n(productionValues[month]?.kg)), [productionValues]);
   const colAnnual = useMemo(() => {
     const map: Record<string, number> = {};
     columns.forEach(c => { map[c.id] = MONTHS.reduce((s, m) => s + cellKwh(m, c.id), 0); });
@@ -796,27 +767,25 @@ export default function ProcessWiseElectricityBreakdown({
 
   const kpiMonth = useCallback((mi: number, colIds: string[]): number | null => {
     const kwh = colIds.reduce((s, id) => s + cellKwh(MONTHS[mi], id), 0);
-    const pcs = linked.pcs[mi];
+    const pcs = monthPcs[mi];
     return pcs > 0 && kwh > 0 ? kwh / pcs : null;
-  }, [cellKwh, linked.pcs]);
+  }, [cellKwh, monthPcs]);
 
   const kpiAnnual = useCallback((colIds: string[]): number | null => {
     let kwh = 0;
     let pcs = 0;
     MONTHS.forEach((m, mi) => {
-      if (linked.pcs[mi] > 0) {
+      if (monthPcs[mi] > 0) {
         kwh += colIds.reduce((s, id) => s + cellKwh(m, id), 0);
-        pcs += linked.pcs[mi];
+        pcs += monthPcs[mi];
       }
     });
     return pcs > 0 && kwh > 0 ? kwh / pcs : null;
-  }, [cellKwh, linked.pcs]);
+  }, [cellKwh, monthPcs]);
 
   const totalMetered = monthSub.reduce((s, v) => s + v, 0);
-  const totalFactory = monthFactory.reduce((s, v) => s + v, 0);
-  const totalPcs = linked.pcs.reduce((s, v) => s + v, 0);
-  const coverage = totalFactory > 0 ? (totalMetered / totalFactory) * 100 : null;
-  const unaccounted = totalFactory > 0 ? totalFactory - totalMetered : null;
+  const totalPcs = monthPcs.reduce((sum, value) => sum + value, 0);
+  const totalKg = monthKg.reduce((sum, value) => sum + value, 0);
 
   const topProcess = useMemo(() => {
     const ranked = columns
@@ -864,7 +833,7 @@ export default function ProcessWiseElectricityBreakdown({
       (hasAdmin ? th(GROUP_META.admin.label.toUpperCase(), GROUP_META.admin.print, { cs: groups.admin.length + 1, size: 11 }) : '') +
       (groups.support.length ? th(GROUP_META.support.label.toUpperCase(), GROUP_META.support.print, { cs: groups.support.length, size: 11 }) : '') +
       (groups.production.length ? th(GROUP_META.production.label.toUpperCase(), GROUP_META.production.print, { cs: groups.production.length * 2, size: 11 }) : '') +
-      th('ELECTRICITY RECONCILIATION', '#ede9fe', { cs: 4, size: 11 }) +
+      th('MANUAL PRODUCTION TOTALS', '#ede9fe', { cs: 2, size: 11 }) +
       th('Remarks', '#f3f4f6', { rs: 3 }) +
       '</tr>';
 
@@ -874,9 +843,8 @@ export default function ProcessWiseElectricityBreakdown({
         ? th(colName(cell.col), GROUP_META[cell.col.group].print, { size: 10 })
         : th(cell.kpi.label, '#ecfeff', { rs: 2, size: 9 })).join('') +
       th('Sub Total (kWh)', '#ede9fe', { rs: 2 }) +
-      th('Total Electricity Consumption (PE + Generated + Solar) (kWh)', '#ede9fe', { rs: 2, size: 9 }) +
-      th('Metered Coverage (%)', '#ede9fe', { rs: 2 }) +
-      th('Unaccounted / Loss (kWh)', '#ede9fe', { rs: 2 }) +
+      th('Production (Pcs)', '#ede9fe', { rs: 2 }) +
+      th('Production (Kg)', '#ede9fe', { rs: 2 }) +
       '</tr>';
 
     const row3 =
@@ -887,16 +855,14 @@ export default function ProcessWiseElectricityBreakdown({
 
     let body = '';
     MONTHS.forEach((m, mi) => {
-      const cov = monthFactory[mi] > 0 ? (monthSub[mi] / monthFactory[mi]) * 100 : null;
       body += `<tr>${td(m, { bold: true, left: true })}`;
       cells.forEach(cell => {
         if (cell.kind === 'process') body += td(values[m]?.[cell.col.id] ?? '');
         else body += td(fmtKpi(kpiMonth(mi, cell.kpi.colIds)), { bg: '#ecfeff' });
       });
       body += td(fmt(monthSub[mi]), { bold: true, bg: '#f5f3ff' });
-      body += td(monthFactory[mi] > 0 ? fmt(monthFactory[mi]) : 'N/A', { bold: true, bg: '#f5f3ff' });
-      body += td(fmtPct(cov), { bg: '#f5f3ff' });
-      body += td(monthFactory[mi] > 0 ? fmt(monthFactory[mi] - monthSub[mi]) : 'N/A', { bg: '#f5f3ff' });
+      body += td(productionValues[m]?.pcs || '', { bg: '#f5f3ff' });
+      body += td(productionValues[m]?.kg || '', { bg: '#f5f3ff' });
       body += td(remarks[m] || '', { left: true });
       body += '</tr>';
     });
@@ -907,9 +873,8 @@ export default function ProcessWiseElectricityBreakdown({
       else foot += td(fmtKpi(kpiAnnual(cell.kpi.colIds)), { bold: true, bg: '#ecfeff' });
     });
     foot += td(fmt(totalMetered), { bold: true });
-    foot += td(totalFactory > 0 ? fmt(totalFactory) : 'N/A', { bold: true });
-    foot += td(fmtPct(coverage), { bold: true });
-    foot += td(unaccounted !== null ? fmt(unaccounted) : 'N/A', { bold: true });
+    foot += td(fmt(totalPcs), { bold: true });
+    foot += td(fmt(totalKg), { bold: true });
     foot += td('—', { left: true });
     foot += '</tr>';
 
@@ -1022,21 +987,21 @@ export default function ProcessWiseElectricityBreakdown({
               <span className="inline-flex items-center rounded border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-200">
                 Reporting Year: {safeYear}
               </span>
-              <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold ${
+              {pageEditing === undefined && <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold ${
                 locked ? 'border-white/15 bg-white/5 text-slate-300' : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
               }`}>
                 {locked ? <Lock size={12} /> : <Pencil size={12} />}
                 {isViewer ? 'Read-only' : locked ? 'Locked' : 'Editing'}
-              </span>
+              </span>}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!isViewer && (
+            {!isViewer && pageEditing === undefined && (
               <>
                 <button
                   type="button"
-                  onClick={() => setIsEditing(true)}
+                  onClick={() => setLocalEditing(true)}
                   disabled={isEditing}
                   className="flex items-center gap-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-4 py-2 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -1093,29 +1058,9 @@ export default function ProcessWiseElectricityBreakdown({
 
         {/* Live link status */}
         <div className="mt-4 grid gap-2 sm:grid-cols-2">
-          <div className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-            linked.pcsFound ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-100' : 'border-amber-400/30 bg-amber-500/10 text-amber-100'
-          }`}>
-            {linked.pcsFound ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
-            <span>
-              {linked.loading
-                ? 'Loading Shipment Production (Pcs)…'
-                : linked.pcsFound
-                  ? `Shipment Production linked live from Production & Operations — ${fmt0(totalPcs)} Pcs for ${safeYear}.`
-                  : 'No Shipment Production (Pcs) found. Enter it in Production & Operations — KPI columns show N/A until then.'}
-            </span>
-          </div>
-          <div className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-            linked.elecFound ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-100' : 'border-amber-400/30 bg-amber-500/10 text-amber-100'
-          }`}>
-            {linked.elecFound ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
-            <span>
-              {linked.loading
-                ? 'Loading total factory electricity…'
-                : linked.elecFound
-                  ? `Total electricity synced from Purchase Electricity & Solar — ${fmt0(totalFactory)} kWh (Grid + Generated + Solar).`
-                  : 'No Purchase / Solar / Generated electricity found. Coverage and loss stay N/A until it is entered.'}
-            </span>
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
+            <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+            <span>Manual entry only: process kWh and monthly production Pcs / Kg are stored in this breakdown. No electricity or production values are imported from other modules.</span>
           </div>
         </div>
       </div>
@@ -1124,16 +1069,12 @@ export default function ProcessWiseElectricityBreakdown({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {statCard(
           <Zap size={15} />, 'Total Process Metered (kWh)', fmt0(totalMetered),
-          totalFactory > 0 ? `of ${fmt0(totalFactory)} kWh factory electricity` : 'Factory total not linked yet',
+          'Sum of manually entered process kWh',
           'bg-emerald-500/20 text-emerald-300',
         )}
         {statCard(
-          <Gauge size={15} />, 'Meter Coverage', fmtPct(coverage),
-          unaccounted !== null
-            ? unaccounted >= 0
-              ? `${fmt0(unaccounted)} kWh unaccounted / distribution loss`
-              : `${fmt0(Math.abs(unaccounted))} kWh metered above factory total — check meters`
-            : 'Sub-Total ÷ Total Factory Electricity',
+          <Gauge size={15} />, 'Manual Production', `${fmt0(totalPcs)} Pcs`,
+          `${fmt0(totalKg)} Kg entered for ${safeYear}`,
           'bg-sky-500/20 text-sky-300',
         )}
         {statCard(
@@ -1211,8 +1152,8 @@ export default function ProcessWiseElectricityBreakdown({
                     {GROUP_META.production.label}
                   </th>
                 )}
-                <th colSpan={4} className={`${thBase} bg-violet-500/20 text-xs font-bold uppercase tracking-wide text-violet-200`}>
-                  Electricity Reconciliation
+                <th colSpan={2} className={`${thBase} bg-violet-500/20 text-xs font-bold uppercase tracking-wide text-violet-200`}>
+                  Manual Production Totals
                 </th>
                 <th rowSpan={3} className={`${thBase} min-w-[200px] border-r-0 bg-slate-800/70 text-xs font-bold text-slate-200`}>
                   Remarks
@@ -1254,11 +1195,8 @@ export default function ProcessWiseElectricityBreakdown({
                   </th>
                 ))}
                 <th rowSpan={2} className={`${thBase} min-w-[110px] bg-violet-500/10 text-[11px] font-semibold text-violet-100`}>Sub Total (kWh)</th>
-                <th rowSpan={2} className={`${thBase} min-w-[170px] bg-violet-500/10 text-[11px] font-semibold leading-tight text-violet-100`}>
-                  Total Electricity Consumption (PE + Generated + Solar) (kWh)
-                </th>
-                <th rowSpan={2} className={`${thBase} min-w-[96px] bg-violet-500/10 text-[11px] font-semibold leading-tight text-violet-100`}>Metered Coverage (%)</th>
-                <th rowSpan={2} className={`${thBase} min-w-[118px] bg-violet-500/10 text-[11px] font-semibold leading-tight text-violet-100`}>Unaccounted / Loss (kWh)</th>
+                <th rowSpan={2} className={`${thBase} min-w-[96px] bg-violet-500/10 text-[11px] font-semibold leading-tight text-violet-100`}>Production (Pcs)</th>
+                <th rowSpan={2} className={`${thBase} min-w-[96px] bg-violet-500/10 text-[11px] font-semibold leading-tight text-violet-100`}>Production (Kg)</th>
               </tr>
 
               {/* Row 3 — meter name / no. */}
@@ -1287,7 +1225,6 @@ export default function ProcessWiseElectricityBreakdown({
 
             <tbody>
               {MONTHS.map((m, mi) => {
-                const cov = monthFactory[mi] > 0 ? (monthSub[mi] / monthFactory[mi]) * 100 : null;
                 return (
                   <tr key={m} className="transition-colors hover:bg-white/[0.03]">
                     <td className={`${tdBase} sticky left-0 z-20 bg-slate-900 px-3 text-xs font-bold text-slate-100`}>{m}</td>
@@ -1311,14 +1248,15 @@ export default function ProcessWiseElectricityBreakdown({
                       </td>
                     ))}
                     <td className={`${tdBase} bg-violet-500/[0.07] text-right text-xs font-bold text-violet-100`}>{fmt(monthSub[mi])}</td>
-                    <td className={`${tdBase} bg-violet-500/[0.07] text-right text-xs font-bold ${monthFactory[mi] > 0 ? 'text-violet-100' : 'text-slate-500'}`}>
-                      {monthFactory[mi] > 0 ? fmt(monthFactory[mi]) : 'N/A'}
+                    <td className={`${tdBase} bg-violet-500/[0.07]`}>
+                      <input type="text" inputMode="decimal" value={productionValues[m]?.pcs ?? ''}
+                        onChange={event => setProductionValue(m, 'pcs', event.target.value)} disabled={locked}
+                        placeholder="Pcs" className={`${INPUT_BASE} text-right`} />
                     </td>
-                    <td className={`${tdBase} bg-violet-500/[0.07] text-right text-xs font-bold ${coverageClass(cov)}`}>{fmtPct(cov)}</td>
-                    <td className={`${tdBase} bg-violet-500/[0.07] text-right text-xs ${
-                      monthFactory[mi] > 0 && monthFactory[mi] - monthSub[mi] < 0 ? 'font-semibold text-rose-300' : 'text-slate-200'
-                    }`}>
-                      {monthFactory[mi] > 0 ? fmt(monthFactory[mi] - monthSub[mi]) : 'N/A'}
+                    <td className={`${tdBase} bg-violet-500/[0.07]`}>
+                      <input type="text" inputMode="decimal" value={productionValues[m]?.kg ?? ''}
+                        onChange={event => setProductionValue(m, 'kg', event.target.value)} disabled={locked}
+                        placeholder="Kg" className={`${INPUT_BASE} text-right`} />
                     </td>
                     <td className={`${tdBase} border-r-0`}>
                       <input
@@ -1344,9 +1282,8 @@ export default function ProcessWiseElectricityBreakdown({
                   <td key={cell.kpi.id} className={`${tdBase} text-right font-mono text-xs font-bold text-cyan-200`}>{fmtKpi(kpiAnnual(cell.kpi.colIds))}</td>
                 ))}
                 <td className={`${tdBase} text-right text-xs font-bold text-violet-100`}>{fmt(totalMetered)}</td>
-                <td className={`${tdBase} text-right text-xs font-bold text-violet-100`}>{totalFactory > 0 ? fmt(totalFactory) : 'N/A'}</td>
-                <td className={`${tdBase} text-right text-xs font-bold ${coverageClass(coverage)}`}>{fmtPct(coverage)}</td>
-                <td className={`${tdBase} text-right text-xs font-bold text-violet-100`}>{unaccounted !== null ? fmt(unaccounted) : 'N/A'}</td>
+                <td className={`${tdBase} text-right text-xs font-bold text-violet-100`}>{fmt(totalPcs)}</td>
+                <td className={`${tdBase} text-right text-xs font-bold text-violet-100`}>{fmt(totalKg)}</td>
                 <td className={`${tdBase} border-r-0 text-xs text-slate-400`}>KPI avg = Σ kWh ÷ Σ Pcs</td>
               </tr>
             </tfoot>

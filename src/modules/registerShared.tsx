@@ -2,6 +2,7 @@
 // dual save (auto + manual), row selection, Print/PDF, Excel export and common UI.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Save, Printer, FileSpreadsheet, CheckCircle2, CloudOff, Loader2, AlertTriangle, Download, Eye, Upload } from 'lucide-react';
+import { documentSearchMetadata, extractReadableFileText } from './documentTextIndex';
 
 // ============================================================
 // TYPES
@@ -30,6 +31,8 @@ export interface CertificateAttachment {
   mimeType: string;
   size: number;
   chunkCount: number;
+  extractedText?: string;
+  indexedAt?: string;
 }
 interface RegisterDoc<R, M> { rows: R[]; meta: M }
 
@@ -96,6 +99,7 @@ export const storeCertificate = async (
   if (!restSet) throw new Error('Cloud storage is unavailable. Please try again when connected.');
 
   const dataUrl = await readFileAsDataUrl(file);
+  const extractedText = await extractReadableFileText(file);
   const attachmentId = `cert_${moduleId}_${unit}_${rowId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const chunks = Array.from(
     { length: Math.ceil(dataUrl.length / CERTIFICATE_CHUNK_SIZE) },
@@ -111,8 +115,21 @@ export const storeCertificate = async (
     content,
     updatedAt: new Date().toISOString(),
   })));
+  await restSet('document_search_index', attachmentId, {
+    unit,
+    year,
+    moduleId,
+    subModule: moduleId === 'license_permit_register' ? 'lp_tracking' : 'legal_main',
+    name: file.name,
+    fileName: file.name,
+    data: { name: file.name, fileName: file.name, extractedText },
+    updatedAt: new Date().toISOString(),
+  });
 
-  return { id: attachmentId, fileName: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, chunkCount: chunks.length };
+  return {
+    id: attachmentId, fileName: file.name, mimeType: file.type || 'application/octet-stream', size: file.size,
+    chunkCount: chunks.length, ...documentSearchMetadata(`${file.name} ${extractedText}`),
+  };
 };
 
 const loadCertificateDataUrl = async (attachment: CertificateAttachment, restGet?: RestGet): Promise<string> => {

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { 
   FolderOpen, Search, UploadCloud, FileCheck, Shield, Users, Settings, HardHat, Download
 } from 'lucide-react';
+import { documentSearchMetadata, extractReadableFileText } from './documentTextIndex';
 
 type DocumentRestGet = (path: string) => Promise<any>;
 type DocumentRestSet = (collection: string, id: string, data: any) => Promise<any>;
@@ -17,6 +18,8 @@ interface SavedDocument {
   validUpTo: string;
   status: string;
   uploadedAt: string;
+  extractedText?: string;
+  indexedAt?: string;
 }
 
 // ============================================================
@@ -100,6 +103,15 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
   const activeDept = DEPARTMENTS[activeSubModule] || DEPARTMENTS.doc_hr;
   const ModeIcon = activeDept.icon;
   const storageId = `${selectedUnit}_${selectedYear}_documents_${activeSubModule}`;
+  const loadLocalDocuments = () => {
+    try {
+      const cached = JSON.parse(localStorage.getItem(`documents_index_${storageId}`) || 'null');
+      return Array.isArray(cached) ? cached as SavedDocument[] : [];
+    } catch (error) {
+      console.warn('Could not read locally cached document search metadata.', error);
+      return [];
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -107,6 +119,7 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
     setDocuments([]);
     setDocumentError('');
     if (!restGet) {
+      setDocuments(loadLocalDocuments());
       setLoading(false);
       setDocumentError('Document storage is unavailable.');
       return () => { active = false; };
@@ -115,9 +128,14 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
       if (!active) return;
       const rows = saved?.data?.documents;
       setDocuments(Array.isArray(rows) ? rows : []);
+      if (Array.isArray(rows)) {
+        try { localStorage.setItem(`documents_index_${storageId}`, JSON.stringify(rows)); }
+        catch (error) { console.warn('Could not cache document search metadata locally.', error); }
+      }
     }).catch(error => {
       if (!active) return;
       console.error('Could not load saved documents.', error);
+      setDocuments(loadLocalDocuments());
       setDocumentError(error instanceof Error ? error.message : 'Could not load saved documents.');
     }).finally(() => {
       if (active) setLoading(false);
@@ -145,6 +163,8 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
       updatedAt: new Date().toISOString(),
     });
     setDocuments(next);
+    try { localStorage.setItem(`documents_index_${storageId}`, JSON.stringify(next)); }
+    catch (error) { console.warn('Could not cache document search metadata locally.', error); }
     window.dispatchEvent(new CustomEvent('inventory-data-changed'));
   };
 
@@ -177,6 +197,7 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
         reader.onerror = () => reject(reader.error || new Error('Could not read the selected file.'));
         reader.readAsDataURL(file);
       });
+      const readableText = await extractReadableFileText(file);
       const id = `doc_${selectedUnit}_${selectedYear}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const chunkSize = 512 * 1024;
       const chunks = Array.from({ length: Math.ceil(dataUrl.length / chunkSize) }, (_, index) =>
@@ -190,6 +211,16 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
         chunkCount: chunks.length,
         content,
       })));
+      await restSet('document_search_index', id, {
+        unit: selectedUnit,
+        year: selectedYear,
+        moduleId: 'documents_repository',
+        subModule: activeSubModule,
+        name: documentName.trim(),
+        fileName: file.name,
+        data: { name: documentName.trim(), fileName: file.name, department: activeDept.title, status: documentStatus, extractedText: readableText },
+        updatedAt: new Date().toISOString(),
+      });
       const entry: SavedDocument = {
         id,
         name: documentName.trim(),
@@ -201,6 +232,7 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
         validUpTo,
         status: documentStatus,
         uploadedAt: new Date().toISOString(),
+        ...documentSearchMetadata(`${documentName.trim()} ${file.name} ${activeDept.title} ${documentStatus} ${readableText}`),
       };
       await saveDocuments([entry, ...documents]);
       setDocumentName('');
@@ -241,7 +273,7 @@ const DocumentsModule: React.FC<DocumentsModuleProps> = ({
   };
 
   const filteredDocuments = documents.filter(entry =>
-    `${entry.name} ${entry.fileName} ${entry.department} ${entry.status}`.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+    `${entry.name} ${entry.fileName} ${entry.department} ${entry.status} ${entry.extractedText || ''}`.toLowerCase().includes(searchQuery.trim().toLowerCase()),
   );
 
   return (

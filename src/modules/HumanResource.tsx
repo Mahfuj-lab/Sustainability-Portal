@@ -1,5 +1,6 @@
 
 import React, { useMemo } from 'react';
+import TotalManpowerManager from './TotalManpowerManager';
 import {
   Users,
   Building2,
@@ -21,6 +22,7 @@ export interface HumanResourceProps {
   unitFullName: string;
   selectedYear: string;
   userRole?: string;
+  pageEditing?: boolean;
   [key: string]: any;
 }
 
@@ -289,6 +291,8 @@ export default function HumanResource({
   unitFullName,
   selectedYear,
   userRole,
+  pageEditing,
+  ...rest
 }: HumanResourceProps) {
   const meta = useMemo<SubModuleMeta>(() => getSubModuleMeta(activeSubModule), [activeSubModule]);
   const headerTitle = useMemo<string>(() => buildHeaderTitle(activeSubModule), [activeSubModule]);
@@ -340,7 +344,17 @@ export default function HumanResource({
         </div>
 
         <div className="p-4">
-          {activeSubModule === 'hr_total_manpower' && <TotalManpowerPlaceholder />}
+          {activeSubModule === 'hr_total_manpower' && (
+            <TotalManpowerManager
+              selectedUnit={selectedUnit}
+              unitFullName={unitFullName}
+              userRole={userRole}
+              pageEditing={pageEditing}
+              restGet={rest.restGet}
+              restSet={rest.restSet}
+              canEdit={userRole !== 'viewer'}
+            />
+          )}
           {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder />}
           {activeSubModule === 'hr_summary' && <SummaryPlaceholder />}
           {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder />}

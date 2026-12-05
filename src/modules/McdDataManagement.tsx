@@ -70,6 +70,7 @@ interface McdDataManagementProps {
   selectedYear: string;
   userRole?: string;
   canEdit?: boolean;
+  pageEditing?: boolean;
   restGet?: (path: string) => Promise<any>;
   restSet?: (collectionId: string, docId: string, data: any) => Promise<any>;
   logoSrc?: string;
@@ -380,12 +381,12 @@ const selectCls = 'rounded-lg border border-white/10 bg-slate-900/90 px-2.5 py-1
 // MAIN COMPONENT
 // ============================================================
 const McdDataManagement: React.FC<McdDataManagementProps> = ({
-  activeSubModule, selectedUnit, unitFullName, selectedYear, userRole, canEdit, restGet, restSet, logoSrc, sectionPermissions,
+  activeSubModule, selectedUnit, unitFullName, selectedYear, userRole, canEdit, pageEditing, restGet, restSet, logoSrc, sectionPermissions,
 }) => {
   // Portal mode (App.tsx): the page-level Edit / Save Data / Cancel bar unlocks the page and
   // passes an editor/admin role only while unlocked. Standalone mode: pass `canEdit` and the
   // component shows its own Edit / Save Data / Cancel buttons.
-  const portalMode = canEdit === undefined;
+  const portalMode = pageEditing !== undefined || canEdit === undefined;
   const roleUnlocked = userRole === 'super_admin' || userRole === 'admin' || userRole === 'editor';
   const [tab, setTab] = useState<'accessories' | 'fabrics'>(
     /fabric/i.test(activeSubModule || '') ? 'fabrics' : 'accessories',
@@ -411,7 +412,7 @@ const McdDataManagement: React.FC<McdDataManagementProps> = ({
   const editAllowed = !viewingOtherYear
     && (portalMode ? roleUnlocked : !!canEdit)
     && sectionPermissions?.[tab] !== false;
-  const editing = !loading && editAllowed && (portalMode ? roleUnlocked : localEditing);
+  const editing = !loading && editAllowed && (portalMode ? pageEditing === true && roleUnlocked : localEditing);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ tone: 'ok' | 'warn' | 'error' | 'info'; text: string } | null>(null);
@@ -913,15 +914,15 @@ const McdDataManagement: React.FC<McdDataManagementProps> = ({
                 {YEARS.map(y => <option key={y} value={String(y)}>{y}</option>)}
               </select>
             </label>
-            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 ${editing ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-slate-300'}`}>
-              {editing ? <><Pencil size={11} /> Editing • auto-save on</> : <><Lock size={11} /> {viewingOtherYear ? `Read-only • viewing ${year}` : portalMode ? 'Locked • use Edit in the page bar to unlock' : 'Locked'}</>}
-            </span>
+            {!portalMode && <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 ${editing ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-slate-300'}`}>
+              {editing ? <><Pencil size={11} /> Editing • auto-save on</> : <><Lock size={11} /> {viewingOtherYear ? `Viewing ${year}` : 'Locked'}</>}
+            </span>}
             {dirty && <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-amber-200"><CloudOff size={11} /> Unsynced changes</span>}
             {saving && <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/40 bg-sky-400/10 px-2.5 py-1 text-sky-200"><Cloud size={11} className="animate-pulse" /> Saving…</span>}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {editing ? (
+          {editing && !portalMode ? (
             <>
               <button type="button" onClick={() => void (portalMode ? saveCloud() : saveAndLock())} disabled={saving}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-500/30 hover:bg-emerald-500 disabled:opacity-50">
