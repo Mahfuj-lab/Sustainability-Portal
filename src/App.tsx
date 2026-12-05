@@ -4386,7 +4386,7 @@ const App: React.FC = () => {
     try {
       const [inventory, esg, energy, production, calendar, documentIndexes, indexedDocuments, auditFiles] = await Promise.all([
         restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
-        restList('portal_calendar_events'), restList('document_search_index'), restList('portal_document_index'),
+        restList('portal_calendar_events'), restList('document_search_index').catch(() => []), restList('portal_document_index'),
         restList('audit_files'),
       ]);
       const records = [
