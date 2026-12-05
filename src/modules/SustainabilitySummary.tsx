@@ -17,8 +17,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3, Factory, Zap, Flame, Droplets, Trash2, Wind, Beaker, ShieldCheck, Users, Wallet,
   LayoutDashboard, Printer, FileSpreadsheet, RefreshCw, Target, TrendingDown, TrendingUp,
-  CheckCircle2, AlertTriangle, Info, Layers, Recycle, Sprout, Gauge, ClipboardCheck, HardHat, Shirt as ShirtIcon,
+  CheckCircle2, AlertTriangle, Info, Layers, Recycle, Sprout, Gauge, ClipboardCheck, HardHat, Shirt as ShirtIcon, Package, Activity,
 } from 'lucide-react';
+import { getUnitSignatoryProfiles, resolveUnitSignatoryProfile } from './SettingsPanel';
 
 // ============================================================
 // TYPES & PROPS
@@ -526,6 +527,19 @@ const fetchModule = async (restGet: RestGet | undefined, unit: string, year: num
     if (v !== null && typeof v === 'object') return v;
   }
   return null;
+};
+
+const fetchInventoryPayload = async (restGet: RestGet | undefined, unit: string, year: number, moduleId: string, localKey: string): Promise<any | null> => {
+  if (restGet) {
+    try {
+      const doc = await restGet(`inventory_data/${unit}_${year}_${moduleId}`);
+      if (doc?.data !== undefined && doc.data !== null) return doc.data;
+    } catch (error) {
+      console.error(`Could not load ${moduleId} for ${unit} (${year}).`, error);
+    }
+  }
+  const local = readLS(localKey);
+  return isObj(local) ? local : null;
 };
 
 const loadUnitYear = async (restGet: RestGet | undefined, unit: string, year: number): Promise<UnitData> => {
@@ -1207,6 +1221,8 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const [loading, setLoading] = useState(false);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
   const [data, setData] = useState<Record<number, Record<string, UnitData>>>({});
+  const [processDocs, setProcessDocs] = useState<Record<string, any>>({});
+  const [mcdDocs, setMcdDocs] = useState<Record<string, any>>({});
   const [targets, setTargets] = useState<Record<string, Record<string, TargetCfg>>>({});
   const [compl, setCompl] = useState<Record<string, ComplianceUnit>>({});
   const [factors, setFactors] = useState<Factors>(DEFAULT_FACTORS);
@@ -1217,8 +1233,11 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const [mcdPrev, setMcdPrev] = useState<Record<string, string>>({});
   const [auditDraft, setAuditDraft] = useState<AuditInputs>(EMPTY_AUDIT);
   const [auditMsg, setAuditMsg] = useState('');
+  const [selectedPrintProfileId, setSelectedPrintProfileId] = useState('');
+  const printProfiles = scope === GROUP_KEY ? [] : getUnitSignatoryProfiles(scope);
 
   const isGroup = scope === GROUP_KEY;
+  useEffect(() => { setSelectedPrintProfileId(''); }, [scope]);
   const scopeUnits = useMemo(() => (isGroup ? FACTORIES : [scope]), [isGroup, scope]);
   const unitsKey = scopeUnits.join('|');
   const scopeName = isGroup ? GROUP_LABEL : `${UNIT_NAMES[scope] || scope} (${scope})`;
@@ -1269,6 +1288,24 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
     })();
     return () => { off = true; };
   }, [unitsKey, year, baseYear, restGet, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      const processByUnit: Record<string, any> = {};
+      const mcdByUnit: Record<string, any> = {};
+      await pool(scopeUnits, 4, async unit => {
+        const [processData, mcdData] = await Promise.all([
+          fetchInventoryPayload(restGet, unit, year, 'process_electricity', `process_electricity_${unit}_${year}`),
+          fetchInventoryPayload(restGet, unit, year, 'mcd', `mcd_inventory_${unit}_${year}_mcd`),
+        ]);
+        if (processData) processByUnit[unit] = processData;
+        if (mcdData) mcdByUnit[unit] = mcdData;
+      });
+      if (!off) { setProcessDocs(processByUnit); setMcdDocs(mcdByUnit); }
+    })();
+    return () => { off = true; };
+  }, [unitsKey, scopeUnits, year, restGet, tick]);
 
   // ---------- baseline / target / CAP store ----------
   useEffect(() => {
@@ -1466,6 +1503,56 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
     };
   }, [data, targets, compl, ctx, params, year, baseYear, freq, month, week, half, basis, productionSource, trendKpi, hrPrev, mcdPrev, unitsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const { cur, base, hasBase, hasData, kpiRows, cap, cost, hr, mcd, compSummary } = model;
+  const processAnalysis = useMemo(() => {
+    const processMap = new Map<string, { name: string; kwh: number }>();
+    let columns = 0, metered = 0;
+    const scale = periodScale(period);
+    scopeUnits.forEach(unit => {
+      const doc = processDocs[unit];
+      if (!Array.isArray(doc?.columns) || !isObj(doc?.values)) return;
+      const values = doc.values;
+      doc.columns.forEach((column: any) => {
+        if (!column || typeof column.id !== 'string') return;
+        columns += 1;
+        if (String(column.meter || '').trim()) metered += 1;
+        const name = String(column.name || column.id);
+        const current = processMap.get(name) || { name, kwh: 0 };
+        periodMonths(period).forEach(index => {
+          const monthRow = values[MONTHS_FULL[index]] || values[MONTHS[index]] || values[String(index)] || values[String(index + 1)] || {};
+          current.kwh += num(monthRow[column.id]) * scale;
+        });
+        processMap.set(name, current);
+      });
+    });
+    const items = [...processMap.values()].sort((a, b) => b.kwh - a.kwh);
+    return {
+      items,
+      totalKwh: items.reduce((total, item) => total + item.kwh, 0),
+      meterCoverage: columns ? (metered / columns) * 100 : null,
+      intensity: cur.pcs > 0 ? items.reduce((total, item) => total + item.kwh, 0) / cur.pcs : null,
+    };
+  }, [processDocs, scopeUnits, period, cur.pcs]);
+  const mcdAnalysis = useMemo(() => {
+    let accessoryPcs = 0, accessoryKg = 0, renewable = 0, certified = 0, conventional = 0;
+    scopeUnits.forEach(unit => {
+      const doc = mcdDocs[unit];
+      const accessories = doc?.accessories?.months || {};
+      periodMonths(period).forEach(index => {
+        const items = accessories[MONTHS[index]] || accessories[MONTHS_FULL[index]] || [];
+        if (Array.isArray(items)) items.forEach((item: any) => { accessoryPcs += num(item?.pcs); accessoryKg += num(item?.kg); });
+      });
+      const rows = Array.isArray(doc?.fabrics?.rows) ? doc.fabrics.rows : [];
+      periodMonths(period).forEach(index => {
+        const month = MONTHS[index];
+        const row = rows.find((item: any) => String(item?.month || '').toLowerCase().startsWith(month.toLowerCase())) || rows[index] || {};
+        renewable += num(row.renewable);
+        conventional += num(row.conventional);
+        certified += ['bci', 'gots', 'ocs', 'grs', 'rcs', 'regenagri', 'masterOfFlax', 'fairtrade', 'otherCertified']
+          .reduce((sum, key) => sum + num(row[key]), 0);
+      });
+    });
+    return { accessoryPcs, accessoryKg, renewable, certified, conventional };
+  }, [mcdDocs, scopeUnits, period]);
   const kdef = (id: string) => KPI_DEFS.find(k => k.id === id)!;
   const periodTxt = periodLabel(period);
   const dashLabel = DASHBOARDS.find(d => d.id === dash)!.label;
@@ -1657,6 +1744,64 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
               { l: 'Trims / labels', v: fmtA(mcd.trims), u: 'pcs' }, { l: 'Cartons', v: fmtA(mcd.carton), u: 'pcs' }, { l: 'Poly / accessories', v: fmtA(mcd.poly), u: 'kg' }]} />
             <div className="space-y-2"><Bar label="Fabric wastage" value={mcd.wastePct} max={15} color={P.rose} right={`${fmt(mcd.wastePct, 2)}%`} />
               <Bar label="Certified / sustainable material" value={mcd.certPct} color={P.emerald} /><Bar label="GOTS" value={mcd.gots} color={P.cyan} /><Bar label="OCS" value={mcd.ocs} color={P.blue} /><Bar label="GRS" value={mcd.grs} color={P.violet} /><Bar label="BCI" value={mcd.bci} color={P.amber} /></div>
+          </div>
+        </Section>
+        <Section icon={<Zap size={16} />} title="Process-Wise Electricity Breakdown" sub={`${periodTxt} • meter assignment coverage`}>
+          <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Tile label="Process Consumption" value={fmtA(processAnalysis.totalKwh)} unit="kWh" icon={Zap} color={P.amber} />
+            <Tile label="Process Intensity" value={processAnalysis.intensity === null ? '—' : fmt(processAnalysis.intensity, 4)} unit="kWh/Pcs" icon={Gauge} color={P.cyan} />
+            <Tile label="Meter Coverage" value={processAnalysis.meterCoverage === null ? '—' : fmt(processAnalysis.meterCoverage, 1)} unit="%" icon={Activity} color={P.emerald} />
+            <Tile label="Processes Tracked" value={fmtA(processAnalysis.items.length)} icon={Factory} color={P.violet} />
+          </div>
+          {processAnalysis.items.length ? (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="rounded-lg border border-gray-200 p-4">
+                <h4 className="mb-3 text-xs font-bold text-gray-700">Process consumption (kWh)</h4>
+                <div className="space-y-3">
+                  {processAnalysis.items.map(item => (
+                    <Bar key={item.name} label={item.name} value={item.kwh} max={Math.max(1, ...processAnalysis.items.map(x => x.kwh))}
+                      color={P.amber} right={`${fmtA(item.kwh)} kWh`} />
+                  ))}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 p-4">
+                <h4 className="mb-3 text-xs font-bold text-gray-700">Consumption share by process</h4>
+                <DonutChart unit="kWh" slices={processAnalysis.items.map((item, index) => ({
+                  label: item.name, value: item.kwh,
+                  color: [P.amber, P.cyan, P.emerald, P.violet, P.rose, P.blue, P.slate][index % 7],
+                }))} />
+              </div>
+            </div>
+          ) : <Pending text="No saved process electricity columns were found for this unit and year." />}
+          <div className="mt-4">
+            <DataTable head={['Process', 'Consumption (kWh)', 'Intensity (kWh/Pcs)']}
+              rows={processAnalysis.items.map(item => [item.name, fmtA(item.kwh), cur.pcs > 0 ? fmt(item.kwh / cur.pcs, 5) : '—'])} />
+          </div>
+        </Section>
+        <Section icon={<ShirtIcon size={16} />} title="MCD Materials Analytics" sub={`${periodTxt} • Accessories / Trims and Fabrics`}>
+          <div className="grid gap-4 md:grid-cols-3">
+            <Tile label="Accessories / Trims" value={fmtA(mcdAnalysis.accessoryPcs)} unit="pcs" icon={Layers} color={P.cyan} />
+            <Tile label="Accessory Weight" value={fmtA(mcdAnalysis.accessoryKg)} unit="kg" icon={Package} color={P.violet} />
+            <Tile label="Renewable Fabric Input" value={fmtA(mcdAnalysis.renewable)} unit="kg" icon={Sprout} color={P.emerald} />
+          </div>
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="rounded-lg border border-gray-200 p-4">
+              <h4 className="mb-3 text-xs font-bold text-gray-700">Fabrics: Renewable, Certified &amp; Conventional</h4>
+              <DonutChart unit="kg" slices={[
+                { label: 'Renewable', value: mcdAnalysis.renewable, color: P.emerald },
+                { label: 'Certified', value: mcdAnalysis.certified, color: P.cyan },
+                { label: 'Conventional', value: mcdAnalysis.conventional, color: P.slate },
+              ]} />
+            </div>
+            <div className="rounded-lg border border-gray-200 p-4">
+              <DataTable head={['MCD Material', 'Total', 'Unit']} rows={[
+                ['Accessories & trims', fmtA(mcdAnalysis.accessoryPcs), 'pcs'],
+                ['Accessories weight', fmtA(mcdAnalysis.accessoryKg), 'kg'],
+                ['Renewable fabrics', fmtA(mcdAnalysis.renewable), 'kg'],
+                ['Certified fabrics', fmtA(mcdAnalysis.certified), 'kg'],
+                ['Conventional fabrics', fmtA(mcdAnalysis.conventional), 'kg'],
+              ]} />
+            </div>
           </div>
         </Section>
         <UnitCompare />
@@ -1907,6 +2052,7 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
   const showComp = dash === 'compliance' || dash === 'master';
   const showHr = dash === 'hr' || dash === 'master';
   const showCost = dash === 'cost' || dash === 'master';
+  const printSignatories = resolveUnitSignatoryProfile(scope, 'Environment & Sustainability', selectedPrintProfileId);
   const doPrint = () => {
     const prev = document.title; document.title = ' ';
     const restore = () => { document.title = prev; window.removeEventListener('afterprint', restore); };
@@ -1935,6 +2081,11 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
       <PT head={['Metric', 'Value', 'Unit']} rows={[
         ['Total production', fmtA(cur.pcs), 'Pcs'], ['Total production', fmtA(cur.kg), 'Kg'], ['Total energy', fmtA(cur.energyMJ), 'MJ'], ['Total GHG (Scope 1+2+3)', fmtA(cur.ghg), 'tCO₂e'],
         ['Water withdrawal', fmtA(cur.waterTotal), 'm³'], ['Solid waste (recycled %)', `${fmtA(cur.wasteGen)} (${fmt(cur.recPct, 1)}%)`, 'kg'], ['Net utility cost', fmtA(cost.net), 'TK']]} />
+      <h3 style={{ fontSize: 13 }}>Process-Wise Electricity Breakdown</h3>
+      <PT head={['Process', 'Consumption (kWh)', 'Intensity (kWh/Pcs)']}
+        rows={processAnalysis.items.map(item => [item.name, fmtA(item.kwh), cur.pcs > 0 ? fmt(item.kwh / cur.pcs, 5) : '—'])} />
+      <PT head={['Meter coverage', 'Total process consumption', 'Accessories / trims', 'Accessory weight', 'Renewable fabrics', 'Certified fabrics', 'Conventional fabrics']}
+        rows={[[processAnalysis.meterCoverage === null ? '—' : `${fmt(processAnalysis.meterCoverage, 1)}%`, fmtA(processAnalysis.totalKwh), fmtA(mcdAnalysis.accessoryPcs), fmtA(mcdAnalysis.accessoryKg), fmtA(mcdAnalysis.renewable), fmtA(mcdAnalysis.certified), fmtA(mcdAnalysis.conventional)]]} />
       {showSus && (<>
         <h3 style={{ fontSize: 13 }}>2. Baseline vs Target vs Actual (per {basis})</h3>
         <PT head={['KPI', 'Unit', `Baseline ${baseYear}`, 'LT Target', 'Target to date', 'Actual', 'Deviation %', 'Achievement %']}
@@ -1971,7 +2122,14 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
           ['Cost per Pcs (TK)', fmt(cost.perPcs, 2)], ['Cost per Kg (TK)', fmt(cost.perKg, 2)], ['Solar savings (avoided)', fmtA(cost.solarSave)]]} />
       </>)}
       <table style={{ width: '100%', marginTop: 40 }}><tbody><tr>
-        {['Prepared By', 'Reviewed By', 'Approved By'].map(s => <td key={s} style={{ width: '33%', textAlign: 'center', paddingTop: 36 }}><div style={{ borderTop: '1px solid #0f172a', margin: '0 18px', paddingTop: 4, fontSize: 11 }}>{s}<br /><span style={{ fontSize: 9, color: '#64748b' }}>Name / Signature / Date</span></div></td>)}
+        {([
+          ['Prepared By', printSignatories.preparedBy],
+          ['Checked By', printSignatories.checkedBy],
+          ['Approved By', printSignatories.approvedBy],
+        ] as const).map(([label, person]) => <td key={label} style={{ width: '33%', textAlign: 'center', paddingTop: 12 }}>
+          {person.signatureUrl && <img src={person.signatureUrl} alt="" style={{ display: 'block', maxHeight: 40, maxWidth: 130, objectFit: 'contain', margin: '0 auto 4px' }} />}
+          <div style={{ borderTop: '1px solid #0f172a', margin: '0 18px', paddingTop: 4, fontSize: 11 }}>{label}<br />{person.name}<br /><span style={{ fontSize: 9, color: '#64748b' }}>{person.designation} / Date</span></div>
+        </td>)}
       </tr></tbody></table>
     </div>
   );
@@ -2001,6 +2159,15 @@ const SustainabilitySummary: React.FC<SustainabilitySummaryProps> = ({ selectedU
             <button onClick={refresh} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50"><RefreshCw size={13} />Refresh</button>
             <button onClick={doPrint} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"><Printer size={13} />Print / PDF</button>
             <button onClick={doExcel} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold hover:bg-slate-900"><FileSpreadsheet size={13} />Excel</button>
+            {!isGroup && printProfiles.length > 0 && (
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-600">
+                Print signatories
+                <select value={selectedPrintProfileId || resolveUnitSignatoryProfile(scope, 'Environment & Sustainability').id}
+                  onChange={e => setSelectedPrintProfileId(e.target.value)} className={selectCls}>
+                  {printProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                </select>
+              </label>
+            )}
           </div>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3 items-end">

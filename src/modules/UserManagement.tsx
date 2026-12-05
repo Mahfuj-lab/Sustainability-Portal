@@ -86,16 +86,35 @@ const ROLE_META: Record<RoleKey, { label: string; short: string; desc: string; c
 };
 const ROLE_ORDER: RoleKey[] = ['super_admin', 'admin', 'editor', 'viewer'];
 
-const MODULE_DEFS: { id: string; label: string; icon: any }[] = [
+const MODULE_DEFS: { id: string; label: string; icon: any; parentId?: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: Home },
   { id: 'factory_profile', label: 'Factory Profile', icon: Factory },
   { id: 'inventory_mgmt', label: 'Inventory Management', icon: Box },
+  { id: 'inv_production_operations', label: 'Inventory / Production & Operations', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_electricity_solar', label: 'Inventory / Purchase Electricity & Solar', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_fuel_vehicles', label: 'Inventory / Natural Gas, Diesel, Vehicles', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_steam_boiler', label: 'Inventory / Boiler & Generator', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_water_withdrawal', label: 'Inventory / Water Withdrawal', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_wastewater_etp', label: 'Inventory / Wastewater & ETP', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_solid_waste', label: 'Inventory / Waste Management', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_air_emission', label: 'Inventory / Air Emission', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_refrigerant', label: 'Inventory / Refrigerant & ODS', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_chemical', label: 'Inventory / Chemical Inventory', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_process_electricity', label: 'Inventory / Process Wise Electricity Breakdown', icon: Box, parentId: 'inventory_mgmt' },
+  { id: 'inv_ghg_summary', label: 'Inventory / GHG Emission Summary', icon: Box, parentId: 'inventory_mgmt' },
   { id: 'kpi_mgmt', label: 'KPI Management', icon: TrendingUp },
   { id: 'baseline_target', label: 'Baseline & Target', icon: Target },
   { id: 'long_term_strategy', label: 'Long Term Strategy', icon: Target },
   { id: 'license_permit', label: 'License & Permit', icon: FileCheck },
   { id: 'sustainability_summary', label: 'Sustainability Summary', icon: TrendingUp },
   { id: 'esg_data_management', label: 'ESG Data Management', icon: Globe },
+  { id: 'esg_social_compliance', label: 'ESG / Social Compliance', icon: Globe, parentId: 'esg_data_management' },
+  { id: 'esg_fire_safety', label: 'ESG / Fire, Health & Safety', icon: Globe, parentId: 'esg_data_management' },
+  { id: 'esg_human_resource', label: 'ESG / Human Resource', icon: Globe, parentId: 'esg_data_management' },
+  { id: 'esg_administrative', label: 'ESG / Administrative', icon: Globe, parentId: 'esg_data_management' },
+  { id: 'esg_mcd_data', label: 'ESG / MCD Data', icon: Globe, parentId: 'esg_data_management' },
+  { id: 'esg_mcd_accessories', label: 'ESG / MCD Data — Accessories & Trims', icon: Globe, parentId: 'esg_mcd_data' },
+  { id: 'esg_mcd_fabrics', label: 'ESG / MCD Data — Fabrics Input', icon: Globe, parentId: 'esg_mcd_data' },
   { id: 'human_resource', label: 'Human Resource', icon: Users },
   { id: 'documents', label: 'Documents', icon: FolderOpen },
   { id: 'excel_export', label: 'Custom Excel Export', icon: FileSpreadsheet },
@@ -184,13 +203,14 @@ const normalizeUser = (raw: any): PortalUser => {
     moduleAccess = allModulesAccess('edit_export');
   } else if (raw?.moduleAccess && typeof raw.moduleAccess === 'object') {
     moduleAccess = Object.fromEntries(MODULE_DEFS.map(m => {
-      const v = raw.moduleAccess[m.id];
+      const v = raw.moduleAccess[m.id] ?? (m.parentId ? raw.moduleAccess[m.parentId] : undefined);
       return [m.id, v === 'edit_export' || v === 'view_export' ? v : 'none'];
     })) as Record<string, Access>;
   } else {
     moduleAccess = Object.fromEntries(MODULE_DEFS.map(m => {
-      if (!storedModules.includes(m.id)) return [m.id, 'none'];
-      const p = perms[m.id];
+      const inherited = m.parentId && (storedModules.includes(m.parentId) || raw?.moduleAccess?.[m.parentId]);
+      if (!storedModules.includes(m.id) && !inherited) return [m.id, 'none'];
+      const p = perms[m.id] || (m.parentId ? perms[m.parentId] : undefined);
       const level: Access = role === 'viewer' || p === 'viewer' ? 'view_export' : 'edit_export';
       return [m.id, level];
     })) as Record<string, Access>;

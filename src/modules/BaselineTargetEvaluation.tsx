@@ -13,6 +13,7 @@ import {
 } from './bte/engine';
 import type { Bundle, Mode, Selection, Customs, Factors, YearSeries } from './bte/engine';
 import { MonthlyChart, TrajectoryChart, DonutChart } from './bte/charts';
+import { getUnitSignatoryProfiles, resolveUnitSignatoryProfile } from './SettingsPanel';
 
 // ============================================================
 // TYPES
@@ -114,7 +115,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const patch = (p: Partial<Selection>) => setSel(s => ({ ...s, ...p }));
   const changeResource = (id: string) => {
     const r = RESOURCES.find(x => x.id === id)!;
-    patch({ resource: r.id, unitOpt: r.units[0], wasteItem: 'All Items', waterSource: 'All Sources' });
+    patch({ resource: r.id, unitOpt: r.units[0], wasteItem: 'All Items', waterSource: 'All Sources', processId: undefined });
   };
   const denomKind = denominatorOf(sel);
   const unitLabel = sel.unitOpt;
@@ -127,6 +128,20 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   const [loading, setLoading] = useState(false);
   const [inventoryError, setInventoryError] = useState('');
   const [factors, setFactors] = useState<Factors>(DEFAULT_FACTORS);
+  const processOptions = useMemo<Array<{ id: string; name: string }>>(() => {
+    const options = new Map<string, { id: string; name: string }>();
+    [bundles[baseYear]?.processElectricity, bundles[assessYear]?.processElectricity].forEach(raw => {
+      if (!Array.isArray(raw?.columns)) return;
+      raw.columns.forEach((column: any) => {
+        if (column && typeof column.id === 'string') options.set(column.id, { id: column.id, name: String(column.name || column.id) });
+      });
+    });
+    return [...options.values()];
+  }, [bundles, baseYear, assessYear]);
+  useEffect(() => {
+    if (sel.resource !== 'process_electricity' || processOptions.length === 0) return;
+    if (!processOptions.some(option => option.id === sel.processId)) patch({ processId: processOptions[0].id });
+  }, [sel.resource, sel.processId, processOptions]);
 
   useEffect(() => {
     let t: number | undefined;
@@ -181,7 +196,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   }, [unit, profileKey, restGet, defaultFactoryName, defaultFactoryAddress, defaultFactoryProcesses]);
 
   // ---------- target config (per unit/base-year/resource/selection/mode) ----------
-  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.ghgScope}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.productionBasis}_${sel.unitOpt}`);
+  const targetKey = safeKey(`bte_${unit}_${baseYear}_${mode}_${sel.resource}_${sel.category}_${sel.ghgScope}_${sel.waterSource}_${sel.wasteType}_${sel.wasteItem}_${sel.disposal}_${sel.denom}_${sel.productionBasis}_${sel.unitOpt}${sel.resource === 'process_electricity' ? `_${sel.processId || 'unselected'}` : ''}`);
   const ghgScopeLabel = GHG_SCOPES.find(scope => scope.value === sel.ghgScope)?.label;
   const autoName = `${sel.resource === 'ghg' ? `${ghgScopeLabel} ` : def.usesCategory ? `${sel.category} ` : ''}${def.label} ${mode === 'Normalized' ? 'Intensity' : 'Absolute'} Reduction Target`;
   const [cfg, setCfg] = useState<Config>(defaultConfig(baseYear, autoName));
@@ -349,6 +364,10 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
   // ---------- print / export ----------
   const [out, setOut] = useState({ baseline: false, plan: false, assessment: false, full: false });
   const [outYears, setOutYears] = useState<number[]>([assessYear]);
+  const [selectedPrintProfileId, setSelectedPrintProfileId] = useState('');
+  const printProfiles = getUnitSignatoryProfiles(unit);
+  const printSignatories = resolveUnitSignatoryProfile(unit, 'Environment & Sustainability', selectedPrintProfileId);
+  useEffect(() => { setSelectedPrintProfileId(''); }, [unit]);
   useEffect(() => { setOutYears([assessYear]); }, [assessYear]);
   const want = (k: 'baseline' | 'plan' | 'assessment') => out.full || out[k];
   const anyOut = out.full || out.baseline || out.plan || out.assessment;
@@ -562,6 +581,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
             </select>
           </Field>
           {def.units.length > 1 && <Field label="Unit of Measure"><Sel value={sel.unitOpt} onChange={v => patch({ unitOpt: v })} options={def.units} /></Field>}
+          {def.process && (
+            <Field label="Process / Section">
+              <select className={inputCls} value={sel.processId || ''} onChange={e => patch({ processId: e.target.value })}>
+                {processOptions.length
+                  ? processOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)
+                  : <option value="">No saved process columns found</option>}
+              </select>
+            </Field>
+          )}
           {def.waste && (<>
             <Field label="Waste Type"><Sel value={sel.wasteType} onChange={v => patch({ wasteType: v as any, wasteItem: 'All Items' })} options={[...WASTE_TYPES]} /></Field>
             <Field label="Waste Item">
@@ -610,7 +638,7 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
             </Field>
           )}
         </div>
-        <p className="text-[11px] text-gray-400">Resource: <b>{def.label}</b> • Conversions: 1 kWh = 3.6 MJ, 1 m³ NG = 38.3 MJ, 1 L diesel = 35.8 MJ.</p>
+        <p className="text-[11px] text-gray-400">Resource: <b>{def.label}</b> • {def.process ? 'Process electricity is normalized against the selected shipment-production denominator for each month.' : 'Conversions: 1 kWh = 3.6 MJ, 1 m³ NG = 38.3 MJ, 1 L diesel = 35.8 MJ.'}</p>
       </div>
 
       {/* SECTION 1 */}
@@ -741,6 +769,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
         <div className="mt-4 flex gap-3">
           <button onClick={doPrint} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"><Printer size={15} /> Print / Save PDF</button>
           <button onClick={doExcel} className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"><FileSpreadsheet size={15} /> Export Excel</button>
+          {printProfiles.length > 0 && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-gray-600">
+              Print signatories
+              <select value={selectedPrintProfileId || resolveUnitSignatoryProfile(unit, 'Environment & Sustainability').id}
+                onChange={e => setSelectedPrintProfileId(e.target.value)} className={inputCls}>
+                {printProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+              </select>
+            </label>
+          )}
         </div>
       </Card>
 
@@ -780,10 +817,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
                     <div style={{ gridColumn: '1 / -1', background: '#fff', color: '#334155' }}><DonutChart slices={statusSlices} /></div>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 40, gap: 24 }}>
-                    {[['Prepared By', profile.implementation[0]], ['Reviewed By', profile.implementation[1]], ['Approved By', profile.advisory[0]]].map(([label, m]) => (
-                      <div key={label as string} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
-                        <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 36 }}><b>{label as string}</b></div>
-                        <div>{(m as Member | undefined)?.name || ''}</div><div style={{ color: '#666' }}>{(m as Member | undefined)?.designation || ''}</div>
+                    {[
+                      { label: 'Prepared By', person: printSignatories.preparedBy },
+                      { label: 'Checked By', person: printSignatories.checkedBy },
+                      { label: 'Approved By', person: printSignatories.approvedBy },
+                    ].map(({ label, person }) => (
+                      <div key={label} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
+                        {person.signatureUrl && <img src={person.signatureUrl} alt="" style={{ maxHeight: 40, maxWidth: 130, objectFit: 'contain', margin: '0 auto 4px' }} />}
+                        <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 8 }}><b>{label}</b></div>
+                        <div>{person.name}</div><div style={{ color: '#666' }}>{person.designation}</div>
                       </div>))}
                   </div>
                 </section>
@@ -799,10 +841,15 @@ const BaselineTargetEvaluation: React.FC<Props> = ({ activeSubModule, selectedUn
                   <div key={y} className="bte-break"><h3>Target Evaluation — Assessment Year {y}</h3>{assessTable(y, assess(mode, baseSeries, seriesByYear[y] || null))}</div>))}
                 {want('assessment') && (<div><h3>Yearly Target Review</h3>{yearlyTable}</div>)}
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 40, gap: 24 }}>
-                  {[['Prepared By', profile.implementation[0]], ['Reviewed By', profile.implementation[1]], ['Approved By', profile.advisory[0]]].map(([label, m]) => (
-                    <div key={label as string} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
-                      <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 36 }}><b>{label as string}</b></div>
-                      <div>{(m as Member | undefined)?.name || ''}</div><div style={{ color: '#666' }}>{(m as Member | undefined)?.designation || ''}</div>
+                  {[
+                    { label: 'Prepared By', person: printSignatories.preparedBy },
+                    { label: 'Checked By', person: printSignatories.checkedBy },
+                    { label: 'Approved By', person: printSignatories.approvedBy },
+                  ].map(({ label, person }) => (
+                    <div key={label} style={{ flex: 1, textAlign: 'center', fontSize: 11 }}>
+                      {person.signatureUrl && <img src={person.signatureUrl} alt="" style={{ maxHeight: 40, maxWidth: 130, objectFit: 'contain', margin: '0 auto 4px' }} />}
+                      <div style={{ borderTop: '1px solid #111', paddingTop: 4, marginTop: 8 }}><b>{label}</b></div>
+                      <div>{person.name}</div><div style={{ color: '#666' }}>{person.designation}</div>
                     </div>))}
                 </div>
               </>

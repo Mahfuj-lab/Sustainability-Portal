@@ -28,6 +28,7 @@ import LegalRequirementMonitoring from './modules/LegalRequirementMonitoring';
 import MrslRslMonitoring from './modules/MrslRslMonitoring';
 import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
+import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
 import DocumentsModule from './modules/DocumentsModule';
 import CorporateCalendar from './modules/CorporateCalendar';
@@ -313,8 +314,8 @@ type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 // Backward-compatible permission aliases (old module ids -> restructured ids)
 const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
   mcd_data_management: ['esg_data_management'],
-  mcd_fabrics: ['esg_mcd_data'],
-  mcd_accessories: ['esg_mcd_data'],
+  mcd_fabrics: ['esg_mcd_fabrics'],
+  mcd_accessories: ['esg_mcd_accessories'],
   legal_requirement: ['license_permit'],
   lp_social: ['lp_tracking'],
   lp_environment: ['lp_tracking'],
@@ -345,8 +346,12 @@ const normalizeUser = (raw: any): UserRecord => {
     MODULE_PERMISSION_OPTIONS.map(option => {
       const explicit = rawAccess?.[option.id];
       if (explicit === 'edit_export' || explicit === 'view_export' || explicit === 'none') return [option.id, explicit];
-      if (!storedModules.includes(option.id) && !allowedModules.includes(option.id)) return [option.id, 'none'];
-      const legacyPermission = modulePermissions[option.id];
+      const parent = MODULES.find(module => module.subModules.some(sub => sub.id === option.id));
+      const parentId = parent?.id || (option.id === 'esg_mcd_accessories' || option.id === 'esg_mcd_fabrics' ? 'esg_mcd_data' : undefined);
+      const parentAccess = parentId ? rawAccess?.[parentId] : undefined;
+      if (parentAccess === 'edit_export' || parentAccess === 'view_export' || parentAccess === 'none') return [option.id, parentAccess];
+      const legacyPermission = modulePermissions[option.id] || (parentId ? modulePermissions[parentId] : undefined);
+      if (!storedModules.includes(option.id) && !allowedModules.includes(option.id) && !(parentId && (storedModules.includes(parentId) || allowedModules.includes(parentId)))) return [option.id, 'none'];
       return [option.id, raw?.role === 'viewer' || legacyPermission === 'viewer' ? 'view_export' : 'edit_export'];
     }),
   ) as UserRecord['moduleAccess'];
@@ -489,7 +494,7 @@ const MODULES = [
       { id: 'inv_air_emission', label: 'Air Emission & Stack Monitoring' },
       { id: 'inv_refrigerant', label: 'Refrigerant & ODS' },
       { id: 'inv_chemical', label: 'Chemical Inventory & ZDHC' },
-      { id: 'inv_transport', label: 'Employee Commuting & Logistics' },
+      { id: 'inv_process_electricity', label: 'Process Wise Electricity Breakdown' },
       { id: 'inv_ghg_summary', label: 'GHG Emission Summary (Scope 1, 2, 3)' },
     ],
   },
@@ -581,6 +586,8 @@ const MODULE_PERMISSION_OPTIONS = [
   ]),
   { id: 'excel_export', label: 'Custom Excel Export' },
   { id: 'settings', label: 'Settings' },
+  { id: 'esg_mcd_accessories', label: 'ESG Data Management / MCD Data — Accessories & Trims' },
+  { id: 'esg_mcd_fabrics', label: 'ESG Data Management / MCD Data — Fabrics Input' },
 ];
 
 // ============================================================
@@ -823,7 +830,8 @@ const routeForRecord = (record: SavedWorkspaceRecord): string => {
   if (/chemical/.test(id)) return 'inv_chemical';
   if (/refrigerant/.test(id)) return 'inv_refrigerant';
   if (/air_emission/.test(id)) return 'inv_air_emission';
-  if (/commuting|transport/.test(id)) return 'inv_transport';
+  if (/process.?wise.?electricity|process_electricity/.test(id)) return 'inv_process_electricity';
+  if (/commuting|transport/.test(id)) return 'inv_fuel_vehicles';
   if (/ghg/.test(id)) return 'inv_ghg_summary';
   if (/bte_normalized/.test(id)) return 'bte_normalized';
   if (/bte_absolute/.test(id)) return 'bte_absolute';
@@ -2885,6 +2893,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [logoOk, setLogoOk] = useState(true);
   const [tickerConfig, setTickerConfig] = useState<any>(null);
   const [expiryAlerts, setExpiryAlerts] = useState<string[]>([]);
+  const [processTickerAlerts, setProcessTickerAlerts] = useState<string[]>([]);
   const [tickerIndex, setTickerIndex] = useState(0);
   let brandLogo = '/epyllion-logo.png';
   try { brandLogo = localStorage.getItem('corporate_brand_logo') || '/epyllion-logo.png'; } catch {}
@@ -2959,6 +2968,104 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
     return () => { cancelled = true; };
   }, [tickerConfig, restGet, unit, year, isGroup, units]);
 
+  useEffect(() => {
+    if (!tickerConfig?.enabled || tickerConfig.sources?.process_electricity?.enabled === false) {
+      setProcessTickerAlerts([]);
+      return;
+    }
+    let cancelled = false;
+    const readPayload = async (unitName: string, targetYear: number, moduleId: string, localKey: string) => {
+      try {
+        const doc = await restGet(`inventory_data/${unitName}_${targetYear}_${moduleId}`);
+        if (doc?.data && typeof doc.data === 'object') return doc.data;
+      } catch (error) {
+        console.error(`Could not load ${moduleId} for ${unitName} (${targetYear}).`, error);
+      }
+      try {
+        const local = safeParse(localStorage.getItem(localKey));
+        if (local && typeof local === 'object') return local;
+      } catch (error) {
+        console.error(`Could not read the local ${moduleId} data for ${unitName} (${targetYear}).`, error);
+      }
+      return null;
+    };
+    const loadProcessAlerts = async () => {
+      const monitoredUnits = (Array.isArray(tickerConfig.units) && tickerConfig.units.length
+        ? tickerConfig.units : isGroup ? units : [unit]).filter((name: string) => units.includes(name));
+      const alerts: string[] = [];
+      await Promise.all(monitoredUnits.map(async (name: string) => {
+        const [processData, productionData] = await Promise.all([
+          readPayload(name, year, 'process_electricity', `process_electricity_${name}_${year}`),
+          readPayload(name, year, 'prod_ops', `prod_ops_${name}_${year}`),
+        ]);
+        if (!Array.isArray(processData?.columns) || !processData?.values) return;
+        const productionRows = monthlyRows(productionData?.rows ?? productionData?.data ?? productionData);
+        const processRows = MONTH_NAMES.map((monthName: string, index: number) => ({
+          index,
+          values: processData.values[monthName] || processData.values[monthName.slice(0, 3)] || {},
+        }));
+        let latestIndex = -1;
+        for (let index = processRows.length - 1; index >= 0; index -= 1) {
+          if (processData.columns.some((column: any) => n(processRows[index].values[column.id]) > 0)) { latestIndex = index; break; }
+        }
+        if (latestIndex < 0) return;
+        const currentProduction = productionRows.find(row => MONTH_INDEX(row.month) === latestIndex)?.row;
+        const shipmentPcs = sumNumericTree(currentProduction?.shipPcs);
+        const periodMonth = MONTH_NAMES[latestIndex];
+        await Promise.all(processData.columns.map(async (column: any) => {
+          const kwh = n(processRows[latestIndex].values[column.id]);
+          if (!(kwh > 0)) return;
+          const intensity = shipmentPcs > 0 ? kwh / shipmentPcs : null;
+          let baselineIntensity: number | null = null;
+          let targetIntensity: number | null = null;
+          for (let baseYear = year - 1; baseYear >= Math.max(2022, year - 6); baseYear -= 1) {
+            const rawKey = `bte_${name}_${baseYear}_Normalized_process_electricity_Production_total_All_Sources_All_Waste_All_Items_Recycled_Reused_Pcs_shipment_kWh_${column.id}`;
+            const targetKey = rawKey.replace(/[^A-Za-z0-9_-]+/g, '-');
+            let targetConfig = safeParse(localStorage.getItem(targetKey));
+            if (targetConfig?.config) targetConfig = targetConfig.config;
+            if (!targetConfig && restGet) {
+              try {
+                const targetDoc = await restGet(`esg_data/${targetKey}`);
+                targetConfig = targetDoc?.config || null;
+              } catch (error) {
+                console.error(`Could not load the process electricity target for ${name} / ${column.name}.`, error);
+              }
+            }
+            if (!targetConfig) continue;
+            const [baseProcess, baseProduction] = await Promise.all([
+              readPayload(name, baseYear, 'process_electricity', `process_electricity_${name}_${baseYear}`),
+              readPayload(name, baseYear, 'prod_ops', `prod_ops_${name}_${baseYear}`),
+            ]);
+            const baseColumn = baseProcess?.columns?.find((item: any) => item.id === column.id);
+            if (!baseColumn) continue;
+            const baseRows = monthlyRows(baseProduction?.rows ?? baseProduction?.data ?? baseProduction);
+            let kwhTotal = 0, pcsTotal = 0;
+            MONTH_NAMES.forEach((monthName: string, index: number) => {
+              const row = baseProcess.values?.[monthName] || baseProcess.values?.[monthName.slice(0, 3)] || {};
+              kwhTotal += n(row[baseColumn.id]);
+              const productionRow = baseRows.find(item => MONTH_INDEX(item.month) === index)?.row;
+              pcsTotal += sumNumericTree(productionRow?.shipPcs);
+            });
+            if (pcsTotal > 0) {
+              baselineIntensity = kwhTotal / pcsTotal;
+              const duration = Math.max(1, n(targetConfig.duration));
+              const reduction = (n(targetConfig.ltPct) / duration) * (year - baseYear);
+              targetIntensity = baselineIntensity * Math.max(0, 1 - reduction / 100);
+            }
+            break;
+          }
+          const reference = targetIntensity ?? baselineIntensity;
+          const deviation = intensity !== null && reference !== null && reference > 0
+            ? ((intensity - reference) / reference) * 100 : null;
+          alerts.push(`${name} ${column.name} Electricity: ${fmt(kwh, 0)} kWh${intensity === null ? '' : ` (${fmt(intensity, 4)} kWh/pcs)`}${deviation === null ? '' : ` — ${Math.abs(deviation).toFixed(1)}% ${deviation <= 0 ? 'below' : 'above'} ${targetIntensity === null ? 'baseline' : 'target'}`}`);
+        }));
+      }));
+      if (!cancelled) setProcessTickerAlerts(alerts.slice(0, 8));
+    };
+    void loadProcessAlerts();
+    return () => { cancelled = true; };
+  }, [tickerConfig, restGet, unit, year, isGroup, units]);
+
   const tickerItems = useMemo(() => {
     if (!tickerConfig?.enabled) return [];
     const enabled = (key: string) => tickerConfig.sources?.[key]?.enabled !== false;
@@ -2978,10 +3085,11 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
     if (enabled('chemical') && model?.kpi.chemical_expiring) {
       items.push(`${model.kpi.chemical_expiring} chemical SDS item(s) expired or expiring soon`);
     }
+    if (tickerConfig.sources?.process_electricity?.enabled !== false) items.push(...processTickerAlerts);
     items.push(...calendarNotifications);
     if (Array.isArray(tickerConfig.customMessages)) items.push(...tickerConfig.customMessages);
     return items.slice(0, Math.max(1, Number(tickerConfig.maxItems) || 12));
-  }, [tickerConfig, model, isGroup, unit, expiryAlerts, calendarNotifications]);
+  }, [tickerConfig, model, isGroup, unit, expiryAlerts, processTickerAlerts, calendarNotifications]);
 
   useEffect(() => {
     if (tickerConfig?.mode !== 'rotate' || tickerItems.length < 2) return;
@@ -3611,6 +3719,11 @@ const App: React.FC = () => {
     const parent = MODULES.find(module => module.subModules.some(sub => sub.id === moduleId));
     const parentId = parent?.id || moduleId;
     const storedAccess = user.moduleAccess;
+    if (moduleId === 'esg_mcd_data' && storedAccess && storedAccess[moduleId] === 'none') {
+      const sectionAccess = [storedAccess.esg_mcd_accessories, storedAccess.esg_mcd_fabrics];
+      if (sectionAccess.includes('edit_export')) return 'edit_export';
+      if (sectionAccess.includes('view_export')) return 'view_export';
+    }
     if (storedAccess && Object.prototype.hasOwnProperty.call(storedAccess, moduleId)) {
       const direct = storedAccess[moduleId];
       return direct === 'edit_export' || direct === 'view_export' ? direct : 'none';
@@ -5321,11 +5434,17 @@ const App: React.FC = () => {
 
           {activeModule === 'esg_mcd_data' && (
             <McdDataManagement
-              activeSubModule="mcd_fabrics"
+              activeSubModule="mcd_accessories"
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              restGet={restGet}
+              restSet={restSet}
+              sectionPermissions={{
+                accessories: getModuleAccess('esg_mcd_accessories') === 'edit_export',
+                fabrics: getModuleAccess('esg_mcd_fabrics') === 'edit_export',
+              }}
             />
           )}
 
@@ -5398,11 +5517,21 @@ const App: React.FC = () => {
           )}
 
 
-          {activeModule.startsWith('inv_') && (
+          {activeModule.startsWith('inv_') && activeModule !== 'inv_process_electricity' && (
             <InventoryManagement
               activeSubModule={activeModule}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
+              selectedYear={year.toString()}
+              userRole={effectiveModuleRole}
+              restGet={restGet}
+              restSet={restSet}
+            />
+          )}
+
+          {activeModule === 'inv_process_electricity' && (
+            <ProcessWiseElectricityBreakdown
+              selectedUnit={factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
               restGet={restGet}

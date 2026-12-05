@@ -28,11 +28,12 @@ export type Category = 'Production' | 'Domestic';
 export type DenomKind = 'Pcs' | 'Kg' | 'SAM' | 'Manpower';
 export type ResourceId =
   | 'total_energy' | 'total_water' | 'total_waste' | 'elec' | 'ng' | 'diesel'
-  | 'water_withdrawal' | 'wastewater' | 'ghg' | 'waste_generation' | 'waste_disposal';
+  | 'water_withdrawal' | 'wastewater' | 'ghg' | 'waste_generation' | 'waste_disposal' | 'process_electricity';
 
 export interface ResourceDef {
   id: ResourceId; label: string; units: string[]; baseUnit: string;
   usesCategory?: boolean; categoryOptions?: string[]; waste?: boolean; water?: boolean;
+  process?: boolean;
 }
 export const RESOURCES: ResourceDef[] = [
   { id: 'total_energy', label: 'Total Energy', units: ['MJ', 'kWh'], baseUnit: 'MJ' },
@@ -46,6 +47,7 @@ export const RESOURCES: ResourceDef[] = [
   { id: 'ghg', label: 'GHG Emissions (CO₂e)', units: ['kg CO₂e', 'Ton CO₂e'], baseUnit: 'kg CO₂e', usesCategory: true },
   { id: 'waste_generation', label: 'Waste Generation', units: ['kg', 'Ton'], baseUnit: 'kg', waste: true },
   { id: 'waste_disposal', label: 'Waste Disposal Method', units: ['kg', 'Ton'], baseUnit: 'kg', waste: true },
+  { id: 'process_electricity', label: 'Process-Wise Electricity', units: ['kWh'], baseUnit: 'kWh', process: true },
 ];
 export const getResource = (id: ResourceId) => RESOURCES.find(r => r.id === id) || RESOURCES[0];
 
@@ -62,6 +64,7 @@ export interface Selection {
   ghgScope: GhgScope;
   wasteType: typeof WASTE_TYPES[number]; wasteItem: string; waterSource: string;
   disposal: string; denom: 'Pcs' | 'Kg' | 'SAM'; productionBasis: 'shipment' | 'floor';
+  processId?: string;
 }
 export type GhgScope = 'total' | 'scope12' | 'scope1' | 'scope2' | 'scope3';
 export const GHG_SCOPES: { value: GhgScope; label: string }[] = [
@@ -199,7 +202,7 @@ export const monthRows = (payload: any): (any | null)[] => {
 // ============================================================
 export interface Bundle {
   elec: any; fuel: any; boiler: any; prod: any; water: any; ww: any; waste: any;
-  refrigerant: any; chemical: any; commuting: any;
+  refrigerant: any; chemical: any; commuting: any; processElectricity: any;
   src: Record<string, 'firestore' | 'local' | 'legacy' | 'none'>;
 }
 const MODULES: Record<string, string[]> = {
@@ -213,11 +216,13 @@ const MODULES: Record<string, string[]> = {
   refrigerant: ['refrigerant_ods'],
   chemical: ['chemical_zdhc', 'chemical', 'chemical_inventory'],
   commuting: ['commuting_logistics'],
+  processElectricity: ['process_electricity'],
 };
 export const MODULE_LABELS: Record<string, string> = {
   elec: 'Electricity & Solar', fuel: 'NG / Diesel / Vehicles', boiler: 'Boiler & Generator',
   prod: 'Production & Operations', water: 'Water Withdrawal', ww: 'Wastewater & ETP', waste: 'Waste Management',
   refrigerant: 'Refrigerant & ODS', chemical: 'Chemical Inventory', commuting: 'Commuting & Logistics',
+  processElectricity: 'Process-Wise Electricity',
 };
 
 const readLocal = (prefixes: string[], unit: string, year: number): any => {
@@ -237,7 +242,7 @@ const readLocal = (prefixes: string[], unit: string, year: number): any => {
 };
 
 export const loadBundle = async (unit: string, year: number, restGet?: InventoryRestGet): Promise<Bundle> => {
-  const bundle: Bundle = { elec: null, fuel: null, boiler: null, prod: null, water: null, ww: null, waste: null, refrigerant: null, chemical: null, commuting: null, src: {} };
+  const bundle: Bundle = { elec: null, fuel: null, boiler: null, prod: null, water: null, ww: null, waste: null, refrigerant: null, chemical: null, commuting: null, processElectricity: null, src: {} };
   await Promise.all(Object.keys(MODULES).map(async key => {
     let payload: any = null;
     let source: Bundle['src'][string] = 'none';
@@ -549,6 +554,12 @@ export const buildSeries = (b: Bundle | undefined, sel: Selection, ctx: Ctx, yea
     const e = elecMonth(rE[m]);
     const fu = fuelMonth(rF[m], rB[m], e);
     switch (sel.resource) {
+      case 'process_electricity': {
+        const monthName = MONTHS[m];
+        const values = b.processElectricity?.values || {};
+        const row = values[monthName] || values[String(m)] || values[String(m + 1)] || {};
+        return num(row[sel.processId || '']);
+      }
       case 'elec': return pick(e);
       case 'ng': return pick(fu.ng);
       case 'diesel': return pick(fu.diesel);

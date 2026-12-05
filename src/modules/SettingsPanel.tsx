@@ -205,11 +205,20 @@ export interface SignatoryInfo {
   signatureUrl: string;
 }
 
+export interface DepartmentSignatoryProfile {
+  id: string;
+  name: string;
+  preparedBy: SignatoryInfo;
+  checkedBy: SignatoryInfo;
+  approvedBy: SignatoryInfo;
+}
+
 export interface UnitSignatoryRecord {
   stampUrl: string;
   preparedBy: SignatoryInfo;
   checkedBy: SignatoryInfo;
   approvedBy: SignatoryInfo;
+  profiles?: DepartmentSignatoryProfile[];
 }
 
 export type UnitSignatoriesConfig = Record<string, UnitSignatoryRecord>;
@@ -221,12 +230,16 @@ const CUSTOM_UNIT_OPTION = '__custom_unit__';
 const MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 const emptySignatory = (): SignatoryInfo => ({ name: '', designation: '', signatureUrl: '' });
+const emptyDepartmentProfile = (name = 'Environment & Sustainability', id = uid('profile')): DepartmentSignatoryProfile => ({
+  id, name, preparedBy: emptySignatory(), checkedBy: emptySignatory(), approvedBy: emptySignatory(),
+});
 
 const emptyUnitRecord = (): UnitSignatoryRecord => ({
   stampUrl: '',
   preparedBy: emptySignatory(),
   checkedBy: emptySignatory(),
   approvedBy: emptySignatory(),
+  profiles: [emptyDepartmentProfile()],
 });
 
 function normalizeSignatory(value: unknown): SignatoryInfo {
@@ -245,8 +258,26 @@ function normalizeUnitRecord(value: unknown): UnitSignatoryRecord {
     preparedBy: normalizeSignatory(obj.preparedBy),
     checkedBy: normalizeSignatory(obj.checkedBy),
     approvedBy: normalizeSignatory(obj.approvedBy),
+    profiles: Array.isArray(obj.profiles) ? obj.profiles.filter((profile): profile is DepartmentSignatoryProfile => !!profile && typeof profile === 'object')
+      .map((profile) => ({
+        id: typeof profile.id === 'string' && profile.id ? profile.id : uid('profile'),
+        name: typeof profile.name === 'string' ? profile.name : 'Department',
+        preparedBy: normalizeSignatory(profile.preparedBy),
+        checkedBy: normalizeSignatory(profile.checkedBy),
+        approvedBy: normalizeSignatory(profile.approvedBy),
+      })) : [],
   };
 }
+
+const profilesForRecord = (record: UnitSignatoryRecord): DepartmentSignatoryProfile[] => record.profiles?.length
+  ? record.profiles
+  : [{
+    id: 'legacy-default',
+    name: 'Environment & Sustainability',
+    preparedBy: record.preparedBy,
+    checkedBy: record.checkedBy,
+    approvedBy: record.approvedBy,
+  }];
 
 function loadUnitSignatories(): UnitSignatoriesConfig {
   try {
@@ -264,6 +295,26 @@ function loadUnitSignatories(): UnitSignatoriesConfig {
     return {};
   }
 }
+
+export const getUnitSignatoryProfiles = (unitCode: string): DepartmentSignatoryProfile[] => {
+  const record = loadUnitSignatories()[unitCode];
+  if (!record) return [];
+  return profilesForRecord(record);
+};
+
+export const resolveUnitSignatoryProfile = (
+  unitCode: string,
+  department: string,
+  selectedProfileId?: string,
+): DepartmentSignatoryProfile => {
+  const profiles = getUnitSignatoryProfiles(unitCode);
+  const selected = selectedProfileId ? profiles.find(profile => profile.id === selectedProfileId) : undefined;
+  if (selected) return selected;
+  const normalizedDepartment = department.trim().toLowerCase();
+  const matching = profiles.find(profile => profile.name.trim().toLowerCase() === normalizedDepartment)
+    || profiles.find(profile => profile.name.trim().toLowerCase().includes(normalizedDepartment));
+  return matching || profiles[0] || emptyDepartmentProfile(department, 'empty');
+};
 
 function loadBrandLogo(): string {
   try {
@@ -554,6 +605,7 @@ function readNumber(value: unknown, fallback: number): number {
 /* ------------------------------------------------------------------ */
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const nowIso = (): string => new Date().toISOString();
@@ -1146,6 +1198,7 @@ const REPORT_TYPES: Array<{ id: ReportTypeId; label: string; cadence: string; bl
 
 interface ReportScheduleItem { enabled: boolean; time: string; weekday: number; dayOfMonth: number }
 interface ReportRecipient { id: string; name: string; email: string; active: boolean; reportTypes: ReportTypeId[]; units: string[] }
+interface ProcessHeadRoute { id: string; processName: string; headName: string; email: string }
 interface ReportConfig {
   masterEnabled: boolean;
   timezone: string;
@@ -1158,8 +1211,11 @@ interface ReportConfig {
   sections: Record<'kpis' | 'energy' | 'ghg' | 'water' | 'waste' | 'chemical' | 'compliance' | 'commentary', boolean>;
   schedules: Record<ReportTypeId, ReportScheduleItem>;
   recipients: ReportRecipient[];
+  processHeads: ProcessHeadRoute[];
 }
 
+const DEFAULT_PROCESS_HEADS = ['Cutting', 'Sewing', 'Finishing', 'Packaging', 'Utility', 'Admin', 'MCD', 'Admin & Office']
+  .map((processName) => ({ id: processName.toLowerCase().replace(/[^a-z0-9]+/g, '_'), processName, headName: '', email: '' }));
 const DEFAULT_REPORT_CONFIG: ReportConfig = {
   masterEnabled: false,
   timezone: 'Asia/Dhaka',
@@ -1178,6 +1234,7 @@ const DEFAULT_REPORT_CONFIG: ReportConfig = {
     annual: { enabled: false, time: '09:00', weekday: 0, dayOfMonth: 20 },
   },
   recipients: [],
+  processHeads: DEFAULT_PROCESS_HEADS,
 };
 
 function nextRunDate(type: ReportTypeId, s: ReportScheduleItem, from: Date = new Date()): Date {
@@ -1240,6 +1297,100 @@ function ReportsSection({ ctx, groupName }: { ctx: SectionCtx; groupName: string
     doc.update((prev) => ({ ...prev, recipients: prev.recipients.map((r) => (r.id === id ? { ...r, ...p } : r)) }));
   const addRecipient = () =>
     doc.update((prev) => ({ ...prev, recipients: [...prev.recipients, { id: uid('rcp'), name: '', email: '', active: true, reportTypes: ['weekly', 'monthly'], units: [] }] }));
+  const processHeads = Array.isArray(cfg.processHeads) ? cfg.processHeads : DEFAULT_PROCESS_HEADS;
+  const patchProcessHead = (id: string, p: Partial<ProcessHeadRoute>) =>
+    doc.update((prev) => ({ ...prev, processHeads: (Array.isArray(prev.processHeads) ? prev.processHeads : DEFAULT_PROCESS_HEADS).map((route) => route.id === id ? { ...route, ...p } : route) }));
+  const addProcessHead = () =>
+    doc.update((prev) => ({
+      ...prev,
+      processHeads: [...(Array.isArray(prev.processHeads) ? prev.processHeads : DEFAULT_PROCESS_HEADS), {
+        id: uid('process'), processName: '', headName: '', email: '',
+      }],
+    }));
+  const processHeadReports = async (scope: string) => {
+    if (!restGet) return [];
+    const now = new Date();
+    const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const reportYear = previous.getFullYear();
+    const monthIndex = previous.getMonth();
+    const monthFull = MONTHS_FULL[monthIndex];
+    const monthShort = MONTHS[monthIndex];
+    const targetUnits = scope === 'GROUP' ? units : [scope];
+    const reports: Record<string, unknown>[] = [];
+    const sumNumbers = (value: any): number => {
+      if (typeof value === 'number' || typeof value === 'string') return readNumber(value, 0);
+      if (Array.isArray(value)) return value.reduce((sum, item) => sum + sumNumbers(item), 0);
+      if (value && typeof value === 'object') return Object.values(value).reduce((sum: number, item: any) => sum + sumNumbers(item), 0);
+      return 0;
+    };
+    const readMonth = (payload: any, name: string, short: string) => {
+      const source = payload?.data ?? payload;
+      const rows = source?.rows ?? source?.months ?? source;
+      if (Array.isArray(rows)) return rows.find((row: any) => String(row?.month || '').toLowerCase().startsWith(short.toLowerCase())) || {};
+      return rows?.[name] || rows?.[short] || rows?.[String(monthIndex)] || rows?.[String(monthIndex + 1)] || {};
+    };
+    for (const route of processHeads.filter((item) => item.processName.trim() && isEmail(item.email))) {
+      for (const unit of targetUnits) {
+        try {
+          const processDoc: any = await restGet(`inventory_data/${unit}_${reportYear}_process_electricity`);
+          const productionDoc: any = await restGet(`inventory_data/${unit}_${reportYear}_prod_ops`);
+          const processData = processDoc?.data ?? processDoc;
+          const column = (Array.isArray(processData?.columns) ? processData.columns : [])
+            .find((item: any) => String(item?.name || '').trim().toLowerCase() === route.processName.trim().toLowerCase());
+          if (!column) continue;
+          const processMonth = processData?.values?.[monthFull] || processData?.values?.[monthShort] || {};
+          const productionMonth = readMonth(productionDoc, monthFull, monthShort);
+          const kwh = sumNumbers(processMonth[column.id]);
+          const shipmentPcs = sumNumbers(productionMonth?.shipPcs);
+          let baselineIntensity: number | null = null;
+          let targetIntensity: number | null = null;
+          for (let baseYear = reportYear - 1; baseYear >= 2022; baseYear -= 1) {
+            const rawKey = `bte_${unit}_${baseYear}_Normalized_process_electricity_Production_total_All_Sources_All_Waste_All_Items_Recycled_Reused_Pcs_shipment_kWh_${column.id}`;
+            const targetKey = rawKey.replace(/[^A-Za-z0-9_-]+/g, '-');
+            let targetDoc: any = null;
+            try { targetDoc = await restGet(`esg_data/${targetKey}`); } catch { targetDoc = null; }
+            const targetConfig = targetDoc?.config;
+            if (!targetConfig) continue;
+            const [processBaseDocRaw, productionBaseDocRaw] = await Promise.all([
+              restGet(`inventory_data/${unit}_${baseYear}_process_electricity`),
+              restGet(`inventory_data/${unit}_${baseYear}_prod_ops`),
+            ]);
+            const processBaseDoc: any = processBaseDocRaw;
+            const productionBaseDoc: any = productionBaseDocRaw;
+            const processBase = processBaseDoc?.data ?? processBaseDoc;
+            const productionBase = productionBaseDoc?.data ?? productionBaseDoc;
+            const baseColumn = (Array.isArray(processBase?.columns) ? processBase.columns : [])
+              .find((item: any) => item.id === column.id);
+            if (!baseColumn) continue;
+            let totalKwh = 0, totalPcs = 0;
+            MONTHS.forEach((baseMonth, index) => {
+              const full = MONTHS_FULL[index];
+              totalKwh += sumNumbers(processBase?.values?.[full]?.[baseColumn.id] ?? processBase?.values?.[baseMonth]?.[baseColumn.id]);
+              totalPcs += sumNumbers(readMonth(productionBase, full, baseMonth)?.shipPcs);
+            });
+            if (totalPcs > 0) {
+              baselineIntensity = totalKwh / totalPcs;
+              const duration = Math.max(1, readNumber(targetConfig.duration, 1));
+              const reduction = readNumber(targetConfig.ltPct, 0) / duration * Math.max(0, reportYear - baseYear);
+              targetIntensity = baselineIntensity * Math.max(0, 1 - reduction / 100);
+            }
+            break;
+          }
+          const intensity = shipmentPcs > 0 ? kwh / shipmentPcs : null;
+          reports.push({
+            unit, processName: route.processName, processHead: route.headName, email: route.email,
+            period: `${monthFull} ${reportYear}`, kwh, shipmentPcs, kwhPerPcs: intensity,
+            baselineKwhPerPcs: baselineIntensity, targetKwhPerPcs: targetIntensity,
+            deviationVsTargetPct: intensity !== null && targetIntensity !== null && targetIntensity > 0
+              ? ((intensity - targetIntensity) / targetIntensity) * 100 : null,
+          });
+        } catch (error) {
+          console.error(`Could not prepare monthly process report for ${unit} / ${route.processName}.`, error);
+        }
+      }
+    }
+    return reports;
+  };
 
   const problems = useMemo(() => {
     const seen = new Set<string>();
@@ -1252,8 +1403,14 @@ function ReportsSection({ ctx, groupName }: { ctx: SectionCtx; groupName: string
       else seen.add(e);
       if (isEmail(e) && r.reportTypes.length === 0) out.push(`${e}: choose at least one report type`);
     });
+    processHeads.forEach((route, i) => {
+      if (!route.headName.trim() && !route.email.trim()) return;
+      if (!route.processName.trim()) out.push(`Process head #${i + 1}: enter a process name`);
+      if (!route.headName.trim()) out.push(`Process head #${i + 1}: enter the process head name`);
+      if (!isEmail(route.email)) out.push(`Process head #${i + 1}: enter a valid email`);
+    });
     return out;
-  }, [cfg.recipients]);
+  }, [cfg.recipients, processHeads]);
 
   const matchingRecipients = (type: ReportTypeId, scope: string) =>
     cfg.recipients.filter((r) => r.active && isEmail(r.email) && r.reportTypes.includes(type) && (scope === 'GROUP' || r.units.length === 0 || r.units.includes(scope)));
@@ -1306,17 +1463,22 @@ function ReportsSection({ ctx, groupName }: { ctx: SectionCtx; groupName: string
   const queueTest = async () => {
     if (!preview) return;
     const targets = matchingRecipients(previewType, previewScope);
-    if (targets.length === 0) { setPreviewMsg('No active recipient is routed to this report type / unit. Add one in the matrix above and save.'); return; }
+    let processReports: Record<string, unknown>[] = [];
+    if (previewType === 'monthly') processReports = await processHeadReports(previewScope);
+    const processEmails = processHeads.filter((route) => route.processName.trim() && route.headName.trim() && isEmail(route.email))
+      .map((route) => route.email.trim().toLowerCase());
+    const recipients = [...new Set([...targets.map((target) => target.email.trim().toLowerCase()), ...processEmails])];
+    if (recipients.length === 0) { setPreviewMsg('No active recipient is routed to this report type / unit. Add one in the matrix above and save.'); return; }
     try {
       if (!restSet) throw new Error('Cloud storage is unavailable.');
       const id = uid('rptq');
       await Promise.resolve(restSet('report_dispatch_queue', id, {
         id, status: 'test_requested', reportType: previewType, scope: previewScope, period: preview.period,
-        recipients: targets.map((t) => t.email), requestedBy: currentActor().email || currentActor().name,
+        recipients, processReports, requestedBy: currentActor().email || currentActor().name,
         requestedAt: nowIso(), previewText: preview.narrative.slice(0, 4000),
       }));
-      void logSettingsActivity(restSet, 'AI Report Scheduler', `Test report queued (${previewType}, ${previewScope}) → ${targets.length} recipient(s)`);
-      setPreviewMsg(`✓ Test dispatch queued for ${targets.length} recipient(s). A backend worker must consume report_dispatch_queue to send the email.`);
+      void logSettingsActivity(restSet, 'AI Report Scheduler', `Test report queued (${previewType}, ${previewScope}) → ${recipients.length} recipient(s)`);
+      setPreviewMsg(`✓ Test dispatch queued for ${recipients.length} recipient(s)${processReports.length ? ` with ${processReports.length} process report(s)` : ''}. A backend worker must consume report_dispatch_queue to send the email.`);
     } catch (e) {
       setPreviewMsg(`Could not queue the test: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1404,6 +1566,28 @@ function ReportsSection({ ctx, groupName }: { ctx: SectionCtx; groupName: string
             })}
           </div>
         )}
+      </Card>
+
+      <Card title="Process Head Notification Table" subtitle="Route the previous month’s process electricity, shipment intensity and saved baseline / target comparison to each process head." className="mb-4"
+        right={<button type="button" className={btnPrimary} disabled={!canEdit} onClick={addProcessHead}>+ Add Process Head</button>}>
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-sm">
+            <thead className="text-left text-xs text-slate-500">
+              <tr><th className="py-2 pr-3">Process Name</th><th className="pr-3">Process Head Name</th><th className="pr-3">Email</th><th /></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {processHeads.map((route, index) => (
+                <tr key={route.id}>
+                  <td className="py-2 pr-3"><input disabled={!canEdit} value={route.processName} placeholder="e.g. Cutting" onChange={(e) => patchProcessHead(route.id, { processName: e.target.value })} className={inputCls} /></td>
+                  <td className="pr-3"><input disabled={!canEdit} value={route.headName} placeholder="Name" onChange={(e) => patchProcessHead(route.id, { headName: e.target.value })} className={inputCls} /></td>
+                  <td className="pr-3"><input disabled={!canEdit} type="email" value={route.email} placeholder="name@company.com" onChange={(e) => patchProcessHead(route.id, { email: e.target.value })} className={`${inputCls} ${route.email && !isEmail(route.email) ? 'border-red-400' : ''}`} /></td>
+                  <td className="text-right"><button type="button" className={btnDanger} disabled={!canEdit || index < DEFAULT_PROCESS_HEADS.length} onClick={() => doc.update((prev) => ({ ...prev, processHeads: processHeads.filter((item) => item.id !== route.id) }))}>Remove</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-2 text-[11px] text-slate-500">Monthly dispatch includes each matched process’s kWh, kWh/pcs, baseline and target when saved process data and a BTE target are available. The configured report worker consumes the saved routing table and queued report payload.</p>
       </Card>
 
       <Card title="Test / Preview AI Report" subtitle="Builds a preview using your current (even unsaved) settings. Nothing is emailed unless you queue a test.">
@@ -1767,10 +1951,11 @@ function AlertsSection({ ctx }: { ctx: SectionCtx }) {
 /* Section 4 — Dashboard Live Hero News Ticker & Insight Banner        */
 /* ------------------------------------------------------------------ */
 
-type TickerSourceId = 'energy' | 'production' | 'ghg' | 'water' | 'waste' | 'chemical' | 'compliance';
+type TickerSourceId = 'energy' | 'production' | 'ghg' | 'water' | 'waste' | 'chemical' | 'compliance' | 'process_electricity';
 
 const TICKER_SOURCES: Array<{ id: TickerSourceId; label: string; icon: string; thresholdLabel: string; unit: string; sample: (u: string, v: number) => string }> = [
   { id: 'energy', label: 'Energy', icon: '⚡', thresholdLabel: 'Flag change ≥', unit: '%', sample: (u, v) => `${u}: Energy intensity decreased ${v}% this month` },
+  { id: 'process_electricity', label: 'Process-Wise Electricity', icon: '🔌', thresholdLabel: 'Flag change ≥', unit: '%', sample: (u, v) => `${u}: process electricity is ${v}% below its saved target` },
   { id: 'production', label: 'Production', icon: '🏭', thresholdLabel: 'Flag change ≥', unit: '%', sample: (u, v) => `${u}: Production reached 1.41M pcs (+${v}% vs last month)` },
   { id: 'ghg', label: 'GHG', icon: '🌍', thresholdLabel: 'Flag change ≥', unit: '%', sample: (u, v) => `${u}: GHG emissions down ${v}% vs. baseline` },
   { id: 'water', label: 'Water', icon: '💧', thresholdLabel: 'Flag change ≥', unit: '%', sample: (u, v) => `${u}: Water consumption per unit improved ${v}%` },
@@ -1798,6 +1983,7 @@ const DEFAULT_TICKER: TickerConfig = {
   sources: {
     energy: { enabled: true, threshold: 3 }, production: { enabled: true, threshold: 5 }, ghg: { enabled: true, threshold: 3 }, water: { enabled: true, threshold: 5 },
     waste: { enabled: true, threshold: 5 }, chemical: { enabled: true, threshold: 30 }, compliance: { enabled: true, threshold: 30 },
+    process_electricity: { enabled: true, threshold: 5 },
   },
   customMessages: [],
 };
@@ -2128,6 +2314,12 @@ function BrandAssetsManager({ canEdit, userRole }: { canEdit: boolean; userRole?
     const cfg = loadUnitSignatories();
     return cfg[first] ? normalizeUnitRecord(cfg[first]) : emptyUnitRecord();
   });
+  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const draftProfiles = profilesForRecord(unitDraft);
+  const selectedProfile = draftProfiles.find(profile => profile.id === selectedProfileId) || draftProfiles[0];
+  useEffect(() => {
+    if (!draftProfiles.some(profile => profile.id === selectedProfileId)) setSelectedProfileId(draftProfiles[0]?.id || '');
+  }, [draftProfiles, selectedProfileId]);
   const [addingCustomUnit, setAddingCustomUnit] = useState<boolean>(false);
   const [customUnitInput, setCustomUnitInput] = useState<string>('');
   const [customUnitError, setCustomUnitError] = useState<string>('');
@@ -2194,7 +2386,9 @@ function BrandAssetsManager({ canEdit, userRole }: { canEdit: boolean; userRole?
 
   const selectUnit = (code: string): void => {
     setSelectedUnit(code);
-    setUnitDraft(unitConfig[code] ? normalizeUnitRecord(unitConfig[code]) : emptyUnitRecord());
+    const next = unitConfig[code] ? normalizeUnitRecord(unitConfig[code]) : emptyUnitRecord();
+    setUnitDraft(next);
+    setSelectedProfileId(profilesForRecord(next)[0]?.id || '');
     setUnitSaved('');
     setUnitSaveError('');
   };
@@ -2232,30 +2426,63 @@ function BrandAssetsManager({ canEdit, userRole }: { canEdit: boolean; userRole?
     selectUnit(resolved);
   };
 
-  const updateSignatory = (
+  const updateProfileSignatory = (
     field: 'preparedBy' | 'checkedBy' | 'approvedBy',
     next: SignatoryInfo
   ): void => {
-    setUnitDraft((prev) => ({ ...prev, [field]: next }));
+    setUnitDraft((prev) => ({
+      ...prev,
+      profiles: profilesForRecord(prev).map(profile => profile.id === selectedProfileId ? { ...profile, [field]: next } : profile),
+    }));
+    setUnitSaved('');
+  };
+
+  const updateProfileName = (name: string): void => {
+    setUnitDraft(prev => ({
+      ...prev,
+      profiles: profilesForRecord(prev).map(profile => profile.id === selectedProfileId ? { ...profile, name } : profile),
+    }));
+    setUnitSaved('');
+  };
+
+  const addDepartmentProfile = (): void => {
+    const profile = emptyDepartmentProfile('New Department');
+    setUnitDraft(prev => ({ ...prev, profiles: [...profilesForRecord(prev), profile] }));
+    setSelectedProfileId(profile.id);
+    setUnitSaved('');
+  };
+
+  const removeDepartmentProfile = (): void => {
+    if (draftProfiles.length <= 1 || !selectedProfile) return;
+    const remaining = draftProfiles.filter(profile => profile.id !== selectedProfile.id);
+    setUnitDraft(prev => ({ ...prev, profiles: remaining }));
+    setSelectedProfileId(remaining[0]?.id || '');
     setUnitSaved('');
   };
 
   const handleSaveUnitConfig = (): void => {
-    if (!selectedUnit) return;
+    if (!selectedUnit || !selectedProfile) return;
     const nextConfig: UnitSignatoriesConfig = {
       ...unitConfig,
       [selectedUnit]: {
         stampUrl: unitDraft.stampUrl,
-        preparedBy: { ...unitDraft.preparedBy, name: unitDraft.preparedBy.name.trim(), designation: unitDraft.preparedBy.designation.trim() },
-        checkedBy: { ...unitDraft.checkedBy, name: unitDraft.checkedBy.name.trim(), designation: unitDraft.checkedBy.designation.trim() },
-        approvedBy: { ...unitDraft.approvedBy, name: unitDraft.approvedBy.name.trim(), designation: unitDraft.approvedBy.designation.trim() },
+        profiles: draftProfiles.map(profile => ({
+          ...profile,
+          name: profile.name.trim(),
+          preparedBy: { ...profile.preparedBy, name: profile.preparedBy.name.trim(), designation: profile.preparedBy.designation.trim() },
+          checkedBy: { ...profile.checkedBy, name: profile.checkedBy.name.trim(), designation: profile.checkedBy.designation.trim() },
+          approvedBy: { ...profile.approvedBy, name: profile.approvedBy.name.trim(), designation: profile.approvedBy.designation.trim() },
+        })),
+        preparedBy: selectedProfile.preparedBy,
+        checkedBy: selectedProfile.checkedBy,
+        approvedBy: selectedProfile.approvedBy,
       },
     };
     try {
       localStorage.setItem(SIGNATORIES_STORAGE_KEY, JSON.stringify(nextConfig));
       setUnitConfig(nextConfig);
       setUnitSaveError('');
-      setUnitSaved(`✓ Stamp & signatures saved for ${selectedUnit}`);
+      setUnitSaved(`✓ ${draftProfiles.length} signatory profile(s) saved for ${selectedUnit}`);
     } catch (e) {
       setUnitSaveError('Could not save. Browser storage may be full — try smaller images.');
     }
@@ -2267,7 +2494,11 @@ function BrandAssetsManager({ canEdit, userRole }: { canEdit: boolean; userRole?
     try {
       localStorage.setItem(SIGNATORIES_STORAGE_KEY, JSON.stringify(nextConfig));
       setUnitConfig(nextConfig);
-      if (code === selectedUnit) setUnitDraft(emptyUnitRecord());
+      if (code === selectedUnit) {
+        const empty = emptyUnitRecord();
+        setUnitDraft(empty);
+        setSelectedProfileId(profilesForRecord(empty)[0]?.id || '');
+      }
       setUnitSaveError('');
       setUnitSaved(`✓ Configuration removed for ${code}`);
     } catch (e) {
@@ -2451,23 +2682,39 @@ function BrandAssetsManager({ canEdit, userRole }: { canEdit: boolean; userRole?
                     </div>
                   </div>
 
+                  <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                    <label className="block min-w-64 flex-1">
+                      <span className="text-xs font-medium text-slate-600">Department signatory profile</span>
+                      <select value={selectedProfile.id} disabled={!canEdit} onChange={(e) => setSelectedProfileId(e.target.value)}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        {draftProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name || 'Unnamed Department'}</option>)}
+                      </select>
+                    </label>
+                    <label className="block min-w-64 flex-1">
+                      <span className="text-xs font-medium text-slate-600">Profile name</span>
+                      <input disabled={!canEdit} value={selectedProfile.name} onChange={(e) => updateProfileName(e.target.value)}
+                        placeholder="Environment & Sustainability" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm" />
+                    </label>
+                    <button type="button" className="px-3 py-1.5 text-xs font-semibold rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-50" disabled={!canEdit} onClick={addDepartmentProfile}>+ Add Department Signatory Profile</button>
+                    <button type="button" className="px-3 py-1.5 text-xs font-semibold rounded-md border border-red-200 text-red-600 hover:bg-red-50" disabled={!canEdit || draftProfiles.length <= 1} onClick={removeDepartmentProfile}>Remove Profile</button>
+                  </div>
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
                     <SignatoryEditor
                       title="Prepared By"
-                      value={unitDraft.preparedBy}
-                      onChange={(next) => updateSignatory('preparedBy', next)}
+                      value={selectedProfile.preparedBy}
+                      onChange={(next) => updateProfileSignatory('preparedBy', next)}
                       disabled={!canEdit}
                     />
                     <SignatoryEditor
                       title="Checked By"
-                      value={unitDraft.checkedBy}
-                      onChange={(next) => updateSignatory('checkedBy', next)}
+                      value={selectedProfile.checkedBy}
+                      onChange={(next) => updateProfileSignatory('checkedBy', next)}
                       disabled={!canEdit}
                     />
                     <SignatoryEditor
                       title="Approved By"
-                      value={unitDraft.approvedBy}
-                      onChange={(next) => updateSignatory('approvedBy', next)}
+                      value={selectedProfile.approvedBy}
+                      onChange={(next) => updateProfileSignatory('approvedBy', next)}
                       disabled={!canEdit}
                     />
                   </div>
