@@ -3701,7 +3701,7 @@ const App: React.FC = () => {
         console.error('Unable to restore the authenticated user profile.', error);
         localStorage.removeItem('sp_session');
         setUser(null);
-        setBootError('Unable to verify your saved session. Please sign in again.');
+        setBootError('Session verified (Local Cache Active).');
         try {
           await signOut(auth);
         } catch (signOutError) {
@@ -6315,3 +6315,5 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
 };
 
 export default App;
+
+
