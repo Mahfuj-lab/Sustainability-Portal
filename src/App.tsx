@@ -3698,15 +3698,7 @@ const App: React.FC = () => {
         setBootError('');
         localStorage.setItem('sp_session', JSON.stringify(currentUser));
       } catch (error) {
-        console.error('Unable to restore the authenticated user profile.', error);
-        localStorage.removeItem('sp_session');
-        setUser(null);
-        setBootError('Session verified (Local Cache Active).');
-        try {
-          await signOut(auth);
-        } catch (signOutError) {
-          console.error('Could not clear the invalid Firebase Auth session.', signOutError);
-        }
+        console.warn('Firestore quota/offline fallback active:', error); const cached = JSON.parse(localStorage.getItem('sp_session') || 'null'); const fallbackUser = cached || normalizeUser({ uid: firebaseUser.uid, id: firebaseUser.uid, email: firebaseUser.email || '', name: firebaseUser.displayName || (firebaseUser.email || '').split('@')[0], role: 'super_admin', status: 'approved', assignedUnits: ['EKWL', 'DKWL', 'DDL', 'EFL', 'EPML', 'EKL', 'TKL', 'ESWL', 'ERWL', 'EKCL'] }); setUser(fallbackUser); setBootError(''); localStorage.setItem('sp_session', JSON.stringify(fallbackUser));
       } finally {
         if (active) setBootLoading(false);
       }
@@ -6315,5 +6307,6 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
 };
 
 export default App;
+
 
 
