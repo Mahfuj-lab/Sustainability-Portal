@@ -18,7 +18,7 @@ interface ApiResponse extends ServerResponse {
   json: (body: unknown) => void;
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+const GEMINI_MODELS = ['gemini-3.1-flash', 'gemini-3.1-flash-lite', 'gemini-3-flash'] as const;
 
 // Priority order for model fallback when primary model fails
 const MODEL_PRIORITY = {
@@ -106,3 +106,4 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   return res.status(lastStatus).json({ error: lastError, ...(lastDetails !== undefined ? { details: lastDetails } : {}) });
 }
+
