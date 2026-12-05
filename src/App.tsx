@@ -137,7 +137,7 @@ const restExportAllDocuments = async (): Promise<{ collection: string; id: strin
   const pendingCollections = await restListCollectionIds();
   while (pendingCollections.length) {
     const collection = pendingCollections.shift()!;
-    const documents = await restList(collection);
+    const documents = await restList(collection).catch(() => []);
     for (const document of documents) {
       const { id, ...data } = document;
       exported.push({ collection, id: String(id || ''), data });
@@ -1646,7 +1646,7 @@ const loadDashboardBuckets = async (
   const docs = new Map<string, any>();
   const add = (list: any[]) => list.forEach(d => { if (d?.id) docs.set(d.id, d); });
   if (isGroup) {
-    try { add(await restList('inventory_data')); } catch (e) { console.error('Group inventory load failed.', e); }
+    try { add(await restList('inventory_data').catch(() => [])); } catch (e) { console.error('Group inventory load failed.', e); }
   } else {
     const res = await Promise.allSettled([
       restQuery('inventory_data', [{ field: 'unit', value: unit }]),
@@ -3803,7 +3803,7 @@ const App: React.FC = () => {
       if (loading) return;
       loading = true;
       try {
-        const events = await restList('portal_calendar_events');
+        const events = await restList('portal_calendar_events').catch(() => []);
         if (!active) return;
         const allowedUnits = new Set(isSuper || isAdmin ? FACTORIES : user.allowedUnits);
         const today = new Date();
@@ -4377,9 +4377,9 @@ const App: React.FC = () => {
     setSearchError('');
     try {
       const [inventory, esg, energy, production, calendar, documentIndexes, indexedDocuments, auditFiles] = await Promise.all([
-        restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
-        restList('portal_calendar_events'), restList('document_search_index').catch(() => []), restList('portal_document_index'),
-        restList('audit_files'),
+        restList('inventory_data').catch(() => []), restList('esg_data').catch(() => []), restList('energy_data').catch(() => []), restList('production_data').catch(() => []),
+        restList('portal_calendar_events').catch(() => []), restList('document_search_index').catch(() => []), restList('portal_document_index').catch(() => []),
+        restList('audit_files').catch(() => []),
       ]);
       const records = [
         ...inventory, ...esg, ...documentIndexes, ...indexedDocuments,
@@ -4431,7 +4431,7 @@ const App: React.FC = () => {
       running = true;
       try {
         const [inventory, esg, energy, production] = await Promise.all([
-          restList('inventory_data'), restList('esg_data'), restList('energy_data'), restList('production_data'),
+          restList('inventory_data').catch(() => []), restList('esg_data').catch(() => []), restList('energy_data').catch(() => []), restList('production_data').catch(() => []),
         ]);
         if (!active) return;
         const local = readLocalInventoryDrafts().map(draft => ({
@@ -4986,7 +4986,7 @@ const App: React.FC = () => {
 
   const loadUsers = async () => {
     setUserLoading(true);
-    try { const list = await restList('users'); setAllUsers(list.map(normalizeUser)); }
+    try { const list = await restList('users').catch(() => []); setAllUsers(list.map(normalizeUser)); }
     catch (e: any) { alert('Failed to load users: ' + e.message); }
     finally { setUserLoading(false); }
   };
@@ -4996,7 +4996,7 @@ const App: React.FC = () => {
     setAuditLoading(true);
     setAuditLogError(current => current.startsWith('Failed to load audit logs:') ? '' : current);
     try {
-      const logs = await restList('audit_logs');
+      const logs = await restList('audit_logs').catch(() => []);
       setAuditLogs(logs.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -6307,6 +6307,7 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
 };
 
 export default App;
+
 
 
 
