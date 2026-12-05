@@ -186,7 +186,7 @@ textarea {
   [class*="text-amber-7"], [class*="text-amber-8"], [class*="text-amber-9"],
   [class*="text-yellow-7"], [class*="text-yellow-8"], [class*="text-yellow-9"]
 ) {
-  color: #fcd34d !important;
+  color: #131C31 !important;
 }
 
 [data-theme="midnight-dark"] :is(
@@ -204,7 +204,7 @@ textarea {
   [class*="text-blue-7"], [class*="text-blue-8"], [class*="text-blue-9"],
   [class*="text-indigo-7"], [class*="text-indigo-8"], [class*="text-indigo-9"]
 ) {
-  color: #7dd3fc !important;
+  color: #0F172A !important;
 }
 
 [data-theme="midnight-dark"] :is(
@@ -325,19 +325,19 @@ textarea {
   [class~="bg-emerald-50"], [class~="bg-emerald-100"], [class~="bg-emerald-200"],
   [class~="bg-teal-50"], [class~="bg-teal-100"], [class~="bg-teal-200"]
 ) {
-  background-color: #7DD3FC !important;
+  background-color: #0F172A !important;
 }
 
 [data-theme="midnight-dark"] :is(
   [class~="bg-blue-50"], [class~="bg-blue-100"], [class~="bg-sky-50"], [class~="bg-sky-100"], [class~="bg-sky-200"]
 ) {
-  background-color: #7DD3FC !important;
+  background-color: #0F172A !important;
 }
 
 [data-theme="midnight-dark"] :is(
   [class~="bg-amber-50"], [class~="bg-amber-100"], [class~="bg-amber-200"]
 ) {
-  background-color: #FCD34D !important;
+  background-color: #131C31 !important;
 }
 
 [data-theme="midnight-dark"] :is(
