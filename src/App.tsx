@@ -87,9 +87,62 @@ const toFSFields = (obj: any): any => {
 };
 
 const FS_TTL=180000,fsM=new Map();const rC=(k:string,ig:boolean)=>{const m=fsM.get(k);if(m&&(ig||Date.now()-m.t<FS_TTL))return{h:1,d:m.d};try{const p=JSON.parse(localStorage.getItem('fsc_'+k)||'0');if(p&&(ig||Date.now()-p.t<FS_TTL)){fsM.set(k,p);return{h:1,d:p.d}}}catch{}return{h:0}};const wC=(k:string,d:any)=>{const e={t:Date.now(),d};fsM.set(k,e);try{localStorage.setItem('fsc_'+k,JSON.stringify(e))}catch{}};const invC=(p:string)=>{const col=p.split('/')[0];for(const k of [...fsM.keys()])if(k.includes(p)||k.includes('l:'+col))fsM.delete(k);try{Object.keys(localStorage).forEach(k=>{if(k.startsWith('fsc_')&&(k.includes(p)||k.includes('l:'+col)))localStorage.removeItem(k)})}catch{}};
-const restGet = async (path: string) => {const ck='g:'+path,f=rC(ck,false);if(f.h)return f.d;try{const r=await firestoreRequest(path);if(r.status===404){wC(ck,null);return null;}if(!r.ok){const s=rC(ck,true);if(s.h)return s.d;if(r.status===429)return null;throw new Error('GET '+path+' failed: '+r.status);}const j=await r.json(),res={id:j.name?.split('/').pop(),...fromFSFields(j.fields||{})};wC(ck,res);return res;}catch(e){const s=rC(ck,true);if(s.h)return s.d;return null;}};
+const clearAllFsCache=()=>{fsM.clear();try{Object.keys(localStorage).filter(k=>k.startsWith('fsc_')).forEach(k=>localStorage.removeItem(k))}catch{}};
+const restGet = async (path: string) => {
+  const ck = 'g:' + path, f = rC(ck, false);
+  if (f.h) return f.d;
+  try {
+    const r = await firestoreRequest(path);
+    if (r.status === 404) { wC(ck, null); return null; }
+    if (!r.ok) {
+      const s = rC(ck, true);
+      if (s.h) return s.d;
+      // 429 / other fail: never cache empty fallback
+      if (r.status === 429) return null;
+      throw new Error('GET ' + path + ' failed: ' + r.status);
+    }
+    const j = await r.json(), res = { id: j.name?.split('/').pop(), ...fromFSFields(j.fields || {}) };
+    wC(ck, res);
+    return res;
+  } catch (e) {
+    // Network / parse errors: prefer stale cache; never cache null fallback
+    const s = rC(ck, true);
+    if (s.h) return s.d;
+    return null;
+  }
+};
 
-const restList = async (collectionId: string): Promise<any[]> => {const ck='l:'+collectionId,f=rC(ck,false);if(f.h)return f.d;try{const docs:any[]=[];let pt='';do{const p=new URLSearchParams({pageSize:'1000'});if(pt)p.set('pageToken',pt);const r=await firestoreRequest(collectionId+'?'+p);if(!r.ok){if(r.status===404){wC(ck,[]);return [];}const s=rC(ck,true);if(s.h)return s.d;if(r.status===429)return [];throw new Error('LIST '+collectionId+' failed: '+r.status);}const j=await r.json();docs.push(...(j.documents||[]).map((d:any)=>({id:d.name?.split('/').pop(),...fromFSFields(d.fields||{})})));pt=j.nextPageToken||'';}while(pt);wC(ck,docs);return docs;}catch(e){const s=rC(ck,true);if(s.h)return s.d;return [];}};
+const restList = async (collectionId: string): Promise<any[]> => {
+  const ck = 'l:' + collectionId, f = rC(ck, false);
+  if (f.h) return f.d;
+  try {
+    const docs: any[] = [];
+    let pt = '';
+    do {
+      const p = new URLSearchParams({ pageSize: '1000' });
+      if (pt) p.set('pageToken', pt);
+      const r = await firestoreRequest(collectionId + '?' + p);
+      if (!r.ok) {
+        if (r.status === 404) { wC(ck, []); return []; }
+        const s = rC(ck, true);
+        if (s.h) return s.d;
+        // 429 / other fail: never cache empty fallback
+        if (r.status === 429) return [];
+        throw new Error('LIST ' + collectionId + ' failed: ' + r.status);
+      }
+      const j = await r.json();
+      docs.push(...(j.documents || []).map((d: any) => ({ id: d.name?.split('/').pop(), ...fromFSFields(d.fields || {}) })));
+      pt = j.nextPageToken || '';
+    } while (pt);
+    wC(ck, docs);
+    return docs;
+  } catch (e) {
+    // Network / parse errors: prefer stale cache; never cache [] fallback
+    const s = rC(ck, true);
+    if (s.h) return s.d;
+    return [];
+  }
+};
 
 const restListCollectionIds = async (parentPath = ''): Promise<string[]> => {
   const collectionIds: string[] = [];
@@ -3614,18 +3667,12 @@ const App: React.FC = () => {
   const moduleHistory = useRef<string[]>([]);
   const trackedModule = useRef(activeModule);
   const backNavigation = useRef(false);
-  useEffect(() => {
-    if (trackedModule.current !== activeModule) {
-      if (!backNavigation.current) moduleHistory.current.push(trackedModule.current);
-      backNavigation.current = false;
-      trackedModule.current = activeModule;
-    }
-  }, [activeModule]);
-  const handleBack = () => {
-    const previousModule = moduleHistory.current.pop() || 'dashboard';
-    backNavigation.current = true;
-    setActiveModule(previousModule);
-  };
+  const historyBootstrapped = useRef(false);
+  type PortalHistoryState = { module: string; modal?: 'editUser' | 'newUser' | 'voice' | 'sidebar' | null };
+  const pushPortalHistory = useCallback((state: PortalHistoryState, replace = false) => {
+    const method = replace ? 'replaceState' : 'pushState';
+    try { window.history[method](state, '', window.location.href); } catch { /* ignore */ }
+  }, []);
   const [expandedModules, setExpandedModules] = useState<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => typeof window === 'undefined' ? true : window.innerWidth >= 768);
   useEffect(() => {
@@ -4954,6 +5001,72 @@ const App: React.FC = () => {
   });
   const [backupLoading, setBackupLoading] = useState(false);
 
+  // ---------- Browser History API: mobile hardware/gesture back navigates modules & closes overlays ----------
+  useEffect(() => {
+    if (!historyBootstrapped.current) {
+      historyBootstrapped.current = true;
+      pushPortalHistory({ module: activeModule }, true);
+      trackedModule.current = activeModule;
+      return;
+    }
+    if (trackedModule.current !== activeModule) {
+      if (!backNavigation.current) {
+        moduleHistory.current.push(trackedModule.current);
+        pushPortalHistory({ module: activeModule });
+      }
+      backNavigation.current = false;
+      trackedModule.current = activeModule;
+    }
+  }, [activeModule, pushPortalHistory]);
+
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      const state = (event.state || {}) as PortalHistoryState;
+      let closedOverlay = false;
+      if (editingUser) { setEditingUser(null); closedOverlay = true; }
+      if (newUserOpen) { setNewUserOpen(false); closedOverlay = true; }
+      if (voiceAnswer || voiceError || voiceListening || liveConversationMode) {
+        setVoiceAnswer(null);
+        setVoiceError('');
+        setVoiceListening(false);
+        setLiveConversationMode(false);
+        if (speechRecognition.current) {
+          try { speechRecognition.current.stop(); } catch { /* ignore */ }
+        }
+        closedOverlay = true;
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 768 && sidebarOpen) {
+        setSidebarOpen(false);
+        closedOverlay = true;
+      }
+      if (closedOverlay) {
+        // Re-push current module so closing an overlay does not leave the page
+        pushPortalHistory({ module: activeModule });
+        return;
+      }
+      const nextModule = state.module || 'dashboard';
+      if (nextModule !== activeModule) {
+        backNavigation.current = true;
+        setActiveModule(nextModule);
+        return;
+      }
+      // Already on this module (typically Dashboard) — keep the user inside the app
+      pushPortalHistory({ module: activeModule || 'dashboard' });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [activeModule, editingUser, newUserOpen, voiceAnswer, voiceError, voiceListening, liveConversationMode, sidebarOpen, pushPortalHistory]);
+
+  const handleBack = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    const previousModule = moduleHistory.current.pop() || 'dashboard';
+    backNavigation.current = true;
+    setActiveModule(previousModule);
+  };
+
   useEffect(() => {
     const onAuditError = (event: Event) => {
       const detail = (event as CustomEvent<string>).detail;
@@ -5381,7 +5494,7 @@ const App: React.FC = () => {
               loading={dashLoading}
               error={dashError}
               updatedAt={dashUpdated}
-              onRefresh={() => setDashTick(t => t + 1)}
+              onRefresh={() => { clearAllFsCache(); setDashTick(t => t + 1); }}
               kpiSelection={kpiSelection}
               onKpiToggle={toggleKpi}
               onKpiReset={resetKpi}

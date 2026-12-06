@@ -300,8 +300,24 @@ export default function HumanResource({
   const displayUnit = unitFullName || selectedUnit || '—';
   const displayYear = selectedYear || '—';
 
+  if (activeSubModule === 'hr_total_manpower') {
+    return (
+      <div className="w-full">
+        <TotalManpowerManager
+          selectedUnit={selectedUnit}
+          unitFullName={unitFullName}
+          userRole={userRole}
+          pageEditing={pageEditing}
+          restGet={rest.restGet}
+          restSet={rest.restSet}
+          canEdit={userRole !== 'viewer'}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="w-full max-w-6xl mx-auto p-4 sm:p-6">
+    <div className="w-full">
       <div className="mb-6">
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-emerald-100 text-emerald-700">
@@ -334,7 +350,7 @@ export default function HumanResource({
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="w-full rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <h2 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
             <ClipboardList className="w-4 h-4 text-emerald-600" />
@@ -344,23 +360,11 @@ export default function HumanResource({
         </div>
 
         <div className="p-4">
-          {activeSubModule === 'hr_total_manpower' && (
-            <TotalManpowerManager
-              selectedUnit={selectedUnit}
-              unitFullName={unitFullName}
-              userRole={userRole}
-              pageEditing={pageEditing}
-              restGet={rest.restGet}
-              restSet={rest.restSet}
-              canEdit={userRole !== 'viewer'}
-            />
-          )}
           {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder />}
           {activeSubModule === 'hr_summary' && <SummaryPlaceholder />}
           {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder />}
 
-          {activeSubModule !== 'hr_total_manpower' &&
-            activeSubModule !== 'hr_work_station' &&
+          {activeSubModule !== 'hr_work_station' &&
             activeSubModule !== 'hr_summary' &&
             activeSubModule !== 'hr_gate_pass' && (
               <div className="flex items-center gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
