@@ -5832,6 +5832,7 @@ const App: React.FC = () => {
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
               pageEditing={effectivePageEditing}
+              canEditModule={canEdit && !yearLocked}
               isDark={currentTheme === 'midnight'}
               restGet={restGet}
               restGetFresh={restGetFresh}

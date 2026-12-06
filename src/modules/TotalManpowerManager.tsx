@@ -162,8 +162,6 @@ const LINE_COLS: { cat: Cat | null; key: string; input: boolean }[] = [
   ...CATS.flatMap(c => LINE_SUB_COLS.map(s => ({ cat: c.id as Cat | null, key: s.key as string, input: s.input }))),
   { cat: null, key: 'machines', input: true },
 ];
-// Fixed table widths (34px section tag + 130px designation + 46px per numeric column) keep every column visible without horizontal scrolling.
-const SUMMARY_TABLE_W = 34 + 130 + SUMMARY_COLS.length * 46;
 const CAT_TO_SUMMARY: Record<Cat, string> = {
   operator: 'sew_operator', asstOperator: 'sew_asst_operator', ironman: 'sew_line_ironman', inputman: 'sew_inputman',
 };
@@ -955,7 +953,7 @@ const NumInput: React.FC<{
   onPaste?: React.ClipboardEventHandler<HTMLInputElement>; placeholder?: string; label: string;
 }> = ({ value, editable, onChange, onPaste, placeholder, label }) => {
   // Locked cells render plain text: Midnight Pro paints every <input> #0F172A, which would punch dark boxes through tinted rows.
-  if (!editable) return <span className="block w-full px-0.5 py-1 text-right text-[10px] tabular-nums" title={label}>{value ?? ''}</span>;
+  if (!editable) return <span className="block w-full px-0.5 py-1 text-right text-[11.5px] tabular-nums" title={label}>{value ?? ''}</span>;
   return (
     <input type="number" inputMode="numeric" aria-label={label} value={value ?? ''} placeholder={placeholder}
       onChange={e => {
@@ -965,7 +963,7 @@ const NumInput: React.FC<{
       }}
       onPaste={onPaste}
       onWheel={e => e.currentTarget.blur()}
-      className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-0.5 py-1 text-right text-[10px] tabular-nums text-slate-100 outline-none transition [appearance:textfield] placeholder:text-slate-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+      className="w-full min-w-[44px] rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-right text-[11.5px] tabular-nums text-slate-100 outline-none transition [appearance:textfield] placeholder:text-slate-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
   );
 };
 
@@ -1443,14 +1441,13 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
 
   const statusChip = saveState === 'saving' ? 'Saving…' : saveState === 'pending' ? 'Unsaved — auto-saving' : saveState === 'error' ? 'Cloud save failed'
     : saveState === 'saved' ? `Auto-saved ${new Date(lastSaved).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-  // Header cells wrap over 2-3 lines so every numeric column can stay ultra-narrow (no horizontal scrolling on most screens).
-  const thBase = 'whitespace-normal break-words leading-[1.15] text-[9.5px] py-1.5 align-bottom font-bold uppercase tracking-tight text-emerald-200';
-  const thCls = `${thBase} px-1`;
-  const thNumCls = `${thBase} px-0.5 w-[46px] min-w-[44px] max-w-[52px]`;
-  const tdCls = 'whitespace-nowrap w-[46px] min-w-[44px] max-w-[52px] px-1 py-1 text-right tabular-nums text-[10px]';
+  // Tables are w-full / auto-layout: header cells wrap over 2-3 lines so the numeric columns share 100% of the width with no empty gap on the right.
+  const thBase = 'whitespace-normal break-words leading-tight text-[10.5px] py-2 align-bottom font-bold uppercase tracking-tight text-emerald-200';
+  const thCls = `${thBase} px-2`;
+  const thNumCls = `${thBase} px-2 min-w-[56px]`;
+  const tdCls = 'whitespace-nowrap px-2 py-2 text-right tabular-nums text-xs';
   const autoTd = `${tdCls} font-semibold text-cyan-200 bg-cyan-400/[0.04]`;
   const fmtCol = (v: number, isPct?: boolean) => (isPct ? `${v.toFixed(2)}%` : fmtN(v));
-  const lineTableW = 64 + 64 + CATS.length * LINE_SUB_COLS.length * 46 + 56 + (editable ? 30 : 0);
   const toastTone = toast?.tone === 'ok' ? 'border-emerald-400/40 text-emerald-100' : toast?.tone === 'warn' ? 'border-amber-400/50 text-amber-100' : 'border-rose-400/50 text-rose-100';
 
   return (
@@ -1578,16 +1575,11 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
 
         {entryView === 'summary' ? (
           <div className="overflow-x-auto p-2 sm:p-3">
-            <table className="table-fixed border-separate border-spacing-0 text-[10px]" style={{ width: SUMMARY_TABLE_W }}>
-              <colgroup>
-                <col className="w-[34px]" />
-                <col className="w-[130px]" />
-                {SUMMARY_COLS.map(c => <col key={c.key} className="w-[46px]" />)}
-              </colgroup>
+            <table className="w-full border-separate border-spacing-0 text-xs">
               <thead>
                 <tr className="bg-emerald-500/10">
-                  <th className={`${thCls} sticky left-0 z-20 w-[34px] bg-slate-900 text-center`}>Sec</th>
-                  <th className={`${thCls} sticky left-[34px] z-20 w-[130px] max-w-[140px] bg-slate-900 text-left`}>Designation</th>
+                  <th className={`${thCls} sticky left-0 z-20 w-[34px] min-w-[34px] max-w-[34px] !px-0.5 bg-slate-900 text-center`}>Sec</th>
+                  <th className={`${thCls} sticky left-[34px] z-20 min-w-[165px] bg-slate-900 text-left`}>Designation</th>
                   {SUMMARY_COLS.map(c => <th key={c.key} title={c.label} className={`${thNumCls} text-right ${c.input ? '' : 'text-cyan-200'}`}>{c.head}</th>)}
                 </tr>
               </thead>
@@ -1602,13 +1594,13 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                     return (
                       <tr key={d.key} className={hl ? HL_ROW[hl] : `${i % 2 ? 'bg-white/[0.02]' : ''} hover:bg-emerald-400/[0.06]`}>
                         {i === 0 && (
-                          <td rowSpan={defs.length} className="sticky left-0 z-10 w-[34px] border-b border-slate-700/60 bg-[#0b1120] px-0.5 py-1 align-middle text-[10px] font-extrabold tracking-wider">
+                          <td rowSpan={defs.length} className="sticky left-0 z-10 w-[34px] min-w-[34px] max-w-[34px] border-b border-slate-700/60 bg-[#0b1120] px-0.5 py-1 align-middle text-[10px] font-extrabold tracking-wider">
                             <span className="inline-flex items-center justify-center rounded-md px-0.5 py-1 [writing-mode:vertical-rl] rotate-180 whitespace-nowrap" style={{ color: sec.color, background: `${sec.color}1f`, boxShadow: `0 0 12px -4px ${sec.color}` }}>{sec.label}</span>
                           </td>
                         )}
-                        <td className={`sticky left-[34px] z-10 w-[130px] max-w-[140px] whitespace-normal break-words border-b border-slate-700/40 bg-[#0b1120] px-1 py-1 leading-tight ${hl ? '' : 'text-slate-200'}`}>{d.label}</td>
+                        <td className={`sticky left-[34px] z-10 min-w-[165px] whitespace-normal break-words border-b border-slate-700/40 bg-[#0b1120] px-2 py-2 text-xs leading-tight ${hl ? '' : 'text-slate-200'}`}>{d.label}</td>
                         {SUMMARY_COLS.map((col, ci) => (col.input && !d.auto ? (
-                          <td key={col.key} className="w-[46px] min-w-[44px] max-w-[52px] border-b border-slate-700/40 px-1 py-1 text-right">
+                          <td key={col.key} className="min-w-[56px] border-b border-slate-700/40 px-2 py-1 text-right">
                             <NumInput label={`${d.label} ${col.label}`} value={cell[col.key as Metric]} editable={editable}
                               placeholder={col.key === 'toBePresent' && calc.onRoll ? String(calc.onRoll) : undefined}
                               onChange={v => setSummaryCell(d.key, col.key as Metric, v)} onPaste={handleSummaryPaste(idx, ci)} />
@@ -1623,10 +1615,10 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                   });
                 })}
                 <tr className={HL_ROW.grand}>
-                  <td className="sticky left-0 z-10 w-[34px] px-0.5 py-2 text-center text-[10px] tracking-wider" colSpan={1}>
+                  <td className="sticky left-0 z-10 w-[34px] min-w-[34px] max-w-[34px] px-0.5 py-2 text-center text-[10px] tracking-wider" colSpan={1}>
                     <span className="inline-block [writing-mode:vertical-rl] rotate-180 whitespace-nowrap">GRAND</span>
                   </td>
-                  <td className="sticky left-[34px] z-10 w-[130px] max-w-[140px] px-1 py-2">GRAND TOTAL</td>
+                  <td className="sticky left-[34px] z-10 min-w-[165px] px-2 py-2 text-xs">GRAND TOTAL</td>
                   {SUMMARY_COLS.map(col => <td key={col.key} className={`${tdCls} py-2`}>{fmtCol(colValue(table.grand, col.key), col.pct)}</td>)}
                 </tr>
               </tbody>
@@ -1634,22 +1626,15 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto p-2 sm:p-3">
-            <table className="table-fixed border-separate border-spacing-0 text-[10px]" style={{ width: lineTableW }}>
-              <colgroup>
-                <col className="w-[64px]" />
-                <col className="w-[64px]" />
-                {CATS.flatMap(c => LINE_SUB_COLS.map(s => <col key={`${c.id}-${s.key}`} className="w-[46px]" />))}
-                <col className="w-[56px]" />
-                {editable && <col className="w-[30px]" />}
-              </colgroup>
+            <table className="w-full border-separate border-spacing-0 text-xs">
               <thead>
                 <tr className="bg-emerald-500/10">
-                  <th rowSpan={2} className={`${thCls} sticky left-0 z-20 w-[64px] bg-slate-900 text-left`}>Floor</th>
-                  <th rowSpan={2} className={`${thCls} sticky left-[64px] z-20 w-[64px] bg-slate-900 text-left`}>Line</th>
+                  <th rowSpan={2} className={`${thCls} sticky left-0 z-20 w-[76px] min-w-[76px] max-w-[76px] bg-slate-900 text-left`}>Floor</th>
+                  <th rowSpan={2} className={`${thCls} sticky left-[76px] z-20 min-w-[76px] bg-slate-900 text-left`}>Line</th>
                   {CATS.map(c => (
                     <th key={c.id} colSpan={LINE_SUB_COLS.length} className={`${thCls} border-l border-slate-700/60 text-center`} style={{ color: c.color }}>{c.label}</th>
                   ))}
-                  <th rowSpan={2} className={`${thBase} px-0.5 w-[56px] border-l border-slate-700/60 text-right`}>Total Running Machine</th>
+                  <th rowSpan={2} className={`${thBase} px-2 min-w-[64px] border-l border-slate-700/60 text-right`}>Total Running Machine</th>
                   {editable && <th rowSpan={2} className={thCls} />}
                 </tr>
                 <tr className="bg-emerald-500/[0.06]">
@@ -1666,14 +1651,14 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                     <React.Fragment key={`${group.floor}-${group.lines[0].line.id}`}>
                       {group.lines.map(({ line, index }) => (
                         <tr key={line.id} className={`${index % 2 ? 'bg-white/[0.02]' : ''} hover:bg-emerald-400/[0.06]`}>
-                          <td className="sticky left-0 z-10 border-b border-slate-700/40 bg-[#0b1120] px-1 py-1">
+                          <td className="sticky left-0 z-10 w-[76px] min-w-[76px] max-w-[76px] border-b border-slate-700/40 bg-[#0b1120] px-1 py-1">
                             {editable ? <input value={line.floor} onChange={e => setLineField(line.id, 'floor', e.target.value)} aria-label="Floor"
-                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-[10px] text-slate-100 outline-none" />
+                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-xs text-slate-100 outline-none" />
                               : <span className="text-slate-300">{line.floor}</span>}
                           </td>
-                          <td className="sticky left-[64px] z-10 border-b border-slate-700/40 bg-[#0b1120] px-1 py-1 font-bold">
+                          <td className="sticky left-[76px] z-10 min-w-[76px] border-b border-slate-700/40 bg-[#0b1120] px-1 py-1 font-bold">
                             {editable ? <input value={line.name} onChange={e => setLineField(line.id, 'name', e.target.value)} aria-label="Line name"
-                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-[10px] font-bold text-slate-100 outline-none" />
+                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-xs font-bold text-slate-100 outline-none" />
                               : <span className="text-slate-100">{line.name}</span>}
                           </td>
                           {CATS.map((c, catIdx) => {
@@ -1684,7 +1669,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                               const border = si === 0 ? 'border-l border-slate-700/60' : '';
                               if (s.input) {
                                 return (
-                                  <td key={`${c.id}-${s.key}`} className={`w-[46px] min-w-[44px] max-w-[52px] border-b border-slate-700/40 px-1 py-1 text-right ${border}`}>
+                                  <td key={`${c.id}-${s.key}`} className={`min-w-[56px] border-b border-slate-700/40 px-2 py-1 text-right ${border}`}>
                                     <NumInput label={`${line.name} ${c.label} ${s.label}`} value={cell[s.key as LineMetric]} editable={editable}
                                       onChange={v => setLineCell(line.id, c.id, s.key as LineMetric, v)} onPaste={handleLinePaste(index, colIdx)} />
                                   </td>
@@ -1694,7 +1679,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                               return <td key={`${c.id}-${s.key}`} className={`border-b border-slate-700/40 ${autoTd} ${border} ${s.key === 'pctAbs' && k.pctAbs > 5 ? 'text-rose-300' : ''}`}>{val}</td>;
                             });
                           })}
-                          <td className="w-[56px] border-b border-l border-slate-700/60 px-1 py-1 text-right">
+                          <td className="min-w-[64px] border-b border-l border-slate-700/60 px-2 py-1 text-right">
                             <NumInput label={`${line.name} running machines`} value={line.machines} editable={editable}
                               onChange={v => setMachines(line.id, v)} onPaste={handleLinePaste(index, LINE_COLS.length - 1)} />
                           </td>
@@ -1706,8 +1691,8 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                         </tr>
                       ))}
                       <tr className="mp-hl-violet bg-violet-500/10 font-bold text-violet-100">
-                        <td className="sticky left-0 z-10 px-1 py-1.5" colSpan={1}>{group.floor || '—'}</td>
-                        <td className="sticky left-[64px] z-10 px-1 py-1.5">Sub-Total</td>
+                        <td className="sticky left-0 z-10 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2" colSpan={1}>{group.floor || '—'}</td>
+                        <td className="sticky left-[76px] z-10 min-w-[76px] px-2 py-2">Sub-Total</td>
                         {lineValues(fCats, fMachines).map((v, i) => (
                           <td key={i} className={`${tdCls} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
                             {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
@@ -1723,8 +1708,8 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                   const vals = lineValues(tCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0));
                   return (
                     <tr className={HL_ROW.grand}>
-                      <td className="sticky left-0 z-10 px-1 py-2">ALL</td>
-                      <td className="sticky left-[64px] z-10 px-1 py-2">GRAND TOTAL</td>
+                      <td className="sticky left-0 z-10 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2">ALL</td>
+                      <td className="sticky left-[76px] z-10 min-w-[76px] px-2 py-2">GRAND TOTAL</td>
                       {vals.map((v, i) => (
                         <td key={i} className={`${tdCls} py-2 ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
                           {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}

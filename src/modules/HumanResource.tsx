@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import TotalManpowerManager from './TotalManpowerManager';
+import TotalManpowerDatabase from './TotalManpowerDatabase';
 import { mpTheme } from './mpTheme';
 import type { MpTheme } from './mpTheme';
 import {
@@ -13,7 +14,6 @@ import {
   Briefcase,
   TrendingUp,
   AlertCircle,
-  LayoutGrid,
 } from 'lucide-react';
 
 export interface HumanResourceProps {
@@ -25,6 +25,8 @@ export interface HumanResourceProps {
   pageEditing?: boolean;
   /** Midnight Pro (Dark) theme active. Other themes get the light skin. */
   isDark?: boolean;
+  /** Module-level edit permission (access right + year not locked). Drives the Total Manpower Lock / Unlock to Edit switch. */
+  canEditModule?: boolean;
   [key: string]: any;
 }
 
@@ -58,7 +60,7 @@ function getSubModuleMeta(id: string): SubModuleMeta {
       return {
         id,
         label: 'Total Manpower',
-        description: 'Custom manpower matrix and headcount overview.',
+        description: 'Enterprise HRIS — unit employee master, workforce analytics, separations and maternity leave.',
         icon: <Users className="w-5 h-5" />,
       };
     case 'hr_work_station':
@@ -98,20 +100,6 @@ function buildHeaderTitle(activeSubModule: string): string {
     default:
       return 'Human Resource';
   }
-}
-
-function TotalManpowerCanvas({ t }: { t: MpTheme }): React.ReactNode {
-  return (
-    <div className={`flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-16 text-center ${t.dashed}`}>
-      <span className={`inline-flex h-14 w-14 items-center justify-center rounded-2xl ${t.iconBox}`}>
-        <LayoutGrid className="w-7 h-7" />
-      </span>
-      <h3 className={`text-base font-bold ${t.heading}`}>Total Manpower — Ready for custom manpower matrix setup</h3>
-      <p className={`max-w-md text-xs ${t.sub}`}>
-        This canvas is reserved for the custom Total Manpower matrix. The daily HR Command Center now lives under Human Resource › Summary.
-      </p>
-    </div>
-  );
 }
 
 function WorkStationPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
@@ -193,6 +181,7 @@ export default function HumanResource({
   userRole,
   pageEditing,
   isDark = false,
+  canEditModule,
   ...rest
 }: HumanResourceProps) {
   const meta = useMemo<SubModuleMeta>(() => getSubModuleMeta(activeSubModule), [activeSubModule]);
@@ -221,8 +210,25 @@ export default function HumanResource({
     );
   }
 
+  // Total Manpower hosts the unit-scoped employee master (HRIS). It owns its own lock / auto-save controls, so it renders full width without the generic workspace frame.
+  if (activeSubModule === 'hr_total_manpower') {
+    return (
+      <div className="w-full">
+        <TotalManpowerDatabase
+          selectedUnit={selectedUnit}
+          unitFullName={unitFullName}
+          userRole={userRole}
+          canEdit={canEditModule ?? userRole !== 'viewer'}
+          isDark={isDark}
+          restGet={rest.restGet}
+          restGetFresh={rest.restGetFresh}
+          restSet={rest.restSet}
+        />
+      </div>
+    );
+  }
+
   const isKnown =
-    activeSubModule === 'hr_total_manpower' ||
     activeSubModule === 'hr_work_station' ||
     activeSubModule === 'hr_gate_pass';
 
@@ -270,7 +276,6 @@ export default function HumanResource({
         </div>
 
         <div className="p-4">
-          {activeSubModule === 'hr_total_manpower' && <TotalManpowerCanvas t={t} />}
           {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder t={t} />}
           {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder t={t} />}
 
