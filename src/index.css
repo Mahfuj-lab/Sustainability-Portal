@@ -357,3 +357,81 @@ textarea {
 ) {
   color: #E2E8F0 !important;
 }
+
+/* ------------------------------------------------------------------
+   Native Midnight Pro surfaces (.mp-native)
+   Used by Human Resource -> Summary (TotalManpowerManager) and Welfare & Counselling.
+   The blanket Midnight remaps above force every td/th background and flatten text-slate/amber/teal/emerald-* to one
+   colour, which hides tinted table rows and erases the slate text hierarchy. Inside .mp-native the palette is restored
+   (div.mp-native keeps the specificity above the blanket rules).
+   ------------------------------------------------------------------ */
+div.mp-native .text-slate-100 { color: #f1f5f9 !important; }
+div.mp-native .text-slate-200 { color: #e2e8f0 !important; }
+div.mp-native .text-slate-300 { color: #cbd5e1 !important; }
+div.mp-native .text-slate-400 { color: #94a3b8 !important; }
+div.mp-native .text-slate-500 { color: #64748b !important; }
+div.mp-native .text-slate-600 { color: #475569 !important; }
+div.mp-native .text-emerald-100 { color: #d1fae5 !important; }
+div.mp-native .text-emerald-200 { color: #a7f3d0 !important; }
+div.mp-native .text-emerald-200\/80 { color: rgba(167, 243, 208, 0.8) !important; }
+div.mp-native .text-emerald-300 { color: #6ee7b7 !important; }
+div.mp-native .text-emerald-400 { color: #34d399 !important; }
+div.mp-native .text-amber-100 { color: #fef3c7 !important; }
+div.mp-native .text-amber-200 { color: #fde68a !important; }
+div.mp-native .text-amber-300 { color: #fcd34d !important; }
+div.mp-native .text-teal-100 { color: #ccfbf1 !important; }
+div.mp-native .text-teal-200 { color: #99f6e4 !important; }
+div.mp-native .text-teal-300 { color: #5eead4 !important; }
+
+/* Highlighted table rows. Cells are painted with opaque tints (rows alone would be hidden by the td remap and sticky
+   columns must stay opaque while scrolling). Colours are the row tints from the design over the #0b1120 canvas. */
+div.mp-native tr.mp-hl-amber > td {
+  background-color: #3a2d1c !important; color: #fde68a !important; font-weight: 700;
+  border-top: 1px solid rgba(251, 191, 36, 0.5) !important; border-bottom: 1px solid rgba(251, 191, 36, 0.5) !important;
+}
+div.mp-native tr.mp-hl-teal > td {
+  background-color: #0d2f38 !important; color: #ccfbf1 !important; font-weight: 600;
+  border-top: 1px solid rgba(45, 212, 191, 0.4) !important; border-bottom: 1px solid rgba(45, 212, 191, 0.4) !important;
+}
+div.mp-native tr.mp-hl-grand > td {
+  background-color: #0c3b38 !important; color: #ffffff !important; font-weight: 800;
+  border-top: 2px solid #34d399 !important;
+}
+div.mp-native tr.mp-hl-violet > td {
+  background-color: #1a1a3a !important; color: #ddd6fe !important; font-weight: 700;
+}
+
+/* Table header / footer bands of the dark workspaces (the blanket th/td remap would flatten them to #0F172A). */
+div.mp-native:not(.mp-light) .mp-thead th { background-color: #1e293b !important; color: #cbd5e1 !important; }
+div.mp-native:not(.mp-light) .mp-tfoot td { background-color: #1e293b !important; }
+
+/* Light themes: the same surfaces switch to the light skin (.mp-light). Only .mp-skin blocks are re-skinned;
+   KPI cards and charts stay Midnight glass cards on every theme. */
+div.mp-native.mp-light .mp-skin { color: #0f172a; }
+div.mp-native.mp-light .mp-skin:is([class~="bg-[#131c2e]"], [class~="bg-[#1e293b]"]),
+div.mp-native.mp-light .mp-skin :is([class~="bg-[#131c2e]"], [class~="bg-[#1e293b]"], [class~="bg-[#0f172a]"], [class~="bg-[#0b1120]"], .bg-slate-900, .bg-slate-950) {
+  background-color: #ffffff !important;
+}
+div.mp-native.mp-light .mp-skin :is(th.bg-slate-900) { background-color: #f1f5f9 !important; }
+div.mp-native.mp-light .mp-skin :is([class*="border-slate-700/"], [class*="border-white/"]),
+div.mp-native.mp-light .mp-skin[class*="border-slate-700/"] { border-color: #e2e8f0 !important; }
+div.mp-native.mp-light .mp-skin [class*="hover:bg-[#1e293b]"]:hover { background-color: #f1f5f9 !important; }
+div.mp-native.mp-light .mp-skin :is(.text-slate-100, .text-slate-200) { color: #0f172a !important; }
+div.mp-native.mp-light .mp-skin .text-slate-300 { color: #334155 !important; }
+div.mp-native.mp-light .mp-skin :is(.text-slate-400, .text-slate-500) { color: #64748b !important; }
+div.mp-native.mp-light .mp-skin :is(.text-emerald-100, .text-emerald-200, .text-emerald-200\/80, .text-emerald-300) { color: #047857 !important; }
+div.mp-native.mp-light .mp-skin :is(.text-cyan-100, .text-cyan-200) { color: #0e7490 !important; }
+div.mp-native.mp-light .mp-skin :is(.text-amber-100, .text-amber-200, .text-amber-300) { color: #92400e !important; }
+div.mp-native.mp-light .mp-skin :is(.text-rose-100, .text-rose-200, .text-rose-300) { color: #be123c !important; }
+div.mp-native.mp-light .mp-skin :is(.text-violet-100, .text-violet-200) { color: #6d28d9 !important; }
+div.mp-native.mp-light .mp-skin input:not([type="checkbox"]):not([type="file"])::placeholder { color: #94a3b8; }
+div.mp-native.mp-light tr.mp-hl-amber > td {
+  background-color: #fef9c3 !important; color: #854d0e !important;
+  border-top-color: #facc15 !important; border-bottom-color: #facc15 !important;
+}
+div.mp-native.mp-light tr.mp-hl-teal > td {
+  background-color: #ccfbf1 !important; color: #115e59 !important;
+  border-top-color: #2dd4bf !important; border-bottom-color: #2dd4bf !important;
+}
+div.mp-native.mp-light tr.mp-hl-grand > td { background-color: #a7f3d0 !important; color: #064e3b !important; border-top-color: #10b981 !important; }
+div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !important; color: #5b21b6 !important; }

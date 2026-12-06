@@ -3,7 +3,7 @@ import {
   Users, UserPlus, ShieldCheck, Shield, Crown, Building2, Pencil, X, Save, Search,
   Activity, Download, Lock, RefreshCw, AlertCircle, CheckCircle2, Eye, Edit3, Ban,
   Clock, LayoutGrid, List, Settings, UserCheck, UserX, Trash2, Filter, ShieldAlert,
-  Home, TrendingUp, Target, FileCheck, Globe, FolderOpen, FileSpreadsheet, Factory, Box,
+  Home, TrendingUp, Target, FileCheck, Globe, FolderOpen, FileSpreadsheet, Factory, Box, HeartHandshake,
 } from 'lucide-react';
 import { UNIT_DIRECTORY } from '../utils/unitDirectory';
 
@@ -116,6 +116,7 @@ const MODULE_DEFS: { id: string; label: string; icon: any; parentId?: string }[]
   { id: 'esg_mcd_accessories', label: 'ESG / MCD Data — Accessories & Trims', icon: Globe, parentId: 'esg_mcd_data' },
   { id: 'esg_mcd_fabrics', label: 'ESG / MCD Data — Fabrics Input', icon: Globe, parentId: 'esg_mcd_data' },
   { id: 'human_resource', label: 'Human Resource', icon: Users },
+  { id: 'welfare_counselling', label: 'Welfare & Counselling', icon: HeartHandshake },
   { id: 'documents', label: 'Documents', icon: FolderOpen },
   { id: 'excel_export', label: 'Custom Excel Export', icon: FileSpreadsheet },
 ];

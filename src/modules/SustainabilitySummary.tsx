@@ -98,7 +98,7 @@ const MODULE_SOURCES: Record<ModKey, { ids: string[]; ls: string[] }> = {
   ref: { ids: ['refrigerant_ods', 'refrigerant'], ls: ['refrigerant_ods', 'refrigerant'] },
   comm: { ids: ['commuting_logistics'], ls: ['commuting_logistics'] },
   chem: { ids: ['chemical', 'chemical_zdhc'], ls: ['chemical_inventory'] },
-  hr: { ids: ['hr', 'hr_total_manpower', 'human_resource'], ls: ['hr', 'hr_data'] },
+  hr: { ids: ['hr', 'hr_summary', 'hr_total_manpower', 'human_resource'], ls: ['hr', 'hr_data'] },
   mcd: { ids: ['mcd', 'mcd_fabrics', 'mcd_data'], ls: ['mcd', 'mcd_data'] },
 };
 

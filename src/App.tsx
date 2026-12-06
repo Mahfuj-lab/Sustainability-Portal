@@ -14,7 +14,7 @@ import {
   Home, Droplets, Recycle, Cloud, Fuel, Sun, Cog, Wind, Snowflake, FlaskConical, Truck,
   Trash2, Waves, Boxes, ClipboardList, Building2, Clock, LayoutGrid, SlidersHorizontal,
   Activity, Layers, ShieldCheck, RefreshCw, ArrowLeft, ArrowUpRight, ArrowDownRight,
-  Search, Volume2, VolumeX
+  Search, Volume2, VolumeX, HeartHandshake
 } from 'lucide-react';
 import InventoryManagement from './modules/InventoryManagement';
 import SettingsPanel, { isDataLocked, THEMES } from './modules/SettingsPanel';
@@ -30,6 +30,7 @@ import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
 import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
+import WelfareCounselling from './modules/WelfareCounselling';
 import { HR_KPI_OPTIONS, useHrManpowerLive } from './modules/TotalManpowerManager';
 import DocumentsModule from './modules/DocumentsModule';
 import CorporateCalendar from './modules/CorporateCalendar';
@@ -88,6 +89,16 @@ const toFSFields = (obj: any): any => {
 
 const FS_TTL=180000,fsM=new Map();const rC=(k:string,ig:boolean)=>{const m=fsM.get(k);if(m&&(ig||Date.now()-m.t<FS_TTL))return{h:1,d:m.d};try{const p=JSON.parse(localStorage.getItem('fsc_'+k)||'0');if(p&&(ig||Date.now()-p.t<FS_TTL)){fsM.set(k,p);return{h:1,d:p.d}}}catch{}return{h:0}};const wC=(k:string,d:any)=>{const e={t:Date.now(),d};fsM.set(k,e);try{localStorage.setItem('fsc_'+k,JSON.stringify(e))}catch{}};const invC=(p:string)=>{const col=p.split('/')[0];for(const k of [...fsM.keys()])if(k.includes(p)||k.includes('l:'+col))fsM.delete(k);try{Object.keys(localStorage).forEach(k=>{if(k.startsWith('fsc_')&&(k.includes(p)||k.includes('l:'+col)))localStorage.removeItem(k)})}catch{}};
 const clearAllFsCache=()=>{fsM.clear();try{Object.keys(localStorage).filter(k=>k.startsWith('fsc_')).forEach(k=>localStorage.removeItem(k))}catch{}};
+// Force-refresh read (inner "Sync" buttons): clears every fsc_* entry, bypasses stale cache and, unlike restGet, throws on HTTP 429 so the caller can warn the user.
+const restGetFresh = async (path: string) => {
+  clearAllFsCache();
+  const r = await firestoreRequest(path);
+  if (r.status === 404) { wC('g:' + path, null); return null; }
+  if (!r.ok) throw Object.assign(new Error(r.status === 429 ? 'Firestore quota exceeded (HTTP 429)' : `GET ${path} failed: ${r.status}`), { status: r.status });
+  const j = await r.json(), res = { id: j.name?.split('/').pop(), ...fromFSFields(j.fields || {}) };
+  wC('g:' + path, res);
+  return res;
+};
 const restGet = async (path: string) => {
   const ck = 'g:' + path, f = rC(ck, false);
   if (f.h) return f.d;
@@ -353,7 +364,7 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
   lp_social: ['lp_tracking'],
   lp_environment: ['lp_tracking'],
   human_resource: ['esg_human_resource'],
-  hr_total_manpower: ['esg_human_resource'],
+  hr_total_manpower: ['esg_human_resource', 'hr_summary'],
   kpi_normalized: ['kpi_environmental'],
   kpi_absolute: ['kpi_environmental'],
 };
@@ -590,10 +601,21 @@ const MODULES = [
     label: 'Human Resource',
     icon: Users,
     subModules: [
+      { id: 'hr_summary', label: 'Summary' },
       { id: 'hr_total_manpower', label: 'Total Manpower' },
       { id: 'hr_work_station', label: 'Work Station' },
-      { id: 'hr_summary', label: 'Summary' },
       { id: 'hr_gate_pass', label: 'Gate pass Report' },
+    ],
+  },
+  {
+    id: 'welfare_counselling',
+    label: 'Welfare & Counselling',
+    icon: HeartHandshake,
+    subModules: [
+      { id: 'wc_counselling', label: 'Counselling' },
+      { id: 'wc_maternity', label: 'Maternity' },
+      { id: 'wc_grievance', label: 'Grievance' },
+      { id: 'wc_others', label: 'Others' },
     ],
   },
   {
@@ -682,6 +704,7 @@ const moduleDisplayName = (moduleId: string): string => {
   const id = (moduleId || '').toLowerCase();
   if (/doc_calendar/.test(id)) return 'Corporate Calendar';
   if (/doc_audit_file/.test(id)) return 'Audit File & CAP Command Center';
+  if (/hr_summary|hr_total_manpower|human_resource/.test(id)) return 'Human Resource — Summary';
   if (/production|prod_ops/.test(id)) return 'Production & Operations';
   if (/electric|solar/.test(id)) return 'Purchase Electricity & Solar';
   if (/natural|fuel|diesel|boiler/.test(id)) return 'Natural Gas, Diesel & Vehicles';
@@ -859,10 +882,16 @@ const routeForRecord = (record: SavedWorkspaceRecord): string => {
   if (subModuleKey.startsWith('doc_')) return subModuleKey;
   if (subModuleKey.startsWith('kpi_')) return subModuleKey;
   if (moduleKey.startsWith('kpi_')) return moduleKey;
+  // HR manpower records (new and legacy tags) open Human Resource -> Summary
+  if (subModuleKey === 'esg_human_resource' || moduleKey === 'esg_human_resource') return 'hr_summary';
   if (subModuleKey.startsWith('esg_')) return subModuleKey;
   if (moduleKey.startsWith('esg_')) return moduleKey;
+  // Saved manpower records (and legacy ones tagged hr_total_manpower) now live under Human Resource -> Summary.
+  if (subModuleKey === 'hr_total_manpower' || moduleKey === 'hr_total_manpower') return 'hr_summary';
   if (subModuleKey.startsWith('hr_')) return subModuleKey;
   if (moduleKey.startsWith('hr_')) return moduleKey;
+  if (subModuleKey.startsWith('wc_')) return subModuleKey;
+  if (moduleKey.startsWith('wc_')) return moduleKey;
   if (subModuleKey.startsWith('fp_')) return subModuleKey;
   if (moduleKey.startsWith('fp_')) return moduleKey;
   if (/prod_ops|production/.test(id)) return 'inv_production_operations';
@@ -884,7 +913,7 @@ const routeForRecord = (record: SavedWorkspaceRecord): string => {
   if (/kpi/.test(id)) return 'kpi_environmental';
   if (/sus_summary/.test(id)) return 'sus_summary_main';
   if (/^mcd|mcd_data/.test(moduleKey) || /mcd/.test(subModuleKey)) return 'esg_mcd_data';
-  if (/human_resource/.test(id)) return 'hr_total_manpower';
+  if (/human_resource/.test(id)) return 'hr_summary';
   if (/long_term_strategy|strategy/.test(id)) return 'lts_main';
   if (/factory_profile/.test(id)) return 'fp_basic_info';
   if (/license_permit/.test(id)) return 'lp_tracking';
@@ -4035,7 +4064,7 @@ const App: React.FC = () => {
         ? (canViewAllTenUnits ? FACTORIES : userAllowedFactories)
         : [factory];
       const scopedRecords = permittedRecords.filter(record => voiceUnits.includes(String(record.unit || '')));
-      const hasManpowerAccess = canAccessModule('hr_total_manpower');
+      const hasManpowerAccess = canAccessModule('hr_summary') || canAccessModule('hr_total_manpower');
       const liveManpower = hasManpowerAccess ? await Promise.all(voiceUnits.map(async unit => {
         const key = `hr_manpower_latest_${unit}`;
         let latest = null;
@@ -5231,6 +5260,7 @@ const App: React.FC = () => {
     sustainability_summary: 'from-lime-400 to-green-600 shadow-lime-500/50',
     esg_data_management: 'from-teal-400 to-emerald-700 shadow-teal-500/50',
     human_resource: 'from-pink-400 to-red-500 shadow-pink-500/50',
+    welfare_counselling: 'from-emerald-400 to-teal-600 shadow-emerald-500/50',
     documents: 'from-yellow-400 to-amber-600 shadow-yellow-500/50',
     excel_export: 'from-green-400 to-green-700 shadow-green-500/50',
     user_management: 'from-blue-400 to-indigo-600 shadow-blue-500/50',
@@ -5753,12 +5783,14 @@ const App: React.FC = () => {
 
           {activeModule === 'esg_human_resource' && (
             <HumanResource
-              activeSubModule="hr_total_manpower"
+              activeSubModule="hr_summary"
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
+              isDark={currentTheme === 'midnight'}
               restGet={restGet}
+              restGetFresh={restGetFresh}
               restSet={restSet}
             />
           )}
@@ -5800,8 +5832,23 @@ const App: React.FC = () => {
               selectedYear={year.toString()}
               userRole={effectiveModuleRole}
               pageEditing={effectivePageEditing}
+              isDark={currentTheme === 'midnight'}
               restGet={restGet}
+              restGetFresh={restGetFresh}
               restSet={restSet}
+            />
+          )}
+
+          {activeModule.startsWith('wc_') && (
+            <WelfareCounselling
+              activeSubModule={activeModule}
+              selectedUnit={factory}
+              unitFullName={UNIT_FULL_NAMES[factory] || factory}
+              selectedYear={year.toString()}
+              userRole={effectiveModuleRole}
+              isDark={currentTheme === 'midnight'}
+              onSelectSubModule={setActiveModule}
+              subModuleAccess={Object.fromEntries(['wc_counselling', 'wc_maternity', 'wc_grievance', 'wc_others'].map(id => [id, canAccessModule(id)]))}
             />
           )}
 

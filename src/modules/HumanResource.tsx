@@ -1,19 +1,19 @@
-
 import React, { useMemo } from 'react';
 import TotalManpowerManager from './TotalManpowerManager';
+import { mpTheme } from './mpTheme';
+import type { MpTheme } from './mpTheme';
 import {
   Users,
   Building2,
   Calendar,
   ClipboardList,
-  UserCheck,
-  UserX,
   ShieldCheck,
   FileText,
   DoorOpen,
   Briefcase,
   TrendingUp,
   AlertCircle,
+  LayoutGrid,
 } from 'lucide-react';
 
 export interface HumanResourceProps {
@@ -23,23 +23,10 @@ export interface HumanResourceProps {
   selectedYear: string;
   userRole?: string;
   pageEditing?: boolean;
+  /** Midnight Pro (Dark) theme active. Other themes get the light skin. */
+  isDark?: boolean;
   [key: string]: any;
 }
-
-const MONTHS: string[] = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
 
 const DEPARTMENTS: string[] = [
   'Cutting',
@@ -60,11 +47,18 @@ interface SubModuleMeta {
 
 function getSubModuleMeta(id: string): SubModuleMeta {
   switch (id) {
+    case 'hr_summary':
+      return {
+        id,
+        label: 'Summary',
+        description: 'HR Command Center — daily manpower, attendance and line-wise status.',
+        icon: <TrendingUp className="w-5 h-5" />,
+      };
     case 'hr_total_manpower':
       return {
         id,
         label: 'Total Manpower',
-        description: 'Month-wise Male / Female worker and staff headcount overview.',
+        description: 'Custom manpower matrix and headcount overview.',
         icon: <Users className="w-5 h-5" />,
       };
     case 'hr_work_station':
@@ -73,13 +67,6 @@ function getSubModuleMeta(id: string): SubModuleMeta {
         label: 'Work Station',
         description: 'Department / line-wise workstation capacity and utilization.',
         icon: <Briefcase className="w-5 h-5" />,
-      };
-    case 'hr_summary':
-      return {
-        id,
-        label: 'HR Summary',
-        description: 'Executive HR KPIs and key workforce indicators.',
-        icon: <TrendingUp className="w-5 h-5" />,
       };
     case 'hr_gate_pass':
       return {
@@ -100,12 +87,12 @@ function getSubModuleMeta(id: string): SubModuleMeta {
 
 function buildHeaderTitle(activeSubModule: string): string {
   switch (activeSubModule) {
+    case 'hr_summary':
+      return 'Summary — Human Resource';
     case 'hr_total_manpower':
       return 'Total Manpower — Human Resource';
     case 'hr_work_station':
       return 'Work Station — Human Resource';
-    case 'hr_summary':
-      return 'HR Summary';
     case 'hr_gate_pass':
       return 'Gate pass Report';
     default:
@@ -113,57 +100,25 @@ function buildHeaderTitle(activeSubModule: string): string {
   }
 }
 
-function TotalManpowerPlaceholder(): React.ReactNode {
-  const rows: Array<{ month: string; maleW: number; femaleW: number; maleS: number; femaleS: number }> =
-    MONTHS.map((m) => ({ month: m, maleW: 0, femaleW: 0, maleS: 0, femaleS: 0 }));
-
+function TotalManpowerCanvas({ t }: { t: MpTheme }): React.ReactNode {
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-      <table className="min-w-full text-sm">
-        <thead className="bg-slate-50 text-slate-600">
-          <tr>
-            <th className="text-left px-4 py-3 font-semibold">Month</th>
-            <th className="text-right px-4 py-3 font-semibold">Male Workers</th>
-            <th className="text-right px-4 py-3 font-semibold">Female Workers</th>
-            <th className="text-right px-4 py-3 font-semibold">Male Staff</th>
-            <th className="text-right px-4 py-3 font-semibold">Female Staff</th>
-            <th className="text-right px-4 py-3 font-semibold">Total</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {rows.map((r) => (
-            <tr key={r.month} className="hover:bg-slate-50">
-              <td className="px-4 py-2 font-medium text-slate-700">{r.month}</td>
-              <td className="px-4 py-2 text-right text-slate-500">{r.maleW}</td>
-              <td className="px-4 py-2 text-right text-slate-500">{r.femaleW}</td>
-              <td className="px-4 py-2 text-right text-slate-500">{r.maleS}</td>
-              <td className="px-4 py-2 text-right text-slate-500">{r.femaleS}</td>
-              <td className="px-4 py-2 text-right font-semibold text-slate-800">
-                {r.maleW + r.femaleW + r.maleS + r.femaleS}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot className="bg-slate-50">
-          <tr>
-            <td className="px-4 py-3 font-semibold text-slate-700">Total</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-emerald-700">0</td>
-          </tr>
-        </tfoot>
-      </table>
+    <div className={`flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-16 text-center ${t.dashed}`}>
+      <span className={`inline-flex h-14 w-14 items-center justify-center rounded-2xl ${t.iconBox}`}>
+        <LayoutGrid className="w-7 h-7" />
+      </span>
+      <h3 className={`text-base font-bold ${t.heading}`}>Total Manpower — Ready for custom manpower matrix setup</h3>
+      <p className={`max-w-md text-xs ${t.sub}`}>
+        This canvas is reserved for the custom Total Manpower matrix. The daily HR Command Center now lives under Human Resource › Summary.
+      </p>
     </div>
   );
 }
 
-function WorkStationPlaceholder(): React.ReactNode {
+function WorkStationPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+    <div className={`overflow-x-auto ${t.tableWrap}`}>
       <table className="min-w-full text-sm">
-        <thead className="bg-slate-50 text-slate-600">
+        <thead className={t.tableHead}>
           <tr>
             <th className="text-left px-4 py-3 font-semibold">Department / Line</th>
             <th className="text-right px-4 py-3 font-semibold">Workstations</th>
@@ -172,24 +127,24 @@ function WorkStationPlaceholder(): React.ReactNode {
             <th className="text-right px-4 py-3 font-semibold">Utilization %</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody className={t.tableDivide}>
           {DEPARTMENTS.map((d) => (
-            <tr key={d} className="hover:bg-slate-50">
-              <td className="px-4 py-2 font-medium text-slate-700">{d}</td>
-              <td className="px-4 py-2 text-right text-slate-500">0</td>
-              <td className="px-4 py-2 text-right text-slate-500">0</td>
-              <td className="px-4 py-2 text-right text-slate-500">0</td>
-              <td className="px-4 py-2 text-right font-semibold text-slate-800">0%</td>
+            <tr key={d} className={t.rowHover}>
+              <td className={`px-4 py-2 font-medium ${t.cellLabel}`}>{d}</td>
+              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
+              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
+              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
+              <td className={`px-4 py-2 text-right font-semibold ${t.cellStrong}`}>0%</td>
             </tr>
           ))}
         </tbody>
-        <tfoot className="bg-slate-50">
+        <tfoot className={t.footRow}>
           <tr>
-            <td className="px-4 py-3 font-semibold text-slate-700">Total</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-slate-800">0</td>
-            <td className="px-4 py-3 text-right font-semibold text-emerald-700">0%</td>
+            <td className={`px-4 py-3 font-semibold ${t.cellLabel}`}>Total</td>
+            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
+            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
+            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
+            <td className={`px-4 py-3 text-right font-semibold ${t.cellAccent}`}>0%</td>
           </tr>
         </tfoot>
       </table>
@@ -197,66 +152,11 @@ function WorkStationPlaceholder(): React.ReactNode {
   );
 }
 
-function SummaryPlaceholder(): React.ReactNode {
-  const kpis: Array<{ label: string; value: string; icon: React.ReactNode; tone: string }> = [
-    {
-      label: 'Total Manpower',
-      value: '0',
-      icon: <Users className="w-5 h-5" />,
-      tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    },
-    {
-      label: 'Male / Female Ratio',
-      value: '0 : 0',
-      icon: <UserCheck className="w-5 h-5" />,
-      tone: 'bg-blue-50 text-blue-700 border-blue-200',
-    },
-    {
-      label: 'New Joiners (YTD)',
-      value: '0',
-      icon: <UserCheck className="w-5 h-5" />,
-      tone: 'bg-teal-50 text-teal-700 border-teal-200',
-    },
-    {
-      label: 'Separations (YTD)',
-      value: '0',
-      icon: <UserX className="w-5 h-5" />,
-      tone: 'bg-red-50 text-red-700 border-red-200',
-    },
-    {
-      label: 'Attrition Rate',
-      value: '0%',
-      icon: <TrendingUp className="w-5 h-5" />,
-      tone: 'bg-amber-50 text-amber-700 border-amber-200',
-    },
-    {
-      label: 'Safety Training Covered',
-      value: '0%',
-      icon: <ShieldCheck className="w-5 h-5" />,
-      tone: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-    },
-  ];
-
+function GatePassPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-      {kpis.map((k) => (
-        <div key={k.label} className={'rounded-lg border p-4 shadow-sm ' + k.tone}>
-          <div className="flex items-center gap-2 mb-2">
-            {k.icon}
-            <span className="text-xs font-semibold uppercase tracking-wide">{k.label}</span>
-          </div>
-          <div className="text-2xl font-bold">{k.value}</div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function GatePassPlaceholder(): React.ReactNode {
-  return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+    <div className={`overflow-x-auto ${t.tableWrap}`}>
       <table className="min-w-full text-sm">
-        <thead className="bg-slate-50 text-slate-600">
+        <thead className={t.tableHead}>
           <tr>
             <th className="text-left px-4 py-3 font-semibold">Date</th>
             <th className="text-left px-4 py-3 font-semibold">Gate Pass No.</th>
@@ -267,13 +167,13 @@ function GatePassPlaceholder(): React.ReactNode {
             <th className="text-left px-4 py-3 font-semibold">Out Time</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody className={t.tableDivide}>
           <tr>
-            <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+            <td colSpan={7} className={`px-4 py-10 text-center ${t.empty}`}>
               <div className="flex flex-col items-center gap-2">
-                <FileText className="w-8 h-8 text-slate-300" />
+                <FileText className={`w-8 h-8 ${t.emptyIcon}`} />
                 <span>No gate pass records for this period yet.</span>
-                <span className="text-xs text-slate-400">
+                <span className={`text-xs ${t.muted}`}>
                   Visitor and worker gate pass entries will appear here.
                 </span>
               </div>
@@ -292,15 +192,18 @@ export default function HumanResource({
   selectedYear,
   userRole,
   pageEditing,
+  isDark = false,
   ...rest
 }: HumanResourceProps) {
   const meta = useMemo<SubModuleMeta>(() => getSubModuleMeta(activeSubModule), [activeSubModule]);
   const headerTitle = useMemo<string>(() => buildHeaderTitle(activeSubModule), [activeSubModule]);
+  const t = useMemo<MpTheme>(() => mpTheme(isDark), [isDark]);
 
   const displayUnit = unitFullName || selectedUnit || '—';
   const displayYear = selectedYear || '—';
 
-  if (activeSubModule === 'hr_total_manpower') {
+  // Summary hosts the full HR Command Center (all hr_manpower_* Firestore / localStorage keys are unchanged).
+  if (activeSubModule === 'hr_summary') {
     return (
       <div className="w-full">
         <TotalManpowerManager
@@ -308,7 +211,9 @@ export default function HumanResource({
           unitFullName={unitFullName}
           userRole={userRole}
           pageEditing={pageEditing}
+          isDark={isDark}
           restGet={rest.restGet}
+          restGetFresh={rest.restGetFresh}
           restSet={rest.restSet}
           canEdit={userRole !== 'viewer'}
         />
@@ -316,33 +221,38 @@ export default function HumanResource({
     );
   }
 
+  const isKnown =
+    activeSubModule === 'hr_total_manpower' ||
+    activeSubModule === 'hr_work_station' ||
+    activeSubModule === 'hr_gate_pass';
+
   return (
-    <div className="w-full">
+    <div className={t.canvas}>
       <div className="mb-6">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-emerald-100 text-emerald-700">
+          <div className={`inline-flex items-center justify-center w-10 h-10 rounded-xl ${t.iconBox}`}>
             {meta.icon}
           </div>
           <div>
-            <h1 className="text-2xl font-bold text-slate-800">{headerTitle}</h1>
-            <p className="text-sm text-slate-500 mt-0.5">{meta.description}</p>
+            <h1 className={`text-2xl font-bold ${t.heading}`}>{headerTitle}</h1>
+            <p className={`text-sm mt-0.5 ${t.sub}`}>{meta.description}</p>
           </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border ${t.chip}`}>
             <Building2 className="w-3.5 h-3.5" />
             {displayUnit}
             {selectedUnit && unitFullName && selectedUnit !== unitFullName && (
-              <span className="text-slate-400">({selectedUnit})</span>
+              <span className={t.muted}>({selectedUnit})</span>
             )}
           </span>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border ${t.chip}`}>
             <Calendar className="w-3.5 h-3.5" />
             Year: {displayYear}
           </span>
           {userRole && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border ${t.chipAccent}`}>
               <ShieldCheck className="w-3.5 h-3.5" />
               {userRole}
             </span>
@@ -350,31 +260,32 @@ export default function HumanResource({
         </div>
       </div>
 
-      <div className="w-full rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-          <h2 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
-            <ClipboardList className="w-4 h-4 text-emerald-600" />
+      <div className={`w-full ${t.card}`}>
+        <div className={`flex items-center justify-between px-4 py-3 ${t.cardHead}`}>
+          <h2 className={`text-sm font-semibold flex items-center gap-2 ${t.heading}`}>
+            <ClipboardList className={`w-4 h-4 ${t.cellAccent}`} />
             {meta.label} Workspace
           </h2>
-          <span className="text-xs text-slate-500">Data entry ready</span>
+          <span className={`text-xs ${t.sub}`}>Data entry ready</span>
         </div>
 
         <div className="p-4">
-          {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder />}
-          {activeSubModule === 'hr_summary' && <SummaryPlaceholder />}
-          {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder />}
+          {activeSubModule === 'hr_total_manpower' && <TotalManpowerCanvas t={t} />}
+          {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder t={t} />}
+          {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder t={t} />}
 
-          {activeSubModule !== 'hr_work_station' &&
-            activeSubModule !== 'hr_summary' &&
-            activeSubModule !== 'hr_gate_pass' && (
-              <div className="flex items-center gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-                <AlertCircle className="w-4 h-4" />
-                No sub-module selected. Choose a Human Resource sub-module from the sidebar.
-              </div>
-            )}
+          {!isKnown && (
+            <div
+              className={`flex items-center gap-2 text-sm rounded-md border px-3 py-2 ${
+                isDark ? 'border-amber-400/40 bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-700'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4" />
+              No sub-module selected. Choose a Human Resource sub-module from the sidebar.
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
-

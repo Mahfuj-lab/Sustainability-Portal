@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // ============================================================
 // HR TOTAL MANPOWER COMMAND CENTER
-// ESG Data Management -> Human Resource -> Total Manpower
+// ESG Data Management -> Human Resource -> Summary
 // Firestore: hr_manpower/{unit}_{yyyy-mm-dd}        (daily entry document)
 //            hr_manpower/{unit}_summary_{yyyy}      (compact daily summaries for period analytics)
 //            hr_manpower/{unit}_latest              (latest morning summary for the Dashboard)
@@ -52,7 +52,11 @@ export interface TotalManpowerManagerProps {
   pageEditing?: boolean;
   userRole?: string;
   userName?: string;
+  /** Midnight Pro (Dark) active? Light themes get the light skin. Defaults to dark. */
+  isDark?: boolean;
   restGet: (path: string) => Promise<any>;
+  /** Cache-bypassing read used by the Sync button; rejects with `status` 429 when Firestore quota is exhausted. */
+  restGetFresh?: (path: string) => Promise<any>;
   restSet: (collectionId: string, docId: string, data: any) => Promise<any>;
 }
 
@@ -110,23 +114,32 @@ const ROW_DEFS: RowDef[] = [
   R('hr_lnd', 'L&D', 'HR_OTHERS', 'others', /^l d\b|^l and d\b|^ld\b|learning/),
 ];
 const INPUT_DEFS = ROW_DEFS.filter(d => !d.auto);
+// Department sub-totals (auto rows) glow amber, the sub-total-less CUTTING block gets its own teal tint and GRAND TOTAL stays the strongest emerald.
+// The matching td colours live in index.css under .mp-native because Midnight Pro's blanket td/th remap would otherwise hide a <tr> tint.
+const HL_ROW = {
+  amber: 'mp-hl-amber bg-amber-500/20 text-amber-200 font-bold [&>td]:border-y [&>td]:border-amber-400/50',
+  teal: 'mp-hl-teal bg-teal-500/18 text-teal-100 font-semibold [&>td]:border-y [&>td]:border-teal-400/40',
+  grand: 'mp-hl-grand bg-emerald-500/25 text-white font-extrabold [&>td]:border-t-2 [&>td]:border-emerald-400',
+} as const;
+const rowHighlight = (d: RowDef): keyof typeof HL_ROW | null => (d.auto ? 'amber' : d.section === 'CUTTING' ? 'teal' : null);
 const METRICS: Metric[] = ['budget', 'onRoll', 'toBePresent', 'present', 'absent', 'leave', 'sickLeave'];
 
 type SumColKey = Metric | 'absentPct' | 'leavePct' | 'laPct' | 'totalLeavePct' | 'presentAfterLeave' | 'gap';
-const SUMMARY_COLS: { key: SumColKey; label: string; input: boolean; pct?: boolean }[] = [
-  { key: 'budget', label: 'Budget', input: true },
-  { key: 'onRoll', label: 'On Roll', input: true },
-  { key: 'toBePresent', label: 'To Be Present', input: true },
-  { key: 'present', label: 'Present', input: true },
-  { key: 'absent', label: 'Absent', input: true },
-  { key: 'absentPct', label: 'Absent %', input: false, pct: true },
-  { key: 'leave', label: 'Leave', input: true },
-  { key: 'leavePct', label: 'Leave %', input: false, pct: true },
-  { key: 'laPct', label: 'Leave + Absent %', input: false, pct: true },
-  { key: 'sickLeave', label: "Today's Sick Leave", input: true },
-  { key: 'totalLeavePct', label: 'Total Leave %', input: false, pct: true },
-  { key: 'presentAfterLeave', label: "Today's Present After Leave", input: false },
-  { key: 'gap', label: 'Gap', input: false },
+// `label` feeds the CSV / print exports; `head` is the shorter on-screen header for the ultra-narrow columns.
+const SUMMARY_COLS: { key: SumColKey; label: string; head: string; input: boolean; pct?: boolean }[] = [
+  { key: 'budget', label: 'Budget', head: 'Budget', input: true },
+  { key: 'onRoll', label: 'On Roll', head: 'On Roll', input: true },
+  { key: 'toBePresent', label: 'To Be Present', head: 'To Be Present', input: true },
+  { key: 'present', label: 'Present', head: 'Present', input: true },
+  { key: 'absent', label: 'Absent', head: 'Absent', input: true },
+  { key: 'absentPct', label: 'Absent %', head: 'Absent %', input: false, pct: true },
+  { key: 'leave', label: 'Leave', head: 'Leave', input: true },
+  { key: 'leavePct', label: 'Leave %', head: 'Leave %', input: false, pct: true },
+  { key: 'laPct', label: 'Leave + Absent %', head: 'Leave + Absent %', input: false, pct: true },
+  { key: 'sickLeave', label: "Today's Sick Leave", head: 'Sick Leave', input: true },
+  { key: 'totalLeavePct', label: 'Total Leave %', head: 'Total Leave %', input: false, pct: true },
+  { key: 'presentAfterLeave', label: "Today's Present After Leave", head: 'Present After Leave', input: false },
+  { key: 'gap', label: 'Gap', head: 'Gap', input: false },
 ];
 
 const CATS: { id: Cat; label: string; color: string }[] = [
@@ -136,19 +149,21 @@ const CATS: { id: Cat; label: string; color: string }[] = [
   { id: 'inputman', label: 'Inputman', color: '#f59e0b' },
 ];
 type LineSubKey = LineMetric | 'total' | 'absent' | 'pctAbs';
-const LINE_SUB_COLS: { key: LineSubKey; label: string; input: boolean }[] = [
-  { key: 'budget', label: 'Budget', input: true },
-  { key: 'onRoll', label: 'On Roll', input: true },
-  { key: 'present', label: 'Present As per HRMS', input: true },
-  { key: 'gatePass', label: 'Gate Pass', input: true },
-  { key: 'total', label: 'Total Present', input: false },
-  { key: 'absent', label: 'Total Absent/Leave', input: false },
-  { key: 'pctAbs', label: 'Absenteeism/Leave %', input: false },
+const LINE_SUB_COLS: { key: LineSubKey; label: string; head: string; input: boolean }[] = [
+  { key: 'budget', label: 'Budget', head: 'Budget', input: true },
+  { key: 'onRoll', label: 'On Roll', head: 'On Roll', input: true },
+  { key: 'present', label: 'Present As per HRMS', head: 'Present (HRMS)', input: true },
+  { key: 'gatePass', label: 'Gate Pass', head: 'Gate Pass', input: true },
+  { key: 'total', label: 'Total Present', head: 'Total Present', input: false },
+  { key: 'absent', label: 'Total Absent/Leave', head: 'Total Absent / Leave', input: false },
+  { key: 'pctAbs', label: 'Absenteeism/Leave %', head: 'Absent / Leave %', input: false },
 ];
 const LINE_COLS: { cat: Cat | null; key: string; input: boolean }[] = [
   ...CATS.flatMap(c => LINE_SUB_COLS.map(s => ({ cat: c.id as Cat | null, key: s.key as string, input: s.input }))),
   { cat: null, key: 'machines', input: true },
 ];
+// Fixed table widths (34px section tag + 130px designation + 46px per numeric column) keep every column visible without horizontal scrolling.
+const SUMMARY_TABLE_W = 34 + 130 + SUMMARY_COLS.length * 46;
 const CAT_TO_SUMMARY: Record<Cat, string> = {
   operator: 'sew_operator', asstOperator: 'sew_asst_operator', ironman: 'sew_line_ironman', inputman: 'sew_inputman',
 };
@@ -722,7 +737,7 @@ export const useHrManpowerLive = (units: string[], restGet?: (path: string) => P
 const NeonKpi: React.FC<{
   label: string; value: string; sub?: string; icon: React.ElementType; color: string; bar?: number; index: number;
 }> = ({ label, value, sub, icon: Icon, color, bar, index }) => (
-  <div className="hrm-fade relative overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-xl transition-transform duration-200 hover:-translate-y-1"
+  <div className="hrm-fade relative overflow-hidden rounded-2xl border border-slate-700/60 bg-[#131c2e] p-4 backdrop-blur-xl transition-transform duration-200 hover:-translate-y-1"
     style={{ animationDelay: `${index * 60}ms`, boxShadow: `0 18px 40px -24px ${color}, inset 0 0 0 1px ${color}22` }}>
     <div className="pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full opacity-40 blur-3xl" style={{ background: color }} />
     <div className="relative flex items-start justify-between gap-2">
@@ -743,7 +758,7 @@ const NeonKpi: React.FC<{
 );
 
 const ChartPanel: React.FC<{ title: string; sub: string; icon: React.ElementType; color: string; className?: string; children: React.ReactNode }> = ({ title, sub, icon: Icon, color, className = '', children }) => (
-  <div className={`relative overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-xl sm:p-5 ${className}`}>
+  <div className={`relative overflow-hidden rounded-2xl border border-slate-700/60 bg-[#131c2e] p-4 backdrop-blur-xl sm:p-5 ${className}`}>
     <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-25 blur-3xl" style={{ background: color }} />
     <div className="relative mb-3 flex items-center gap-3">
       <span className="flex h-9 w-9 items-center justify-center rounded-xl text-white" style={{ background: `linear-gradient(135deg, ${color}, ${color}88)`, boxShadow: `0 8px 20px -8px ${color}` }}><Icon size={17} /></span>
@@ -785,7 +800,7 @@ const NeonDonut: React.FC<{ data: { label: string; value: number; color: string 
         {total <= 0 && <p className="text-xs text-slate-400">No section data entered for this selection yet.</p>}
         {data.map((d, i) => (
           <div key={d.label} onMouseEnter={() => setHi(i)} onMouseLeave={() => setHi(null)}
-            className={`rounded-xl border px-3 py-1.5 transition-all ${hi === i ? 'border-white/30 bg-white/10' : 'border-white/5 bg-white/[0.03]'}`}>
+            className={`rounded-xl border px-3 py-1.5 transition-all ${hi === i ? 'border-slate-500/70 bg-[#1e293b]' : 'border-slate-700/60 bg-[#1e293b]/50'}`}>
             <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
               <span className="flex items-center gap-2 text-slate-200"><span className="h-2.5 w-2.5 rounded-full" style={{ background: d.color, boxShadow: `0 0 8px ${d.color}` }} />{d.label}</span>
               <span className="tabular-nums text-white">{fmtN(d.value)} <span className="font-medium text-slate-400">• {total ? ((d.value / total) * 100).toFixed(1) : '0.0'}%</span></span>
@@ -864,7 +879,7 @@ const TrendChart: React.FC<{ labels: string[]; att: (number | null)[]; abs: (num
           {empty && <text x={W / 2} y={H / 2} textAnchor="middle" fontSize={12} fill="#94a3b8">No saved attendance for this period yet</text>}
         </svg>
         {hi !== null && !empty && (
-          <div className="pointer-events-none absolute top-1 z-10 min-w-[150px] rounded-xl border border-white/10 bg-slate-900/95 px-3 py-2 text-[11px] text-white shadow-2xl"
+          <div className="pointer-events-none absolute top-1 z-10 min-w-[150px] rounded-xl border border-slate-700/60 bg-[#0f172a]/95 px-3 py-2 text-[11px] text-slate-100 shadow-2xl"
             style={{ left: `${Math.min(80, Math.max(16, (x(hi) / W) * 100))}%`, transform: 'translateX(-50%)' }}>
             <p className="mb-1 font-extrabold">{labels[hi]}</p>
             {series.map(s => (
@@ -938,27 +953,27 @@ const LineBars: React.FC<{ data: { name: string; present: number; budget: number
 const NumInput: React.FC<{
   value: number | null | undefined; editable: boolean; onChange: (v: number | null) => void;
   onPaste?: React.ClipboardEventHandler<HTMLInputElement>; placeholder?: string; label: string;
-}> = ({ value, editable, onChange, onPaste, placeholder, label }) => (
-  <input type="number" inputMode="numeric" aria-label={label} value={value ?? ''} readOnly={!editable} tabIndex={editable ? 0 : -1}
-    placeholder={editable ? placeholder : undefined}
-    onChange={e => {
-      if (!editable) return;
-      const raw = e.target.value;
-      if (raw === '') onChange(null);
-      else { const v = Number(raw); if (Number.isFinite(v)) onChange(v); }
-    }}
-    onPaste={editable ? onPaste : undefined}
-    onWheel={e => e.currentTarget.blur()}
-    className={`w-full min-w-[54px] max-w-[56px] rounded-md px-1 py-1 text-right text-[11px] tabular-nums outline-none transition [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${editable
-      ? 'border border-emerald-500/30 bg-slate-900/80 text-white placeholder:text-slate-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40'
-      : 'cursor-default border border-transparent bg-transparent text-slate-200'}`} />
-);
+}> = ({ value, editable, onChange, onPaste, placeholder, label }) => {
+  // Locked cells render plain text: Midnight Pro paints every <input> #0F172A, which would punch dark boxes through tinted rows.
+  if (!editable) return <span className="block w-full px-0.5 py-1 text-right text-[10px] tabular-nums" title={label}>{value ?? ''}</span>;
+  return (
+    <input type="number" inputMode="numeric" aria-label={label} value={value ?? ''} placeholder={placeholder}
+      onChange={e => {
+        const raw = e.target.value;
+        if (raw === '') onChange(null);
+        else { const v = Number(raw); if (Number.isFinite(v)) onChange(v); }
+      }}
+      onPaste={onPaste}
+      onWheel={e => e.currentTarget.blur()}
+      className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-0.5 py-1 text-right text-[10px] tabular-nums text-slate-100 outline-none transition [appearance:textfield] placeholder:text-slate-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+  );
+};
 
 // ============================================================
 // MAIN COMPONENT
 // ============================================================
 const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
-  selectedUnit, unitFullName, canEdit, pageEditing, userRole, userName, restGet, restSet,
+  selectedUnit, unitFullName, canEdit, pageEditing, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
 }) => {
   const unit = selectedUnit;
   const allowEdit = canEdit ?? (!!userRole && userRole !== 'viewer');
@@ -977,6 +992,8 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
   const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'error' | 'info'; text: string } | null>(null);
   const [yearSummaries, setYearSummaries] = useState<Record<string, DaySummary[]>>({});
   const [reloadTick, setReloadTick] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [toast, setToast] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const docRef = useRef<DayDoc>(doc);
   const dirtyRef = useRef(false);
@@ -986,6 +1003,11 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
 
   useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
   useEffect(() => { if (!allowEdit) setLocalEditing(false); }, [allowEdit]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), toast.tone === 'ok' ? 4000 : 8000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   // ---------- Persistence ----------
   const persist = useCallback(async (d: DayDoc, _mode: 'auto' | 'manual'): Promise<boolean> => {
@@ -1002,7 +1024,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
     window.dispatchEvent(new CustomEvent('hr-manpower-updated', { detail: { unit } }));
     setSaveState('saving');
     try {
-      await restSet('hr_manpower', `${unit}_${d.date}`, { ...payload, year: y, moduleId: 'hr_total_manpower', subModule: 'esg_human_resource' });
+      await restSet('hr_manpower', `${unit}_${d.date}`, { ...payload, year: y, moduleId: 'hr_summary', subModule: 'esg_human_resource' });
       let remoteDays: DaySummary[] = [];
       try {
         const remote = await restGet(`hr_manpower/${unit}_summary_${y}`);
@@ -1321,6 +1343,30 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
     }
   };
   const changeDate = (value: string) => { if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { setNotice(null); setSelectedDate(value); } };
+  // Sync: wipe every fsc_* cache entry (App's restGetFresh also clears the in-memory map), re-read the selected day straight
+  // from Firestore, then reload the view. HTTP 429 is surfaced as a toast instead of silently falling back to stale data.
+  const handleSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      if (restGetFresh) await restGetFresh(`hr_manpower/${unit}_${selectedDate}`);
+      else {
+        Object.keys(localStorage).filter(k => k.startsWith('fsc_')).forEach(k => localStorage.removeItem(k));
+        await restGet(`hr_manpower/${unit}_${selectedDate}`);
+      }
+      setNotice(null);
+      setReloadTick(t => t + 1);
+      window.dispatchEvent(new CustomEvent('hr-manpower-updated', { detail: { unit } }));
+      setToast({ tone: 'ok', text: `Synced ${prettyDate(selectedDate)} from Firestore — cache cleared.` });
+    } catch (error) {
+      const quota = (error as { status?: number })?.status === 429 || /\b429\b|quota/i.test(errMsg(error));
+      setToast(quota
+        ? { tone: 'warn', text: 'Firestore quota exceeded (HTTP 429). Cache was cleared, but the latest cloud copy could not be fetched — showing the data saved on this device. Please try Sync again in a minute.' }
+        : { tone: 'error', text: `Sync failed: ${errMsg(error)}. Showing the data saved on this device.` });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const summaryAoa = (): (string | number)[][] => {
     const aoa: (string | number)[][] = [['Section', 'Designation', ...SUMMARY_COLS.map(c => c.label)]];
@@ -1397,58 +1443,64 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
 
   const statusChip = saveState === 'saving' ? 'Saving…' : saveState === 'pending' ? 'Unsaved — auto-saving' : saveState === 'error' ? 'Cloud save failed'
     : saveState === 'saved' ? `Auto-saved ${new Date(lastSaved).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-  const thCls = 'whitespace-normal leading-tight text-[10px] font-bold uppercase tracking-wider text-emerald-200 px-1 py-1';
-  const thNumCls = `${thCls} min-w-[54px] w-[56px]`;
-  const tdCls = 'whitespace-nowrap px-1 py-1 text-right tabular-nums text-[11px] min-w-[54px] w-[56px]';
+  // Header cells wrap over 2-3 lines so every numeric column can stay ultra-narrow (no horizontal scrolling on most screens).
+  const thBase = 'whitespace-normal break-words leading-[1.15] text-[9.5px] py-1.5 align-bottom font-bold uppercase tracking-tight text-emerald-200';
+  const thCls = `${thBase} px-1`;
+  const thNumCls = `${thBase} px-0.5 w-[46px] min-w-[44px] max-w-[52px]`;
+  const tdCls = 'whitespace-nowrap w-[46px] min-w-[44px] max-w-[52px] px-1 py-1 text-right tabular-nums text-[10px]';
   const autoTd = `${tdCls} font-semibold text-cyan-200 bg-cyan-400/[0.04]`;
   const fmtCol = (v: number, isPct?: boolean) => (isPct ? `${v.toFixed(2)}%` : fmtN(v));
+  const lineTableW = 64 + 64 + CATS.length * LINE_SUB_COLS.length * 46 + 56 + (editable ? 30 : 0);
+  const toastTone = toast?.tone === 'ok' ? 'border-emerald-400/40 text-emerald-100' : toast?.tone === 'warn' ? 'border-amber-400/50 text-amber-100' : 'border-rose-400/50 text-rose-100';
 
   return (
-    <div className="relative w-full space-y-5 overflow-hidden rounded-3xl border border-emerald-500/20 bg-slate-950 p-3 text-slate-100 shadow-2xl sm:p-5"
-      style={{ backgroundImage: 'radial-gradient(900px 420px at 0% -10%, rgba(16,185,129,.20), transparent 60%), radial-gradient(700px 400px at 100% 0%, rgba(34,211,238,.13), transparent 60%), radial-gradient(600px 400px at 50% 110%, rgba(167,139,250,.10), transparent 60%)' }}>
+    <div className={`mp-native ${isDark ? '' : 'mp-light'} relative w-full space-y-5 overflow-hidden rounded-3xl border p-3 shadow-2xl sm:p-5 ${isDark ? 'border-slate-700/60 bg-[#0b1120] text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-800'}`}
+      style={{ backgroundImage: isDark
+        ? 'radial-gradient(900px 420px at 0% -10%, rgba(16,185,129,.16), transparent 60%), radial-gradient(700px 400px at 100% 0%, rgba(34,211,238,.09), transparent 60%), radial-gradient(600px 400px at 50% 110%, rgba(99,102,241,.08), transparent 60%)'
+        : 'radial-gradient(900px 420px at 0% -10%, rgba(16,185,129,.10), transparent 60%), radial-gradient(700px 400px at 100% 0%, rgba(34,211,238,.08), transparent 60%)' }}>
       <style>{`@keyframes hrmFade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}.hrm-fade{animation:hrmFade .5s cubic-bezier(.2,.8,.2,1) both}
         @media(prefers-reduced-motion:reduce){.hrm-fade{animation:none}}`}</style>
 
       {/* HEADER */}
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      <section className="mp-skin flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-[0_0_28px_-4px_rgba(16,185,129,.9)]"><Users size={22} /></span>
             <div className="min-w-0">
-              <h2 className="truncate text-lg font-extrabold tracking-tight text-white sm:text-2xl">HR Total Manpower Command Center</h2>
-              <p className="truncate text-[11px] font-medium text-emerald-200/80">{unitFullName || unit} • ESG Data Management › Human Resource › Total Manpower</p>
+              <h2 className="truncate text-lg font-extrabold tracking-tight text-slate-100 sm:text-2xl">HR Command Center</h2>
+              <p className="truncate text-[11px] font-medium text-emerald-200/80">{unitFullName || unit} • Human Resource › Summary</p>
             </div>
           </div>
           <p className="mt-2 text-[11px] text-slate-400">{periodCaption(selectedDate, period)} • {view.dayCount} day(s) with data</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-semibold">
+          <label className="flex items-center gap-2 rounded-xl border border-slate-700/60 bg-[#131c2e] px-3 py-2 text-xs font-semibold">
             <CalendarDays size={15} className="text-emerald-300" />
             <input type="date" value={selectedDate} max="2099-12-31" onChange={e => changeDate(e.target.value)} aria-label="Select date"
-              className="bg-transparent text-xs font-semibold text-white outline-none [color-scheme:dark]" />
+              className={`bg-transparent text-xs font-semibold text-slate-100 outline-none ${isDark ? '[color-scheme:dark]' : ''}`} />
           </label>
-          <button type="button" onClick={() => changeDate(todayISO())} className="rounded-xl border border-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10">Today</button>
-          <div className="inline-flex rounded-xl border border-white/10 bg-white/[0.04] p-1">
+          <button type="button" onClick={() => changeDate(todayISO())} className="rounded-xl border border-slate-700/60 bg-[#131c2e] px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-[#1e293b]">Today</button>
+          <div className="inline-flex rounded-xl border border-slate-700/60 bg-[#131c2e] p-1">
             {(['daily', 'weekly', 'monthly', 'yearly'] as Period[]).map(p => (
               <button key={p} type="button" onClick={() => setPeriod(p)}
-                className={`rounded-lg px-3 py-1.5 text-[11px] font-bold capitalize transition ${period === p ? 'bg-emerald-500 text-white shadow-[0_0_16px_-2px_rgba(16,185,129,.9)]' : 'text-slate-300 hover:bg-white/10'}`}>{p}</button>
+                className={`rounded-lg px-3 py-1.5 text-[11px] font-bold capitalize transition ${period === p ? 'bg-emerald-500 text-white shadow-[0_0_16px_-2px_rgba(16,185,129,.9)]' : 'text-slate-300 hover:bg-[#1e293b]'}`}>{p}</button>
             ))}
           </div>
         </div>
       </section>
 
       {/* TOOLBAR */}
-      <section className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-2.5 backdrop-blur-xl">
+      <section className="mp-skin flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-700/60 bg-[#131c2e] px-3 py-2.5 backdrop-blur-xl">
         <div className="flex flex-wrap items-center gap-2">
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${editable ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-slate-300'}`}>
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${editable ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-slate-700/60 bg-[#1e293b] text-slate-300'}`}>
             {editable ? <Unlock size={12} /> : <Lock size={12} />}{editable ? 'Editing Enabled' : allowEdit ? 'Locked' : 'View Only'}
           </span>
           {statusChip && <span className={`text-[11px] font-semibold ${saveState === 'error' ? 'text-rose-300' : saveState === 'saved' ? 'text-emerald-300' : 'text-amber-200'}`}>{statusChip}</span>}
           {loading && <span className="text-[11px] text-emerald-300">Loading {prettyDate(selectedDate)}…</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setReloadTick(t => t + 1)} title="Reload from cloud" className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Sync</button>
-          <button type="button" onClick={printReport} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"><Printer size={13} /> Print / PDF</button>
+          <button type="button" disabled={syncing} onClick={() => void handleSync()} title="Clear cached data and re-fetch this date from Firestore" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-[#1e293b] disabled:cursor-wait disabled:opacity-70"><RefreshCw size={13} className={loading || syncing ? 'animate-spin' : ''} /> {syncing ? 'Syncing…' : 'Sync'}</button>
+          <button type="button" onClick={printReport} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-[#1e293b]"><Printer size={13} /> Print / PDF</button>
           <button type="button" onClick={exportExcel} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20"><FileSpreadsheet size={13} /> Export CSV</button>
           {allowEdit && !editing && pageEditing === undefined && (
             <button type="button" onClick={() => { setNotice(null); setLocalEditing(true); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-white shadow-[0_0_18px_-4px_rgba(245,158,11,.9)] hover:bg-amber-600"><Unlock size={13} /> Edit</button>
@@ -1460,14 +1512,14 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
       </section>
 
       {notice && (
-        <div role={notice.tone === 'error' ? 'alert' : 'status'} className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-medium ${notice.tone === 'ok' ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100'
+        <div role={notice.tone === 'error' ? 'alert' : 'status'} className={`mp-skin flex items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-medium ${notice.tone === 'ok' ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100'
           : notice.tone === 'error' ? 'border-rose-400/30 bg-rose-500/10 text-rose-100' : notice.tone === 'warn' ? 'border-amber-400/30 bg-amber-500/10 text-amber-100' : 'border-cyan-400/30 bg-cyan-500/10 text-cyan-100'}`}>
           <span>{notice.text}</span>
           <button type="button" onClick={() => setNotice(null)} className="shrink-0 font-bold opacity-70 hover:opacity-100" aria-label="Dismiss">×</button>
         </div>
       )}
       {doc.carriedFrom && !dirty && !loading && (
-        <div className="rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-4 py-2 text-xs text-cyan-100">
+        <div className="mp-skin rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-4 py-2 text-xs text-cyan-100">
           Budget &amp; On Roll carried forward from {prettyDate(doc.carriedFrom)}. Enter today's attendance and save.
         </div>
       )}
@@ -1491,12 +1543,12 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
       </section>
 
       {/* DATA ENTRY */}
-      <section className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-xl">
-        <div className="flex flex-col gap-3 border-b border-white/10 p-3 sm:p-4 lg:flex-row lg:items-center lg:justify-between">
+      <section className="mp-skin rounded-2xl border border-slate-700/60 bg-[#131c2e] backdrop-blur-xl">
+        <div className="flex flex-col gap-3 border-b border-slate-700/60 p-3 sm:p-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-3">
             <label className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400" htmlFor="hrm-entry-view">Entry View</label>
             <select id="hrm-entry-view" value={entryView} onChange={e => setEntryView(e.target.value as EntryView)}
-              className="rounded-xl border border-emerald-400/30 bg-slate-900 px-3 py-2 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-emerald-400/40">
+              className="rounded-xl border border-emerald-400/30 bg-[#0f172a] px-3 py-2 text-xs font-bold text-slate-100 outline-none focus:ring-2 focus:ring-emerald-400/40">
               <option value="summary">Section &amp; Designation Wise Summary Entry</option>
               <option value="lines">Sewing Line-Wise Manpower Entry</option>
             </select>
@@ -1526,12 +1578,17 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
 
         {entryView === 'summary' ? (
           <div className="overflow-x-auto p-2 sm:p-3">
-            <table className="w-full min-w-[980px] border-separate border-spacing-0 text-[11px]">
+            <table className="table-fixed border-separate border-spacing-0 text-[10px]" style={{ width: SUMMARY_TABLE_W }}>
+              <colgroup>
+                <col className="w-[34px]" />
+                <col className="w-[130px]" />
+                {SUMMARY_COLS.map(c => <col key={c.key} className="w-[46px]" />)}
+              </colgroup>
               <thead>
                 <tr className="bg-emerald-500/10">
                   <th className={`${thCls} sticky left-0 z-20 w-[34px] bg-slate-900 text-center`}>Sec</th>
-                  <th className={`${thCls} sticky left-[34px] z-20 min-w-[160px] bg-slate-900 text-left`}>Designation</th>
-                  {SUMMARY_COLS.map(c => <th key={c.key} className={`${thNumCls} text-right ${c.input ? '' : 'text-cyan-200'}`}>{c.label}</th>)}
+                  <th className={`${thCls} sticky left-[34px] z-20 w-[130px] max-w-[140px] bg-slate-900 text-left`}>Designation</th>
+                  {SUMMARY_COLS.map(c => <th key={c.key} title={c.label} className={`${thNumCls} text-right ${c.input ? '' : 'text-cyan-200'}`}>{c.head}</th>)}
                 </tr>
               </thead>
               <tbody>
@@ -1541,22 +1598,23 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                     const idx = ROW_DEFS.indexOf(d);
                     const calc = table.rows[d.key];
                     const cell = doc.summary[d.key] || {};
+                    const hl = rowHighlight(d);
                     return (
-                      <tr key={d.key} className={`${d.auto ? 'bg-cyan-400/[0.07] font-bold' : i % 2 ? 'bg-white/[0.02]' : ''} hover:bg-emerald-400/[0.06]`}>
+                      <tr key={d.key} className={hl ? HL_ROW[hl] : `${i % 2 ? 'bg-white/[0.02]' : ''} hover:bg-emerald-400/[0.06]`}>
                         {i === 0 && (
-                          <td rowSpan={defs.length} className="sticky left-0 z-10 w-[34px] border-b border-white/10 bg-slate-950 px-0.5 py-1 align-middle text-[10px] font-extrabold tracking-wider" style={{ color: sec.color }}>
-                            <span className="inline-flex items-center justify-center rounded-md px-0.5 py-1 [writing-mode:vertical-rl] rotate-180 whitespace-nowrap" style={{ background: `${sec.color}1f`, boxShadow: `0 0 12px -4px ${sec.color}` }}>{sec.label}</span>
+                          <td rowSpan={defs.length} className="sticky left-0 z-10 w-[34px] border-b border-slate-700/60 bg-[#0b1120] px-0.5 py-1 align-middle text-[10px] font-extrabold tracking-wider">
+                            <span className="inline-flex items-center justify-center rounded-md px-0.5 py-1 [writing-mode:vertical-rl] rotate-180 whitespace-nowrap" style={{ color: sec.color, background: `${sec.color}1f`, boxShadow: `0 0 12px -4px ${sec.color}` }}>{sec.label}</span>
                           </td>
                         )}
-                        <td className={`sticky left-[34px] z-10 whitespace-nowrap border-b border-white/5 bg-slate-950 px-1 py-1 ${d.auto ? 'text-cyan-200' : 'text-slate-200'}`}>{d.label}</td>
+                        <td className={`sticky left-[34px] z-10 w-[130px] max-w-[140px] whitespace-normal break-words border-b border-slate-700/40 bg-[#0b1120] px-1 py-1 leading-tight ${hl ? '' : 'text-slate-200'}`}>{d.label}</td>
                         {SUMMARY_COLS.map((col, ci) => (col.input && !d.auto ? (
-                          <td key={col.key} className="border-b border-white/5 px-1 py-1 text-right min-w-[54px] w-[56px]">
+                          <td key={col.key} className="w-[46px] min-w-[44px] max-w-[52px] border-b border-slate-700/40 px-1 py-1 text-right">
                             <NumInput label={`${d.label} ${col.label}`} value={cell[col.key as Metric]} editable={editable}
                               placeholder={col.key === 'toBePresent' && calc.onRoll ? String(calc.onRoll) : undefined}
                               onChange={v => setSummaryCell(d.key, col.key as Metric, v)} onPaste={handleSummaryPaste(idx, ci)} />
                           </td>
                         ) : (
-                          <td key={col.key} className={`border-b border-white/5 ${col.input ? `${tdCls} text-cyan-100` : autoTd} ${col.key === 'gap' && calc.gap > 0 ? 'text-rose-300' : ''}`}>
+                          <td key={col.key} className={`border-b border-slate-700/40 ${hl ? `${tdCls} font-semibold` : col.input ? `${tdCls} text-cyan-100` : autoTd} ${!hl && col.key === 'gap' && calc.gap > 0 ? 'text-rose-300' : ''}`}>
                             {fmtCol(colValue(calc, col.key), col.pct)}
                           </td>
                         )))}
@@ -1564,11 +1622,11 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                     );
                   });
                 })}
-                <tr className="bg-gradient-to-r from-emerald-500/25 to-cyan-500/15 font-extrabold text-white">
-                  <td className="sticky left-0 z-10 w-[34px] bg-emerald-900 px-0.5 py-2 text-center text-[10px] tracking-wider" colSpan={1}>
+                <tr className={HL_ROW.grand}>
+                  <td className="sticky left-0 z-10 w-[34px] px-0.5 py-2 text-center text-[10px] tracking-wider" colSpan={1}>
                     <span className="inline-block [writing-mode:vertical-rl] rotate-180 whitespace-nowrap">GRAND</span>
                   </td>
-                  <td className="sticky left-[34px] z-10 bg-emerald-900 px-1 py-2">GRAND TOTAL</td>
+                  <td className="sticky left-[34px] z-10 w-[130px] max-w-[140px] px-1 py-2">GRAND TOTAL</td>
                   {SUMMARY_COLS.map(col => <td key={col.key} className={`${tdCls} py-2`}>{fmtCol(colValue(table.grand, col.key), col.pct)}</td>)}
                 </tr>
               </tbody>
@@ -1576,20 +1634,27 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto p-2 sm:p-3">
-            <table className="w-full min-w-[2200px] border-separate border-spacing-0 text-[11px]">
+            <table className="table-fixed border-separate border-spacing-0 text-[10px]" style={{ width: lineTableW }}>
+              <colgroup>
+                <col className="w-[64px]" />
+                <col className="w-[64px]" />
+                {CATS.flatMap(c => LINE_SUB_COLS.map(s => <col key={`${c.id}-${s.key}`} className="w-[46px]" />))}
+                <col className="w-[56px]" />
+                {editable && <col className="w-[30px]" />}
+              </colgroup>
               <thead>
                 <tr className="bg-emerald-500/10">
-                  <th rowSpan={2} className={`${thCls} sticky left-0 z-20 w-[90px] bg-slate-900 text-left`}>Floor</th>
-                  <th rowSpan={2} className={`${thCls} sticky left-[90px] z-20 w-[90px] bg-slate-900 text-left`}>Line</th>
+                  <th rowSpan={2} className={`${thCls} sticky left-0 z-20 w-[64px] bg-slate-900 text-left`}>Floor</th>
+                  <th rowSpan={2} className={`${thCls} sticky left-[64px] z-20 w-[64px] bg-slate-900 text-left`}>Line</th>
                   {CATS.map(c => (
-                    <th key={c.id} colSpan={LINE_SUB_COLS.length} className={`${thCls} border-l border-white/10 text-center`} style={{ color: c.color }}>{c.label}</th>
+                    <th key={c.id} colSpan={LINE_SUB_COLS.length} className={`${thCls} border-l border-slate-700/60 text-center`} style={{ color: c.color }}>{c.label}</th>
                   ))}
-                  <th rowSpan={2} className={`${thCls} border-l border-white/10 text-right`}>Total Running Machine</th>
+                  <th rowSpan={2} className={`${thBase} px-0.5 w-[56px] border-l border-slate-700/60 text-right`}>Total Running Machine</th>
                   {editable && <th rowSpan={2} className={thCls} />}
                 </tr>
                 <tr className="bg-emerald-500/[0.06]">
                   {CATS.map(c => LINE_SUB_COLS.map((s, si) => (
-                    <th key={`${c.id}-${s.key}`} className={`${thCls} text-right normal-case tracking-normal ${si === 0 ? 'border-l border-white/10' : ''} ${s.input ? '' : 'text-cyan-200'}`}>{s.label}</th>
+                    <th key={`${c.id}-${s.key}`} title={s.label} className={`${thNumCls} text-right ${si === 0 ? 'border-l border-slate-700/60' : ''} ${s.input ? '' : 'text-cyan-200'}`}>{s.head}</th>
                   )))}
                 </tr>
               </thead>
@@ -1601,50 +1666,50 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                     <React.Fragment key={`${group.floor}-${group.lines[0].line.id}`}>
                       {group.lines.map(({ line, index }) => (
                         <tr key={line.id} className={`${index % 2 ? 'bg-white/[0.02]' : ''} hover:bg-emerald-400/[0.06]`}>
-                          <td className="sticky left-0 z-10 border-b border-white/5 bg-slate-950 px-1.5 py-1">
+                          <td className="sticky left-0 z-10 border-b border-slate-700/40 bg-[#0b1120] px-1 py-1">
                             {editable ? <input value={line.floor} onChange={e => setLineField(line.id, 'floor', e.target.value)} aria-label="Floor"
-                              className="w-[80px] rounded-md border border-emerald-500/30 bg-slate-900 px-1.5 py-1 text-[11px] text-white outline-none" />
+                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-[10px] text-slate-100 outline-none" />
                               : <span className="text-slate-300">{line.floor}</span>}
                           </td>
-                          <td className="sticky left-[90px] z-10 border-b border-white/5 bg-slate-950 px-1.5 py-1 font-bold">
+                          <td className="sticky left-[64px] z-10 border-b border-slate-700/40 bg-[#0b1120] px-1 py-1 font-bold">
                             {editable ? <input value={line.name} onChange={e => setLineField(line.id, 'name', e.target.value)} aria-label="Line name"
-                              className="w-[80px] rounded-md border border-emerald-500/30 bg-slate-900 px-1.5 py-1 text-[11px] font-bold text-white outline-none" />
-                              : <span className="text-white">{line.name}</span>}
+                              className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-[10px] font-bold text-slate-100 outline-none" />
+                              : <span className="text-slate-100">{line.name}</span>}
                           </td>
                           {CATS.map((c, catIdx) => {
                             const cell = line.cats[c.id] || {};
                             const k = lineCellCalc(cell);
                             return LINE_SUB_COLS.map((s, si) => {
                               const colIdx = catIdx * LINE_SUB_COLS.length + si;
-                              const border = si === 0 ? 'border-l border-white/10' : '';
+                              const border = si === 0 ? 'border-l border-slate-700/60' : '';
                               if (s.input) {
                                 return (
-                                  <td key={`${c.id}-${s.key}`} className={`border-b border-white/5 px-1 py-0.5 text-right ${border}`}>
+                                  <td key={`${c.id}-${s.key}`} className={`w-[46px] min-w-[44px] max-w-[52px] border-b border-slate-700/40 px-1 py-1 text-right ${border}`}>
                                     <NumInput label={`${line.name} ${c.label} ${s.label}`} value={cell[s.key as LineMetric]} editable={editable}
                                       onChange={v => setLineCell(line.id, c.id, s.key as LineMetric, v)} onPaste={handleLinePaste(index, colIdx)} />
                                   </td>
                                 );
                               }
                               const val = s.key === 'total' ? fmtN(k.total) : s.key === 'absent' ? fmtN(k.absent) : `${k.pctAbs.toFixed(2)}%`;
-                              return <td key={`${c.id}-${s.key}`} className={`border-b border-white/5 ${autoTd} ${border} ${s.key === 'pctAbs' && k.pctAbs > 5 ? 'text-rose-300' : ''}`}>{val}</td>;
+                              return <td key={`${c.id}-${s.key}`} className={`border-b border-slate-700/40 ${autoTd} ${border} ${s.key === 'pctAbs' && k.pctAbs > 5 ? 'text-rose-300' : ''}`}>{val}</td>;
                             });
                           })}
-                          <td className="border-b border-l border-white/10 border-b-white/5 px-1 py-0.5 text-right">
+                          <td className="w-[56px] border-b border-l border-slate-700/60 px-1 py-1 text-right">
                             <NumInput label={`${line.name} running machines`} value={line.machines} editable={editable}
                               onChange={v => setMachines(line.id, v)} onPaste={handleLinePaste(index, LINE_COLS.length - 1)} />
                           </td>
                           {editable && (
-                            <td className="border-b border-white/5 px-1 text-center">
+                            <td className="border-b border-slate-700/40 px-1 text-center">
                               <button type="button" onClick={() => removeLine(line.id)} aria-label={`Remove ${line.name}`} className="rounded p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300"><Trash2 size={13} /></button>
                             </td>
                           )}
                         </tr>
                       ))}
-                      <tr className="bg-violet-500/10 font-bold text-violet-100">
-                        <td className="sticky left-0 z-10 bg-slate-900 px-2 py-1.5" colSpan={1}>{group.floor || '—'}</td>
-                        <td className="sticky left-[90px] z-10 bg-slate-900 px-2 py-1.5">Sub-Total</td>
+                      <tr className="mp-hl-violet bg-violet-500/10 font-bold text-violet-100">
+                        <td className="sticky left-0 z-10 px-1 py-1.5" colSpan={1}>{group.floor || '—'}</td>
+                        <td className="sticky left-[64px] z-10 px-1 py-1.5">Sub-Total</td>
                         {lineValues(fCats, fMachines).map((v, i) => (
-                          <td key={i} className={`${tdCls} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-white/10' : ''}`}>
+                          <td key={i} className={`${tdCls} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
                             {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
                           </td>
                         ))}
@@ -1657,11 +1722,11 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                   const tCats = Object.fromEntries(CATS.map(c => [c.id, sumLineCells(doc.lines.map(l => l.cats[c.id]))])) as Partial<Record<Cat, LineCell>>;
                   const vals = lineValues(tCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0));
                   return (
-                    <tr className="bg-gradient-to-r from-emerald-500/25 to-cyan-500/15 font-extrabold text-white">
-                      <td className="sticky left-0 z-10 bg-emerald-900 px-2 py-2">ALL</td>
-                      <td className="sticky left-[90px] z-10 bg-emerald-900 px-2 py-2">GRAND TOTAL</td>
+                    <tr className={HL_ROW.grand}>
+                      <td className="sticky left-0 z-10 px-1 py-2">ALL</td>
+                      <td className="sticky left-[64px] z-10 px-1 py-2">GRAND TOTAL</td>
                       {vals.map((v, i) => (
-                        <td key={i} className={`${tdCls} py-2 ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-white/10' : ''}`}>
+                        <td key={i} className={`${tdCls} py-2 ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
                           {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
                         </td>
                       ))}
@@ -1673,11 +1738,17 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
             </table>
           </div>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-4 py-2.5 text-[10px] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-700/60 px-4 py-2.5 text-[10px] text-slate-500">
           <span className="inline-flex items-center gap-1.5"><CheckCircle2 size={12} className="text-emerald-400" /> Auto-saves to this device instantly and to the cloud 3 s after each change • XLS/XLSX/CSV/PDF imports are processed in memory; raw files are never stored.</span>
           {doc.updatedAt && <span>Last saved {new Date(doc.updatedAt).toLocaleString()}{doc.updatedBy ? ` by ${doc.updatedBy}` : ''}</span>}
         </div>
       </section>
+      {toast && (
+        <div role={toast.tone === 'ok' ? 'status' : 'alert'} className={`fixed bottom-5 right-5 z-[100] flex max-w-sm items-start gap-3 rounded-xl border bg-[#131c2e] px-4 py-3 text-xs font-semibold shadow-2xl ${toastTone}`}>
+          <span className="flex-1 leading-snug">{toast.text}</span>
+          <button type="button" onClick={() => setToast(null)} className="shrink-0 font-bold opacity-70 hover:opacity-100" aria-label="Dismiss">×</button>
+        </div>
+      )}
     </div>
   );
 };
