@@ -10,6 +10,7 @@
 // ============================================================
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { CORPORATE_CSS, corporateHeader, signatureFooter } from './printKit';
 import {
   Activity, AlertTriangle, ArrowDownToLine, Briefcase, CalendarDays, CheckCircle2, Cog, FileSpreadsheet,
   HeartPulse, Layers, Lock, Plus, Printer, RefreshCw, Save, Sparkles, Target, Trash2, Unlock, Upload, UserCheck, UserX, Users,
@@ -48,6 +49,9 @@ interface RowDef { key: string; label: string; section: SectionId; group: GroupI
 export interface TotalManpowerManagerProps {
   selectedUnit: string;
   unitFullName?: string;
+  /** Official factory address and Epyllion logo URL for the corporate print header. */
+  unitAddress?: string;
+  epyllionLogoUrl?: string;
   /** Permission to edit (module access + year not locked). Falls back to userRole !== 'viewer'. */
   canEdit?: boolean;
   pageEditing?: boolean;
@@ -1152,7 +1156,7 @@ const NumInput: React.FC<{
 // MAIN COMPONENT
 // ============================================================
 const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
-  selectedUnit, unitFullName, canEdit, pageEditing, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
+  selectedUnit, unitFullName, unitAddress, epyllionLogoUrl, canEdit, pageEditing, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
 }) => {
   const unit = selectedUnit;
   const allowEdit = canEdit ?? (!!userRole && userRole !== 'viewer');
@@ -1636,11 +1640,12 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
       p{font-size:11px;color:#475569;margin:2px 0 10px}table{border-collapse:collapse;width:100%;font-size:9.5px}th,td{border:1px solid #cbd5e1;padding:3px 5px;text-align:right}
       th{background:#ecfdf5;color:#065f46}td:first-child,td:nth-child(2),th:first-child,th:nth-child(2){text-align:left}tr.t td{font-weight:700;background:#f1f5f9}
       .k{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.k div{border:1px solid #a7f3d0;border-radius:8px;padding:6px}.k b{display:block;font-size:15px}
-      @page{size:A4 landscape;margin:10mm}</style></head><body>
-      <h1>${escapeHtml(title)}</h1><p>${escapeHtml(prettyDate(doc.date))} • ${escapeHtml(periodCaption(selectedDate, period))} • Generated ${escapeHtml(new Date().toLocaleString())}</p>
+      @page{size:A4 landscape;margin:10mm}${CORPORATE_CSS}</style></head><body>
+      ${corporateHeader({ unitName: unitFullName || unit, unitAddress, logoUrl: epyllionLogoUrl }, title, `${prettyDate(doc.date)} • ${periodCaption(selectedDate, period)}`)}
       <div class="k">${kpis.map(k => `<div>${escapeHtml(k.label)}<b>${escapeHtml(k.value)}</b>${escapeHtml(k.sub || '')}</div>`).join('')}</div>
       <h2>Section &amp; Designation Wise Manpower Status</h2>${tableHtml(summaryAoa(), 1)}
       <h2>Floor &amp; Line-Wise Sewing Breakdown</h2>${tableHtml(linesAoa(), 2)}
+      ${signatureFooter()}
       <script>window.onload=function(){window.print();}</script></body></html>`;
     const w = window.open('', '_blank');
     if (!w) { setNotice({ tone: 'warn', text: 'Pop-up blocked — allow pop-ups for this site to print or save as PDF.' }); return; }

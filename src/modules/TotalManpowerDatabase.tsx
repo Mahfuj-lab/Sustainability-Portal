@@ -11,6 +11,7 @@
 // ============================================================
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { CORPORATE_CSS, corporateHeader, signatureFooter } from './printKit';
 import {
   AlertTriangle, Baby, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Download, FileSpreadsheet, HeartPulse, IdCard,
   Layers, LogOut, Lock, Pencil, Phone, Printer, RefreshCw, RotateCcw, Save, Search, Sparkles, Trash2, Unlock, Upload, UserCheck, UserPlus, UserX, Users, X,
@@ -52,6 +53,9 @@ interface Filters { q: string; status: string; category: string; department: str
 export interface TotalManpowerDatabaseProps {
   selectedUnit: string;
   unitFullName?: string;
+  /** Official factory address and Epyllion logo URL for the corporate print header. */
+  unitAddress?: string;
+  epyllionLogoUrl?: string;
   /** Permission to edit (module access + year not locked). Falls back to userRole !== 'viewer'. */
   canEdit?: boolean;
   userRole?: string;
@@ -953,14 +957,12 @@ const visibleExtras = (e: Employee, vis: HrFieldVisibility): [string, string][] 
   Object.entries(e.extraFields).filter(([k]) => { const g = extraGate(k); return !g || vis[g]; });
 const escapeHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 /** Clean landscape corporate print view: unit, date, active filters, headcount and only the ticked columns. */
-const buildPrintHtml = (o: { unitName: string; filterSummary: string; heads: string[]; rows: (string | number)[][]; male: number; female: number }): string => `<!doctype html>
+const buildPrintHtml = (o: { unitName: string; unitAddress?: string; logoUrl?: string; filterSummary: string; heads: string[]; rows: (string | number)[][]; male: number; female: number }): string => `<!doctype html>
 <html><head><meta charset="utf-8"><title>Manpower Report — ${escapeHtml(o.unitName)}</title><style>
 @page{size:A4 landscape;margin:10mm}
 *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 body{margin:0;font-family:'Segoe UI',Arial,sans-serif;color:#0f172a}
-.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #059669;padding-bottom:8px;margin-bottom:8px}
-h1{margin:0;font-size:17px;color:#064e3b}.sub{margin:2px 0 0;font-size:11px;color:#475569}
-.meta{font-size:10.5px;color:#334155;text-align:right;line-height:1.5}
+${CORPORATE_CSS}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;font-size:10.5px}
 .chip{border:1px solid #cbd5e1;border-radius:999px;padding:2px 9px;background:#f8fafc}.chip b{color:#047857}
 table{width:100%;border-collapse:collapse;font-size:9.5px}
@@ -970,13 +972,12 @@ td{padding:3.5px 6px;border-bottom:1px solid #e2e8f0;vertical-align:top}
 tbody tr:nth-child(even) td{background:#f1f5f9}
 .ft{margin-top:8px;font-size:9px;color:#64748b;display:flex;justify-content:space-between}
 </style></head><body>
-<div class="hd"><div><h1>Total Manpower Report</h1><p class="sub">${escapeHtml(o.unitName)} • Human Resource › Total Manpower</p></div>
-<div class="meta"><div>Date: <b>${escapeHtml(prettyDate(todayISO()))}</b></div><div>Total Headcount: <b>${escapeHtml(fmtN(o.rows.length))}</b></div></div></div>
+${corporateHeader({ unitName: o.unitName, unitAddress: o.unitAddress, logoUrl: o.logoUrl }, 'Total Manpower Report', `${prettyDate(todayISO())} • Headcount: ${fmtN(o.rows.length)}`)}
 <div class="chips"><span class="chip">Filters: <b>${escapeHtml(o.filterSummary)}</b></span><span class="chip">Male: <b>${escapeHtml(fmtN(o.male))}</b></span><span class="chip">Female: <b>${escapeHtml(fmtN(o.female))}</b></span></div>
 <table><thead><tr><th>SL</th>${o.heads.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>
 ${o.rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('\n')}
 </tbody></table>
-<div class="ft"><span>${escapeHtml(o.unitName)} — Employee Master</span><span>Printed ${escapeHtml(new Date().toLocaleString())}</span></div>
+${signatureFooter()}
 <script>window.addEventListener('load',function(){setTimeout(function(){window.focus();window.print();},250);});</script>
 </body></html>`;
 const downloadTemplate = () => {
@@ -1356,7 +1357,7 @@ export const syncEmployeeMirror = async (unit: string, restGet: (path: string) =
 };
 
 const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
-  selectedUnit, unitFullName, canEdit, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
+  selectedUnit, unitFullName, unitAddress, epyllionLogoUrl, canEdit, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
 }) => {
   const unit = selectedUnit;
   const unitId = unitIdOf(unit);
@@ -1753,7 +1754,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     const w = window.open('', '_blank');
     if (!w) { setToast({ tone: 'error', text: 'The print window was blocked — allow pop-ups for this site and try again.' }); return; }
     w.document.write(buildPrintHtml({
-      unitName: unitFullName || unit, filterSummary: filterSummary(), heads: pickedCols.flatMap(c => c.heads),
+      unitName: unitFullName || unit, unitAddress, logoUrl: epyllionLogoUrl, filterSummary: filterSummary(), heads: pickedCols.flatMap(c => c.heads),
       rows: filtered.map(e => pickedCols.flatMap(c => c.get(e))),
       male: filtered.filter(e => e.gender === 'Male').length, female: filtered.filter(e => e.gender === 'Female').length,
     }));

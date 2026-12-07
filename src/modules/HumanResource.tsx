@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import TotalManpowerManager from './TotalManpowerManager';
 import TotalManpowerDatabase from './TotalManpowerDatabase';
+import GatePassManager from './GatePassManager';
 import { mpTheme } from './mpTheme';
 import type { MpTheme } from './mpTheme';
 import {
@@ -9,7 +10,6 @@ import {
   Calendar,
   ClipboardList,
   ShieldCheck,
-  FileText,
   DoorOpen,
   Briefcase,
   TrendingUp,
@@ -27,6 +27,13 @@ export interface HumanResourceProps {
   isDark?: boolean;
   /** Module-level edit permission (access right + year not locked). Drives the Total Manpower Lock / Unlock to Edit switch. */
   canEditModule?: boolean;
+  /** Official factory address + Epyllion logo URL (corporate print header). */
+  unitAddress?: string;
+  epyllionLogoUrl?: string;
+  userName?: string;
+  userEmail?: string;
+  /** Per sub-module View / Read access (false = hidden). */
+  subModuleAccess?: Record<string, boolean>;
   [key: string]: any;
 }
 
@@ -140,39 +147,6 @@ function WorkStationPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
   );
 }
 
-function GatePassPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
-  return (
-    <div className={`overflow-x-auto ${t.tableWrap}`}>
-      <table className="min-w-full text-sm">
-        <thead className={t.tableHead}>
-          <tr>
-            <th className="text-left px-4 py-3 font-semibold">Date</th>
-            <th className="text-left px-4 py-3 font-semibold">Gate Pass No.</th>
-            <th className="text-left px-4 py-3 font-semibold">Person / Visitor</th>
-            <th className="text-left px-4 py-3 font-semibold">Type</th>
-            <th className="text-left px-4 py-3 font-semibold">Purpose</th>
-            <th className="text-left px-4 py-3 font-semibold">In Time</th>
-            <th className="text-left px-4 py-3 font-semibold">Out Time</th>
-          </tr>
-        </thead>
-        <tbody className={t.tableDivide}>
-          <tr>
-            <td colSpan={7} className={`px-4 py-10 text-center ${t.empty}`}>
-              <div className="flex flex-col items-center gap-2">
-                <FileText className={`w-8 h-8 ${t.emptyIcon}`} />
-                <span>No gate pass records for this period yet.</span>
-                <span className={`text-xs ${t.muted}`}>
-                  Visitor and worker gate pass entries will appear here.
-                </span>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 export default function HumanResource({
   activeSubModule,
   selectedUnit,
@@ -182,6 +156,11 @@ export default function HumanResource({
   pageEditing,
   isDark = false,
   canEditModule,
+  unitAddress,
+  epyllionLogoUrl,
+  userName,
+  userEmail,
+  subModuleAccess,
   ...rest
 }: HumanResourceProps) {
   const meta = useMemo<SubModuleMeta>(() => getSubModuleMeta(activeSubModule), [activeSubModule]);
@@ -191,6 +170,17 @@ export default function HumanResource({
   const displayUnit = unitFullName || selectedUnit || '—';
   const displayYear = selectedYear || '—';
 
+  // Defence in depth: App.tsx already guards the route, but a sub-module without View / Read access never renders here.
+  if (subModuleAccess && subModuleAccess[activeSubModule] === false) {
+    return (
+      <div className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm ${isDark ? 'border-amber-400/40 bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+        <AlertCircle className="w-4 h-4" /> You do not have access to this Human Resource sub-module.
+      </div>
+    );
+  }
+  // Without Edit / Entry the sub-module is read-only (locked entry, save and import controls).
+  const readOnly = !(canEditModule ?? userRole !== 'viewer');
+
   // Summary hosts the full HR Command Center (all hr_manpower_* Firestore / localStorage keys are unchanged).
   if (activeSubModule === 'hr_summary') {
     return (
@@ -198,13 +188,16 @@ export default function HumanResource({
         <TotalManpowerManager
           selectedUnit={selectedUnit}
           unitFullName={unitFullName}
+          unitAddress={unitAddress}
+          epyllionLogoUrl={epyllionLogoUrl}
           userRole={userRole}
+          userName={userName}
           pageEditing={pageEditing}
           isDark={isDark}
           restGet={rest.restGet}
           restGetFresh={rest.restGetFresh}
           restSet={rest.restSet}
-          canEdit={userRole !== 'viewer'}
+          canEdit={!readOnly}
         />
       </div>
     );
@@ -217,8 +210,11 @@ export default function HumanResource({
         <TotalManpowerDatabase
           selectedUnit={selectedUnit}
           unitFullName={unitFullName}
+          unitAddress={unitAddress}
+          epyllionLogoUrl={epyllionLogoUrl}
           userRole={userRole}
-          canEdit={canEditModule ?? userRole !== 'viewer'}
+          userName={userName}
+          canEdit={!readOnly}
           isDark={isDark}
           restGet={rest.restGet}
           restGetFresh={rest.restGetFresh}
@@ -228,9 +224,27 @@ export default function HumanResource({
     );
   }
 
-  const isKnown =
-    activeSubModule === 'hr_work_station' ||
-    activeSubModule === 'hr_gate_pass';
+  // Gate pass Report: unit-scoped register with its own lock / auto-save controls, so it renders full width.
+  if (activeSubModule === 'hr_gate_pass') {
+    return (
+      <div className="w-full">
+        <GatePassManager
+          selectedUnit={selectedUnit}
+          unitFullName={unitFullName}
+          unitAddress={unitAddress}
+          epyllionLogoUrl={epyllionLogoUrl}
+          canEdit={!readOnly}
+          userName={userName}
+          userEmail={userEmail}
+          isDark={isDark}
+          restGet={rest.restGet}
+          restSet={rest.restSet}
+        />
+      </div>
+    );
+  }
+
+  const isKnown = activeSubModule === 'hr_work_station';
 
   return (
     <div className={t.canvas}>
@@ -277,7 +291,6 @@ export default function HumanResource({
 
         <div className="p-4">
           {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder t={t} />}
-          {activeSubModule === 'hr_gate_pass' && <GatePassPlaceholder t={t} />}
 
           {!isKnown && (
             <div

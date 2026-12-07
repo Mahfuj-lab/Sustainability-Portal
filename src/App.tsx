@@ -5923,6 +5923,11 @@ const App: React.FC = () => {
           {activeModule === 'esg_human_resource' && (
             <HumanResource
               activeSubModule="hr_summary"
+              unitAddress={FACTORY_DIRECTORY[factory]?.address || ''}
+              epyllionLogoUrl="/epyllion-logo.png"
+              userName={user.full_name}
+              userEmail={user.email}
+              canEditModule={canEdit && !yearLocked}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
@@ -5966,6 +5971,11 @@ const App: React.FC = () => {
           {activeModule.startsWith('hr_') && (
             <HumanResource
               activeSubModule={activeModule}
+              unitAddress={FACTORY_DIRECTORY[factory]?.address || ''}
+              epyllionLogoUrl="/epyllion-logo.png"
+              userName={user.full_name}
+              userEmail={user.email}
+              subModuleAccess={Object.fromEntries(['hr_summary', 'hr_total_manpower', 'hr_work_station', 'hr_gate_pass'].map(id => [id, canAccessModule(id)]))}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}
