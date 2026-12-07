@@ -456,62 +456,24 @@ const sectionOf = (s: string): SectionId | null => SECTION_FULL.find(([, rx]) =>
 const LINE_METRICS: LineMetric[] = ['budget', 'onRoll', 'present', 'gatePass'];
 const CAT_ORDER: Cat[] = ['operator', 'asstOperator', 'ironman', 'inputman'];
 type GroupCols = Partial<Record<Cat, Partial<Record<LineMetric, number>>>>;
+// Standard Sewing Line-Wise template: Col B (1), Col K (10), Col V (21), Col AE (30) — Operator, Asst. Operator, Line Ironman / Pressingman, Inputman.
+const DEFAULT_BUDGET_COLS = [1, 10, 21, 30];
+/** Every BUDGET column of the Line header row, left to right. */
+const budgetAnchors = (header: unknown[]): number[] => header.map((v, c) => (metricOf(v) === 'budget' ? c : -1)).filter(c => c >= 0);
 /**
- * Locates the Budget / On Roll / Present / Gate Pass columns of every workstation group (OPERATOR, Asst OP, LINE IRONMAN/PRESSINGMAN, INPUTMAN).
- * Group labels sit in the rows above the metric header (often merged); a group spans from its label to the next label, and inside that span each metric
- * is taken from the header row itself — so shifted, spaced or re-ordered columns still land in the right group. Without labels the Budget columns are
- * read left-to-right as Operator, Asst. Operator, Ironman, Inputman. Hard-coded template columns are only a last resort.
+ * Each workstation group starts at its BUDGET column and runs over four fixed columns:
+ * budget = b, onRoll (ON ROLL) = b + 1, present (Present As per HRMS) = b + 2, gatePass (Gate Pass) = b + 3.
+ * The first four BUDGET columns on the Line header row map to Operator, Asst. Operator, Line Ironman and Inputman in that order.
+ * When the header does not carry four BUDGET columns the standard template columns are used.
  */
-const workstationGroups = (rows: unknown[][], headerRow: number): GroupCols => {
-  const header = (rows[headerRow] || []) as unknown[];
-  const labels: { col: number; cat: Cat }[] = [];
-  for (let r = headerRow - 1; r >= Math.max(0, headerRow - 4); r -= 1) {
-    ((rows[r] || []) as unknown[]).forEach((value, col) => {
-      const cat = catOf(value);
-      // Group labels are short ("OPERATOR", "Asst OP", "LINE IRONMAN/PRESSINGMAN"); long cells are sheet titles.
-      if (cat && !metricOf(value) && norm(value).length <= 32 && !labels.some(l => l.col === col)) labels.push({ col, cat });
-    });
-  }
-  // Header cells such as "Operator Budget" carry their own group label.
-  header.forEach((value, col) => { const cat = catOf(value); if (cat && metricOf(value) && !labels.some(l => l.col === col)) labels.push({ col, cat }); });
-  const budgetCols = header.map((v, c) => (metricOf(v) === 'budget' ? c : -1)).filter(c => c >= 0);
-  let starts: { col: number; cat: Cat }[] = [];
-  const distinctCats = new Set(labels.map(l => l.cat));
-  if (distinctCats.size >= 2) {
-    // First label per category wins when a group label is repeated over several rows / merged cells.
-    const seen = new Set<Cat>();
-    starts = labels.sort((a, b) => a.col - b.col).filter(l => (seen.has(l.cat) ? false : (seen.add(l.cat), true)));
-  } else if (budgetCols.length >= 2) {
-    starts = budgetCols.slice(0, CAT_ORDER.length).map((col, i) => ({ col, cat: CAT_ORDER[i] }));
-  }
+const workstationGroups = (header: unknown[]): GroupCols => {
+  const anchors = budgetAnchors(header);
+  const starts = anchors.length >= CAT_ORDER.length ? anchors.slice(0, CAT_ORDER.length) : DEFAULT_BUDGET_COLS;
   const out: GroupCols = {};
-  // Pass 1: where does each group's metric block begin? Pass 2: read the metric columns between consecutive block starts.
-  const used = new Set<number>();
-  const blocks = starts.map((s, i) => {
-    const nextLabel = starts[i + 1]?.col ?? Number.MAX_SAFE_INTEGER;
-    let from = s.col;
-    const right = budgetCols.find(b => b >= s.col && b < nextLabel && !used.has(b));
-    if (right !== undefined) from = right;
-    else {
-      // The label is centred over its block, i.e. it sits to the right of the first Budget column.
-      const left = budgetCols.filter(b => b < s.col && !used.has(b)).pop();
-      if (left !== undefined) from = left;
-    }
-    used.add(from);
-    return { cat: s.cat, from };
-  }).sort((a, b) => a.from - b.from);
-  blocks.forEach((blk, i) => {
-    const to = Math.min(blocks[i + 1]?.from ?? header.length, header.length);
-    const cols: Partial<Record<LineMetric, number>> = {};
-    for (let c = blk.from; c < to; c += 1) {
-      const m = metricOf(header[c]);
-      if (m && (LINE_METRICS as string[]).includes(m) && cols[m as LineMetric] === undefined) cols[m as LineMetric] = c;
-    }
-    if (Object.keys(cols).length) out[blk.cat] = cols;
+  CAT_ORDER.forEach((cat, i) => {
+    const b = starts[i];
+    out[cat] = { budget: b, onRoll: b + 1, present: b + 2, gatePass: b + 3 };
   });
-  if (Object.keys(out).length) return out;
-  const defaults: Record<Cat, number> = { operator: 2, asstOperator: 12, ironman: 23, inputman: 32 };
-  CAT_ORDER.forEach(cat => { out[cat] = Object.fromEntries(LINE_METRICS.map((m, i) => [m, defaults[cat] + i] as [LineMetric, number])) as Partial<Record<LineMetric, number>>; });
   return out;
 };
 const matchDesignation = (section: SectionId | null, label: string): RowDef | null => {
@@ -534,9 +496,16 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     const metrics = header.map(metricOf);
     if (metrics.filter(Boolean).length < 2) { r += 1; continue; }
     const above = (rows[r - 1] || []) as unknown[];
-    const groups = workstationGroups(rows, r);
-    const hasWorkstationGroups = rows.slice(Math.max(0, r - 4), r + 1)
+    const groups = workstationGroups(header);
+    const hasWorkstationGroups = budgetAnchors(header).length >= CAT_ORDER.length || rows.slice(Math.max(0, r - 4), r + 1)
       .some(row => row.filter(value => catOf(value)).length >= 2);
+    // TOTAL RUNNING MACHINE can sit above the Line header as well as below it.
+    for (let k = 0; k < r; k += 1) {
+      const prior = (rows[k] || []) as unknown[];
+      const at = prior.findIndex(value => /total running machine/i.test(String(value ?? '')));
+      const total = at >= 0 ? prior.slice(at + 1).find(value => isNumeric(value) && num(value) >= 0) : undefined;
+      if (total !== undefined) result.machineTotal = Math.round(num(total));
+    }
     const cats: (Cat | null)[] = [];
     let carry: Cat | null = null;
     for (let c = 0; c < Math.max(header.length, above.length); c++) {
