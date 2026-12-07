@@ -27,6 +27,22 @@ export interface ThemeConfig {
 
 export const THEMES: ThemeConfig[] = [
   {
+    id: 'epyllion_minimal',
+    name: 'Epyllion Corporate Minimal',
+    description: 'Crisp executive ERP look: Epyllion green and sun orange on pure white cards.',
+    sidebarBg: 'bg-white border-r border-[#CBD5E1]',
+    sidebarText: 'text-[#0F172A] font-medium',
+    headerBg: 'bg-white border-b border-[#CBD5E1] text-[#0F172A]',
+    mainBg: 'bg-[#F4F7F6]',
+    pageBg: 'bg-[#F4F7F6]',
+    cardBg: 'bg-white',
+    accentBg: 'bg-[#008542]',
+    accentText: 'text-white',
+    previewPrimary: '#008542',
+    previewSecondary: '#E59819',
+    previewTertiary: '#FFFFFF',
+  },
+  {
     id: 'emerald',
     name: 'Emerald Eco',
     description: 'Fresh, sustainable greens for everyday ESG reporting.',
@@ -100,22 +116,6 @@ export const THEMES: ThemeConfig[] = [
     accentText: 'text-white',
     previewPrimary: '#334155',
     previewSecondary: '#94a3b8',
-  },
-  {
-    id: 'epyllion_minimal',
-    name: 'Epyllion Corporate Minimal',
-    description: 'Crisp executive ERP look: Epyllion green and sun orange on pure white cards.',
-    sidebarBg: 'bg-white border-r border-[#CBD5E1]',
-    sidebarText: 'text-[#0F172A] font-medium',
-    headerBg: 'bg-white border-b border-[#CBD5E1] text-[#0F172A]',
-    mainBg: 'bg-[#F4F7F6]',
-    pageBg: 'bg-[#F4F7F6]',
-    cardBg: 'bg-white',
-    accentBg: 'bg-[#008542]',
-    accentText: 'text-white',
-    previewPrimary: '#008542',
-    previewSecondary: '#E59819',
-    previewTertiary: '#FFFFFF',
   },
 ];
 interface EmissionFactor {
@@ -2874,7 +2874,7 @@ function BrandingSection({ ctx, currentThemeId, onThemeChange }: { ctx: SectionC
   return (
     <div>
       <SectionHeader no={7} title="Theme, Branding & White-Label Appearance" subtitle="Accent themes, group identity, SBTi baseline and report header / footer branding." />
-      <Card title="Accent theme presets" subtitle="Applying a theme reloads the portal." className="mb-4">
+      <Card title="Accent theme presets" subtitle="Click a theme to apply it instantly." className="mb-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           {THEMES.map((t) => {
             const selected = currentThemeId === t.id;

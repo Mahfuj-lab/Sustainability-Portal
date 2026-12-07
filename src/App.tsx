@@ -3750,10 +3750,23 @@ const App: React.FC = () => {
   useEffect(() => { ssSet('selectedYear', String(year)); }, [year]);
 
   const [currentTheme, setCurrentTheme] = useState<ThemeKey>(() => {
-    return (localStorage.getItem('portal_theme') as ThemeKey) || 'emerald';
+    const saved = localStorage.getItem('portal_theme');
+    return THEMES.some(t => t.id === saved) ? (saved as ThemeKey) : 'epyllion_minimal';
   });
   const themeConfig = THEMES.find(t => t.id === currentTheme) || THEMES[0];
-  
+  useEffect(() => { document.documentElement.setAttribute('data-theme', currentTheme); }, [currentTheme]);
+  const handleThemeChange = useCallback((id: ThemeKey) => {
+    setCurrentTheme(id);
+    try { localStorage.setItem('portal_theme', id); } catch (e) { console.error(e); }
+    void (async () => {
+      try {
+        const existing = await restGet('settings/portal_preferences');
+        if (existing) await restPatch('settings', 'portal_preferences', { theme: id });
+        else await restSet('settings', 'portal_preferences', { theme: id });
+      } catch (e) { console.error('Failed to save theme preference to Firestore.', e); }
+    })();
+  }, []);
+
   // Home Dashboard is the landing page; accordions start collapsed
   const [activeModule, setActiveModule] = useState<string>('dashboard');
   const [pageEditing, setPageEditing] = useState(false);
@@ -3897,6 +3910,12 @@ const App: React.FC = () => {
     if (!user) return;
     (async () => {
       try {
+        const prefs = await restGet('settings/portal_preferences');
+        const savedTheme = typeof prefs?.theme === 'string' ? prefs.theme : '';
+        if (THEMES.some(t => t.id === savedTheme) && savedTheme !== localStorage.getItem('portal_theme')) {
+          localStorage.setItem('portal_theme', savedTheme);
+          setCurrentTheme(savedTheme);
+        }
         const s = await restGet('settings/general');
         if (s && s.logo_url) setLogoUrl(s.logo_url);
         const ef = await restGet('settings/emission_factors');
@@ -6092,12 +6111,8 @@ const App: React.FC = () => {
 
           {activeModule === 'settings' && (
             <SettingsPanel
-              currentThemeId={localStorage.getItem('portal_theme') || 'emerald'}
-              onThemeChange={(newTheme: any) => {
-                const id = typeof newTheme === 'string' ? newTheme : newTheme.id;
-                localStorage.setItem('portal_theme', id);
-                window.location.reload();
-              }}
+              currentThemeId={currentTheme}
+              onThemeChange={(newTheme: any) => handleThemeChange(typeof newTheme === 'string' ? newTheme : newTheme.id)}
               userRole={user.role}
               restGet={restGet}
               restSet={restSet}
