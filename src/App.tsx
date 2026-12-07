@@ -31,7 +31,7 @@ import McdDataManagement from './modules/McdDataManagement';
 import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
 import WelfareCounselling from './modules/WelfareCounselling';
-import { HR_KPI_OPTIONS, useHrManpowerLive } from './modules/TotalManpowerManager';
+import { HR_KPI_OPTIONS, HR_RICH_KPI_IDS, useHrManpowerLive, type HrRichSnapshot } from './modules/TotalManpowerManager';
 import DocumentsModule from './modules/DocumentsModule';
 import CorporateCalendar from './modules/CorporateCalendar';
 import AuditFileManager, { auditTickerMessages, loadAuditCapSummary } from './modules/AuditFileManager';
@@ -2529,6 +2529,132 @@ const KpiCard: React.FC<{
   );
 };
 
+// ---------- Human Resource rich KPI card (team-leader view; presets listed in HR_RICH_KPI_IDS) ----------
+const HrRichKpiCard: React.FC<{
+  opt: KpiOption; rich: HrRichSnapshot; dark: boolean; index: number; onOpen: (moduleId: string) => void;
+}> = ({ opt, rich, dark, index, onOpen }) => {
+  const t = dTok(dark);
+  const Icon = opt.icon;
+  const st = KPI_STYLE[opt.id] || { c2: opt.color, spark: 'area' as const };
+  const target = opt.id === 'hr_hris_breakdown' ? 'hr_total_manpower' : 'hr_summary';
+  const ratio = (v: number, base: number): number | null => (base > 0 ? (v / base) * 100 : null);
+  const pctText = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`);
+  const tile = (label: string, value: string, badge: string | null, color: string) => (
+    <div className={`min-w-0 rounded-xl border px-3 py-2.5 ${dark ? 'border-white/10 bg-white/[0.04]' : 'border-slate-200/80 bg-white/70'}`}>
+      <p className={`truncate text-[10px] font-bold uppercase tracking-wider ${t.sub}`}>{label}</p>
+      <div className="mt-1 flex items-end justify-between gap-2">
+        <p className={`truncate text-lg font-extrabold tabular-nums ${t.title}`}>{value}</p>
+        {badge !== null && <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums" style={{ color, background: `${color}22` }}>{badge}</span>}
+      </div>
+    </div>
+  );
+  const bar = (v: number | null, color: string) => (
+    <div className="mt-3 h-1.5 overflow-hidden rounded-full" style={{ background: t.track }}>
+      <div className="h-full rounded-full transition-all duration-700" style={{ width: `${Math.max(0, Math.min(100, v ?? 0))}%`, background: `linear-gradient(90deg, ${color}, ${st.c2})` }} />
+    </div>
+  );
+  let body: React.ReactNode;
+  let footer: string;
+  if (opt.id === 'hr_live_pulse') {
+    const p = rich.pulse;
+    const fill = ratio(p.onRoll, p.budget);
+    body = (
+      <>
+        <div className="grid grid-cols-3 gap-2">
+          {tile('Present', p.present === null ? '—' : fmt(p.present, 0), p.present === null ? null : pctText(ratio(p.present, p.attendBase)), '#10b981')}
+          {tile('Absent & Leave', p.absentLeave === null ? '—' : fmt(p.absentLeave, 0), p.absentLeave === null ? null : pctText(ratio(p.absentLeave, p.attendBase)), '#f43f5e')}
+          {tile('On Roll / Budget', `${fmt(p.onRoll, 0)} / ${fmt(p.budget, 0)}`, `${pctText(fill)} fill`, opt.color)}
+        </div>
+        {bar(fill, opt.color)}
+      </>
+    );
+    footer = rich.attendance === 'entry'
+      ? `Today's attendance entered • ${rich.date}`
+      : rich.attendance === 'partial'
+        ? `Attendance entered for some units • ${rich.date}`
+        : `Today's attendance not entered yet — On Roll uses the Total Manpower active headcount • ${rich.date}`;
+  } else if (opt.id === 'hr_hris_breakdown') {
+    const h = rich.hris;
+    const male = ratio(h.male, h.active) ?? 0;
+    const groups: [string, number][] = [['MS', h.ms], ['NMS', h.nms], ['Workers', h.workers]];
+    body = (
+      <>
+        <div className="flex items-end justify-between gap-2">
+          <p className={`text-3xl font-extrabold tabular-nums tracking-tight ${t.title}`}>{fmt(h.active, 0)}</p>
+          <p className={`pb-1 text-[11px] font-semibold ${t.sub}`}>active manpower</p>
+        </div>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full" style={{ background: t.track }}>
+          <div className="h-full" style={{ width: `${male}%`, background: '#22d3ee' }} />
+          <div className="h-full flex-1" style={{ background: '#f472b6' }} />
+        </div>
+        <div className={`mt-1.5 flex justify-between text-[11px] font-semibold ${t.sub}`}>
+          <span style={{ color: '#22d3ee' }}>♂ Male {pctText(ratio(h.male, h.active))} • {fmt(h.male, 0)}</span>
+          <span style={{ color: '#f472b6' }}>♀ Female {pctText(ratio(h.female, h.active))} • {fmt(h.female, 0)}</span>
+        </div>
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {groups.map(([label, n]) => (
+            <span key={label} className={`rounded-lg border px-2 py-1.5 text-center text-[11px] font-bold tabular-nums ${t.chip}`}>
+              {label} {pctText(ratio(n, h.active))} <span className={t.sub}>({fmt(n, 0)})</span>
+            </span>
+          ))}
+        </div>
+      </>
+    );
+    footer = h.records === 0
+      ? 'No Total Manpower data on this device yet — the cloud copy syncs on the next Dashboard load'
+      : `Total Manpower HRIS • ${fmt(h.records, 0)} records on file`;
+  } else if (opt.id === 'hr_sewing_live') {
+    const s = rich.sewing;
+    body = (
+      <div className="grid grid-cols-3 gap-2">
+        {tile('Running Machines', fmt(s.machines, 0), null, opt.color)}
+        {tile('Sewing Present', s.present === null ? '—' : fmt(s.present, 0), s.present === null ? null : pctText(ratio(s.present, s.attendBase)), '#10b981')}
+        {tile('On Roll / Budget', `${fmt(s.onRoll, 0)} / ${fmt(s.budget, 0)}`, `${pctText(ratio(s.onRoll, s.budget))} fill`, opt.color)}
+      </div>
+    );
+    footer = `Sewing group from today's Summary • machines from the latest entered day • ${rich.date}`;
+  } else {
+    const tv = rich.turnover;
+    body = (
+      <div className="grid grid-cols-2 gap-2">
+        {tile('On Maternity Leave', fmt(tv.maternity, 0), null, '#ec4899')}
+        {tile('Separated / Turnover', fmt(tv.separated, 0), `${tv.ratePct.toFixed(2)}%`, '#f43f5e')}
+      </div>
+    );
+    footer = `Last 12 months: ${fmt(tv.last12, 0)} separations • turnover = separations ÷ (on roll + separations)`;
+  }
+  return (
+    <div role="button" tabIndex={0} onClick={() => onOpen(target)} onKeyDown={e => { if (e.key === 'Enter') onOpen(target); }}
+      title={target === 'hr_total_manpower' ? 'Open Human Resource → Total Manpower' : 'Open Human Resource → Summary'}
+      className="esg-fade-up group relative cursor-pointer rounded-[22px] p-[1.5px] transition-transform duration-200 ease-out hover:-translate-y-1"
+      style={{ animationDelay: `${index * 70}ms`, background: `linear-gradient(140deg, ${opt.color}, ${st.c2}66 45%, ${opt.color}30)`, boxShadow: `0 22px 44px -24px ${opt.color}aa, 0 0 0 1px ${opt.color}18` }}>
+      <div className="relative h-full overflow-hidden rounded-[21px] p-5"
+        style={{ background: dark ? `linear-gradient(150deg, ${opt.color}26, #0b1220 58%, ${st.c2}12)` : `linear-gradient(150deg, ${opt.color}1f, #ffffff 46%, ${st.c2}14)` }}>
+        <div className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full opacity-40 blur-3xl group-hover:opacity-70 transition-opacity" style={{ background: opt.color }} />
+        <div className="relative flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white"
+              style={{ background: `linear-gradient(135deg, ${opt.color}, ${st.c2})`, boxShadow: `0 10px 22px -8px ${opt.color}` }}>
+              <Icon size={17} />
+            </div>
+            <div className="min-w-0 pt-0.5">
+              <p className={`text-xs font-bold leading-tight ${t.title}`}>{opt.label}</p>
+              <p className="mt-1 text-[9px] font-bold uppercase tracking-wider" style={{ color: opt.color }}>{opt.standard}</p>
+            </div>
+          </div>
+          {opt.id === 'hr_live_pulse' && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-emerald-600">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981]" />LIVE
+            </span>
+          )}
+        </div>
+        <div className="relative mt-4">{body}</div>
+        <p className={`relative mt-3 text-[10px] font-medium leading-snug ${t.sub}`}>{footer}</p>
+      </div>
+    </div>
+  );
+};
+
 // ---------- ESG Performance & Resource Analytics (dependency-free SVG) ----------
 const useReveal = (sig: string, delay = 60) => {
   const [on, setOn] = useState(false);
@@ -2968,12 +3094,12 @@ interface DashboardHomeProps {
   kpiSelection: string[]; onKpiToggle: (id: string) => void; onKpiReset: () => void;
   status: UnitStatus; onStatusChange: (key: keyof UnitStatus, value: string) => void;
   groupStatuses: Record<string, UnitStatus>; canEdit: boolean; ncv?: EmissionFactors;
-  restGet: (path: string) => Promise<any>; units: string[]; calendarNotifications: string[];
+  restGet: (path: string) => Promise<any>; units: string[]; calendarNotifications: string[]; onOpenModule: (moduleId: string) => void;
 }
 
 const DashboardHome: React.FC<DashboardHomeProps> = ({
   unit, year, isGroup, dark, model, loading, error, updatedAt, onRefresh, kpiSelection, onKpiToggle, onKpiReset,
-  status, onStatusChange, groupStatuses, canEdit, ncv, restGet, units, calendarNotifications,
+  status, onStatusChange, groupStatuses, canEdit, ncv, restGet, units, calendarNotifications, onOpenModule,
 }) => {
   const t = dTok(dark);
   const [customOpen, setCustomOpen] = useState(false);
@@ -3352,6 +3478,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({
           <div className="w-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {kpiSelection.map((id, i) => {
               const opt = KPI_OPTIONS.find(o => o.id === id) || KPI_OPTIONS[0];
+              if (HR_RICH_KPI_IDS.has(opt.id)) return <HrRichKpiCard key={`${id}-${unit}`} opt={opt} rich={hrLive.rich} dark={dark} index={i} onOpen={onOpenModule} />;
               return (
                 <KpiCard key={`${id}-${year}-${unit}`} opt={opt} index={i} year={year} dark={dark}
                   value={hrLive.kpi[opt.id] ?? model?.kpi[opt.id] ?? 0}
@@ -5539,6 +5666,7 @@ const App: React.FC = () => {
               kpiSelection={kpiSelection}
               onKpiToggle={toggleKpi}
               onKpiReset={resetKpi}
+              onOpenModule={setActiveModule}
               status={unitStatus}
               onStatusChange={changeUnitStatus}
               groupStatuses={groupStatuses}

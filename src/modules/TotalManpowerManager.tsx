@@ -14,6 +14,7 @@ import {
   Activity, AlertTriangle, ArrowDownToLine, Briefcase, CalendarDays, CheckCircle2, Cog, FileSpreadsheet,
   HeartPulse, Layers, Lock, Plus, Printer, RefreshCw, Save, Sparkles, Target, Trash2, Unlock, Upload, UserCheck, UserX, Users,
 } from 'lucide-react';
+import { employeeMirrorKey, syncEmployeeMirror } from './TotalManpowerDatabase';
 
 // ---------- Types ----------
 type SectionId = 'SEWING' | 'CUTTING' | 'FINISHING' | 'QUALITY' | 'HR_OTHERS';
@@ -714,18 +715,122 @@ export const HR_KPI_OPTIONS: Array<{
   { id: 'hr_present_manpower', label: "Today's Present Manpower", unit: 'persons', icon: UserCheck, color: '#10b981', decimals: 0, group: 'Human Resource', standard: 'GRI 2-7 • HRMS', better: 'up' },
   { id: 'hr_attendance_rate', label: 'Attendance Rate', unit: '%', icon: Activity, color: '#06b6d4', decimals: 2, group: 'Human Resource', standard: 'GRI 401 • HRMS', better: 'up' },
   { id: 'hr_absent_leave_pct', label: 'Absenteeism & Leave', unit: '%', icon: UserX, color: '#f43f5e', decimals: 2, group: 'Human Resource', standard: 'GRI 403 • HRMS', better: 'down' },
+  // Rich team-leader cards (rendered by the Dashboard as HrRichKpiCard, see HR_RICH_KPI_IDS)
+  { id: 'hr_live_pulse', label: "HR: Today's Live Attendance & Budget Pulse", unit: 'persons', icon: Activity, color: '#10b981', decimals: 0, group: 'Human Resource', standard: 'Summary • HRMS', better: 'up' },
+  { id: 'hr_hris_breakdown', label: 'HR: Total Manpower & Staff/Worker Breakdown', unit: 'persons', icon: Users, color: '#6366f1', decimals: 0, group: 'Human Resource', standard: 'Total Manpower • HRIS', better: 'flat' },
+  { id: 'hr_sewing_live', label: 'HR: Sewing Line & Running Machines', unit: 'machines', icon: Cog, color: '#14b8a6', decimals: 0, group: 'Human Resource', standard: 'Sewing • Summary', better: 'up' },
+  { id: 'hr_maternity_turnover', label: 'HR: Maternity & Separation Turnover', unit: 'persons', icon: HeartPulse, color: '#ec4899', decimals: 0, group: 'Human Resource', standard: 'Total Manpower • HRIS', better: 'down' },
 ];
+/** Presets that render as the multi-metric HR card instead of a single-value KPI card. */
+export const HR_RICH_KPI_IDS = new Set(['hr_live_pulse', 'hr_hris_breakdown', 'hr_sewing_live', 'hr_maternity_turnover']);
 
-/** Live HR manpower for the Dashboard: KPI values, monthly series (current year) and Hero Ticker lines. */
+/** Live HR snapshot for the rich Dashboard cards: today's Summary (device copy of hr_manpower/{unit}_{date}) and the Total Manpower HRIS mirror. */
+export interface HrRichSnapshot {
+  date: string;
+  /** entry = today's attendance saved for every unit, partial = only some units, headcount = nothing entered yet (On Roll from Total Manpower). */
+  attendance: 'entry' | 'partial' | 'headcount';
+  pulse: { onRoll: number; budget: number; present: number | null; absentLeave: number | null; attendBase: number };
+  hris: { records: number; active: number; male: number; female: number; ms: number; nms: number; workers: number };
+  sewing: { machines: number; onRoll: number; budget: number; present: number | null; attendBase: number };
+  turnover: { maternity: number; separated: number; last12: number; ratePct: number };
+}
+
+const HR_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Newest saved day (on or before today) of a unit that passes `usable`, read from the device copy of the Summary. */
+const latestDayDoc = (unit: string, today: string, usable: (doc: DayDoc) => boolean): DayDoc | null => {
+  const prefix = `hr_manpower/${unit}_`;
+  const dates: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i) || '';
+    const d = k.startsWith(prefix) ? k.slice(prefix.length) : '';
+    if (HR_DAY_RE.test(d) && d <= today) dates.push(d);
+  }
+  for (const d of dates.sort().reverse()) {
+    const doc = normalizeDoc(readJSON(dayKey(unit, d)), unit, d);
+    if (usable(doc)) return doc;
+  }
+  return null;
+};
+const machinesOf = (doc: DayDoc): number => doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0);
+/** Rich Dashboard snapshot. Today's attendance is used when entered; otherwise On Roll falls back to the active Total Manpower headcount. */
+const richSnapshot = (units: string[], today: string): HrRichSnapshot => {
+  const snap: HrRichSnapshot = {
+    date: today, attendance: 'headcount',
+    pulse: { onRoll: 0, budget: 0, present: null, absentLeave: null, attendBase: 0 },
+    hris: { records: 0, active: 0, male: 0, female: 0, ms: 0, nms: 0, workers: 0 },
+    sewing: { machines: 0, onRoll: 0, budget: 0, present: null, attendBase: 0 },
+    turnover: { maternity: 0, separated: 0, last12: 0, ratePct: 0 },
+  };
+  const yearAgo = addDays(today, -365);
+  let attended = 0, sewAttended = 0, present = 0, absentLeave = 0, sewPresent = 0;
+  units.forEach(u => {
+    const records: any[] = readJSON(employeeMirrorKey(u))?.employees ?? [];
+    const active = records.filter(e => e.status === 'Active');
+    const separated = records.filter(e => e.status === 'Separated');
+    snap.hris.records += records.length;
+    snap.hris.active += active.length;
+    snap.hris.male += active.filter(e => e.gender === 'Male').length;
+    snap.hris.female += active.filter(e => e.gender === 'Female').length;
+    snap.hris.ms += active.filter(e => e.category === 'Management Staff').length;
+    snap.hris.nms += active.filter(e => e.category === 'Non-Management Staff').length;
+    snap.hris.workers += active.filter(e => e.category === 'Worker').length;
+    snap.turnover.maternity += records.filter(e => e.status === 'Maternity Leave').length;
+    snap.turnover.separated += separated.length;
+    snap.turnover.last12 += separated.filter(e => String(e.separationDate || '') >= yearAgo).length;
+
+    const localTable = computeTable(normalizeDoc(readJSON(dayKey(u, today)), u, today).summary);
+    const localEntered = localTable.grand.present + localTable.grand.absent + localTable.grand.leave + localTable.grand.sick > 0;
+    // Today's attendance may have been saved on another device: the cloud latest copy (hr_manpower_latest_{unit}) then stands in for the pulse.
+    const latest = readJSON(latestKey(u));
+    const remoteToday = latest?.date === today && num(latest.present) + num(latest.absent) + num(latest.leave) + num(latest.sick) > 0 ? latest : null;
+    const todayGrand = localEntered ? localTable.grand : remoteToday ? calcCell({ ...remoteToday, sickLeave: remoteToday.sick }) : null;
+    const sewingToday = localEntered ? localTable.groups.sewing : null;
+    const sewingHeadcount = active.filter(e => e.department === 'Sewing').length;
+    const onRoll = todayGrand && todayGrand.onRoll > 0 ? todayGrand.onRoll : active.length;
+    const sewOnRoll = sewingToday && sewingToday.onRoll > 0 ? sewingToday.onRoll : sewingHeadcount;
+    const budgetTable = latestDayDoc(u, today, d => computeTable(d.summary).grand.budget > 0);
+    const budgets = budgetTable ? computeTable(budgetTable.summary) : null;
+    const machineDoc = latestDayDoc(u, today, d => machinesOf(d) > 0);
+    snap.pulse.onRoll += onRoll;
+    snap.pulse.budget += budgets?.grand.budget ?? 0;
+    snap.sewing.onRoll += sewOnRoll;
+    snap.sewing.budget += budgets?.groups.sewing.budget ?? 0;
+    snap.sewing.machines += machineDoc ? machinesOf(machineDoc) : 0;
+    if (todayGrand) {
+      attended += 1;
+      present += todayGrand.present;
+      absentLeave += todayGrand.absent + todayGrand.leave + todayGrand.sick;
+      snap.pulse.attendBase += onRoll;
+    }
+    if (sewingToday) {
+      sewAttended += 1;
+      sewPresent += sewingToday.present;
+      snap.sewing.attendBase += sewOnRoll;
+    }
+  });
+  snap.attendance = attended === 0 ? 'headcount' : attended === units.length ? 'entry' : 'partial';
+  if (attended) {
+    snap.pulse.present = present;
+    snap.pulse.absentLeave = absentLeave;
+  }
+  if (sewAttended) snap.sewing.present = sewPresent;
+  // Same definition as the Total Manpower stats: separations in the last 12 months over on roll (active + maternity) plus those separations.
+  snap.turnover.ratePct = pct(snap.turnover.last12, snap.hris.active + snap.turnover.maternity + snap.turnover.last12);
+  return snap;
+};
+
+/** Live HR manpower for the Dashboard: KPI values, monthly series (current year), Hero Ticker lines and the rich HR card snapshot. */
 export const useHrManpowerLive = (units: string[], restGet?: (path: string) => Promise<any>) => {
   const [tick, setTick] = useState(0);
   const key = units.join('|');
   useEffect(() => {
     const bump = () => setTick(t => t + 1);
     window.addEventListener('hr-manpower-updated', bump);
+    window.addEventListener('hr-employee-master-updated', bump);
     window.addEventListener('storage', bump);
     return () => {
       window.removeEventListener('hr-manpower-updated', bump);
+      window.removeEventListener('hr-employee-master-updated', bump);
       window.removeEventListener('storage', bump);
     };
   }, []);
@@ -736,6 +841,9 @@ export const useHrManpowerLive = (units: string[], restGet?: (path: string) => P
     (async () => {
       let changed = false;
       await Promise.all(key.split('|').map(async u => {
+        try {
+          if (await syncEmployeeMirror(u, restGet)) changed = true;
+        } catch (error) { console.error(`Could not load the employee master for ${u}.`, error); }
         try {
           const remote = await restGet(`hr_manpower/${u}_latest`);
           const local = readJSON(latestKey(u));
@@ -800,7 +908,7 @@ export const useHrManpowerLive = (units: string[], restGet?: (path: string) => P
       hr_attendance_rate: present.map((v, i) => pct(v, onRoll[i])),
       hr_absent_leave_pct: absLeave.map((v, i) => pct(v, onRoll[i])),
     };
-    return { kpi, series, tickerItems };
+    return { kpi, series, tickerItems, rich: richSnapshot(list, today) };
   }, [tick, key]);
 };
 

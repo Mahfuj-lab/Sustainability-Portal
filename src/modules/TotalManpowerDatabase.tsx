@@ -22,7 +22,9 @@ import {
 
 // ---------- Types ----------
 type Category = 'Management Staff' | 'Non-Management Staff' | 'Worker';
-type Department = 'Sewing' | 'Cutting' | 'Quality' | 'Finishing' | 'HR & Admin' | 'Store' | 'Maintenance' | 'IE & Planning' | 'Others';
+type Department = 'Sewing' | 'Cutting' | 'Quality Assurance' | 'Finishing' | 'HR, Admin & Compliance' | 'Store & Material Control' | 'Maintenance'
+  | 'Industrial Engineering' | 'Product Development Center' | 'Finance & Accounts' | 'ICT' | 'Learning & Development'
+  | 'Engineering & Project Management' | 'Assurance' | 'Operation' | 'Others';
 type Gender = 'Male' | 'Female' | '';
 type Status = 'Active' | 'Maternity Leave' | 'Separated';
 type TabId = 'directory' | 'separation' | 'maternity';
@@ -64,27 +66,60 @@ export interface TotalManpowerDatabaseProps {
 
 // ---------- Constants ----------
 const CATEGORIES: Category[] = ['Management Staff', 'Non-Management Staff', 'Worker'];
-const DEPARTMENTS: Department[] = ['Sewing', 'Cutting', 'Quality', 'Finishing', 'HR & Admin', 'Store', 'Maintenance', 'IE & Planning', 'Others'];
+const DEPARTMENTS: Department[] = [
+  'Sewing', 'Cutting', 'Quality Assurance', 'Finishing', 'HR, Admin & Compliance', 'Store & Material Control', 'Maintenance', 'Industrial Engineering',
+  'Product Development Center', 'Finance & Accounts', 'ICT', 'Learning & Development', 'Engineering & Project Management', 'Assurance', 'Operation', 'Others',
+];
 const STATUSES: Status[] = ['Active', 'Maternity Leave', 'Separated'];
 const SEPARATION_TYPES = [
   'Resign', 'Absent (Lefty / Unauthorized Absence)', 'Termination', 'Discharge', 'Dismissal', 'Death', 'Retrenchment', 'Retired', 'Removal', 'Others',
 ];
 const DEPT_COLORS: Record<Department, string> = {
-  Sewing: '#10b981', Cutting: '#3b82f6', Quality: '#f59e0b', Finishing: '#a78bfa', 'HR & Admin': '#f472b6',
-  Store: '#22d3ee', Maintenance: '#fb923c', 'IE & Planning': '#84cc16', Others: '#94a3b8',
+  Sewing: '#10b981', Cutting: '#3b82f6', 'Quality Assurance': '#f59e0b', Finishing: '#a78bfa', 'HR, Admin & Compliance': '#f472b6',
+  'Store & Material Control': '#22d3ee', Maintenance: '#fb923c', 'Industrial Engineering': '#84cc16', 'Product Development Center': '#e879f9',
+  'Finance & Accounts': '#fbbf24', ICT: '#38bdf8', 'Learning & Development': '#2dd4bf', 'Engineering & Project Management': '#f87171',
+  Assurance: '#c084fc', Operation: '#a3e635', Others: '#94a3b8',
 };
 const MALE_COLOR = '#22d3ee';
 const FEMALE_COLOR = '#f472b6';
+// Known designations per department (the form suggestions and the Line-up order). The matrix itself shows every designation that is actually on file.
 const DEPT_DESIGNATIONS: Partial<Record<Department, string[]>> = {
-  Sewing: ['Senior Operator', 'Operator', 'Junior Operator', 'Assistant Operator', 'Line Chief / Supervisor', 'Others (Sewing)'],
-  Cutting: ['Senior Cutting Man', 'Cutting Man', 'Junior Cutting Man', 'Assistant Cutting Man', 'Assistant / Helper (Cutting)', 'Others (Cutting)'],
-  Quality: ['Senior Quality Inspector', 'Quality Inspector', 'Junior Quality Inspector', 'Assistant Quality', 'Others (Quality)'],
-  Finishing: ['Senior Iron Man', 'Iron Man', 'Packing Man', 'Folding Man', 'Junior Finishing Operator', 'Assistant / Helper (Finishing)', 'Others (Finishing)'],
-  'HR & Admin': ['Cleaner', 'Loader', 'Checker', 'Security Guard', 'Office Assistant', 'Others (HR & Admin)'],
+  Sewing: ['Senior Operator', 'Operator', 'Junior Operator', 'Assistant Operator', 'Line Chief / Supervisor'],
+  Cutting: ['Senior Cutting Man', 'Cutting Man', 'Junior Cutting Man', 'Assistant Cutting Man', 'Assistant / Helper (Cutting)', 'Scissorman', 'Lay-man', 'Numberingman', 'Bundlingman'],
+  'Quality Assurance': ['Senior Quality Inspector', 'Quality Inspector', 'Junior Quality Inspector', 'Assistant Quality', 'Quality Auditor'],
+  Finishing: ['Senior Iron Man', 'Iron Man', 'Packing Man', 'Folding Man', 'Junior Finishing Operator', 'Assistant / Helper (Finishing)', 'Receiveman', 'Tagman', 'Polyman', 'Spotman'],
+  'HR, Admin & Compliance': ['Cleaner', 'Loader', 'Checker', 'Security Guard', 'Commander', 'Office Assistant'],
+  'Store & Material Control': ['Store Assistant', 'Loader'],
 };
 // Designations that are staff roles rather than floor workers.
-const NON_MGT_DESIGNATIONS = ['Line Chief / Supervisor', 'Office Assistant'];
-// Matched against the lower-cased, punctuation-free designation (sr/jr/asst already expanded). First hit wins, so order = specificity.
+const NON_MGT_DESIGNATIONS = ['Line Chief / Supervisor', 'Office Assistant', 'Store Assistant', 'Quality Auditor'];
+// Matched against the lower-cased, punctuation-free designation (sr/jr/asst already expanded). Named roles that exist in any department are checked first,
+// so "Assistant Manager" is not read as a helper; the department rules follow; cross-department worker titles come last.
+const ROLE_RULES_FIRST: { name: string; re: RegExp }[] = [
+  { name: 'Assistant General Manager', re: /\bassistant general manager\b|\bagm\b/ },
+  { name: 'Deputy General Manager', re: /\bdeputy general manager\b|\bdgm\b/ },
+  { name: 'General Manager', re: /\bgeneral manager\b|\bgm\b/ },
+  { name: 'Senior Executive', re: /\bsenior executive\b/ },
+  { name: 'Executive', re: /\bexecutive\b/ },
+  { name: 'Assistant Manager', re: /\bassistant manager\b/ },
+  { name: 'Manager', re: /\bmanager\b/ },
+  { name: 'Quality Auditor', re: /\bquality auditor\b/ },
+  { name: 'Store Assistant', re: /\bstore assistant\b/ },
+  { name: 'In-Charge', re: /\bin ?charge\b|\bincharge\b/ },
+  { name: 'Commander', re: /\bcommander\b/ },
+];
+const ROLE_RULES_LAST: { name: string; re: RegExp }[] = [
+  { name: 'Supervisor', re: /\bsupervisor\b/ },
+  { name: 'Scissorman', re: /\bscissor ?man\b/ },
+  { name: 'Lay-man', re: /\blay ?man\b/ },
+  { name: 'Numberingman', re: /\bnumbering ?man\b/ },
+  { name: 'Bundlingman', re: /\bbundling ?man\b/ },
+  { name: 'Receiveman', re: /\breceive ?man\b/ },
+  { name: 'Tagman', re: /\btag ?man\b/ },
+  { name: 'Polyman', re: /\bpoly ?man\b/ },
+  { name: 'Spotman', re: /\bspot ?man\b/ },
+  { name: 'Loader', re: /\bloader\b/ },
+];
 const DESIG_RULES: Partial<Record<Department, { name: string; re: RegExp }[]>> = {
   Sewing: [
     { name: 'Line Chief / Supervisor', re: /line chief|supervisor|line leader|line in ?charge/ },
@@ -100,7 +135,7 @@ const DESIG_RULES: Partial<Record<Department, { name: string; re: RegExp }[]>> =
     { name: 'Assistant / Helper (Cutting)', re: /assistant|helper/ },
     { name: 'Cutting Man', re: /cutting|cutter/ },
   ],
-  Quality: [
+  'Quality Assurance': [
     { name: 'Senior Quality Inspector', re: /senior.*(quality|inspector|\bqi\b|\bqc\b|checker)/ },
     { name: 'Junior Quality Inspector', re: /junior.*(quality|inspector|\bqi\b|\bqc\b|checker)/ },
     { name: 'Assistant Quality', re: /assistant|helper/ },
@@ -114,7 +149,7 @@ const DESIG_RULES: Partial<Record<Department, { name: string; re: RegExp }[]>> =
     { name: 'Junior Finishing Operator', re: /junior/ },
     { name: 'Assistant / Helper (Finishing)', re: /assistant|helper/ },
   ],
-  'HR & Admin': [
+  'HR, Admin & Compliance': [
     { name: 'Cleaner', re: /clean|sweeper|janitor/ },
     { name: 'Loader', re: /load/ },
     { name: 'Checker', re: /checker/ },
@@ -214,14 +249,21 @@ const normDepartment = (rawDept: unknown, rawDesig: unknown): Department => {
     if (!t) return null;
     const exact = DEPARTMENTS.find(d => d.toLowerCase() === t);
     if (exact) return exact;
+    if (/^assurance\b/.test(t)) return 'Assurance';
     if (/sew|stitch|assembly/.test(t)) return 'Sewing';
     if (/cut|spread/.test(t)) return 'Cutting';
-    if (/quality|\bq\.?c\b|\bq\.?a\b|\bqi\b|inspect/.test(t)) return 'Quality';
+    if (/quality|\bq\.?c\b|\bq\.?a\b|\bqi\b|inspect/.test(t)) return 'Quality Assurance';
     if (/finish|iron|press|pack|fold|poly/.test(t)) return 'Finishing';
     if (/mainten|\bmnt\b|mechanic|electric/.test(t)) return 'Maintenance';
-    if (/store|warehouse|inventory/.test(t)) return 'Store';
-    if (/\bie\b|industrial|plan|\bpla\b|\bepm\b|\bop\b|operation|merchandis|\bmcd\b/.test(t)) return 'IE & Planning';
-    if (/\bhr\b|human|admin|security|clean|welfare|complian|canteen|medical|transport|load/.test(t)) return 'HR & Admin';
+    if (/store|warehouse|inventory|material/.test(t)) return 'Store & Material Control';
+    if (/\bie\b|industrial|\bpla\b|plan/.test(t)) return 'Industrial Engineering';
+    if (/engineer|project|\bepm\b/.test(t)) return 'Engineering & Project Management';
+    if (/learning|training|\bl ?& ?d\b/.test(t)) return 'Learning & Development';
+    if (/product dev|\bpdc\b|merchandis|\bmcd\b/.test(t)) return 'Product Development Center';
+    if (/financ|account|\bfin\b|treasury/.test(t)) return 'Finance & Accounts';
+    if (/\bict\b|\bit\b|information tech|software|network|computer/.test(t)) return 'ICT';
+    if (/operation|\bop\b/.test(t)) return 'Operation';
+    if (/\bhr\b|human|admin|security|clean|welfare|complian|canteen|medical|transport|load/.test(t)) return 'HR, Admin & Compliance';
     return null;
   };
   const d = normText(rawDept).toLowerCase();
@@ -231,7 +273,7 @@ const normDepartment = (rawDept: unknown, rawDesig: unknown): Department => {
 const ruleText = (raw: string) => raw.toLowerCase()
   .replace(/\bsr\b\.?/g, 'senior').replace(/\bjr\b\.?/g, 'junior').replace(/\basst\b\.?/g, 'assistant')
   .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-/** Maps free-text designations onto the normalised garment-industry list; anything unmatched is kept as typed. */
+/** Maps free-text designations onto the normalised list: named roles first, then the department rules, then cross-department worker titles; anything unmatched is kept as typed. */
 const canonDesignation = (dept: Department, raw: unknown): string => {
   const t = normText(raw);
   if (!t) return '';
@@ -239,22 +281,17 @@ const canonDesignation = (dept: Department, raw: unknown): string => {
   const exact = list?.find(n => n.toLowerCase() === t.toLowerCase());
   if (exact) return exact;
   const dn = ruleText(t);
-  for (const r of DESIG_RULES[dept] || []) if (r.re.test(dn)) return r.name;
+  for (const r of [...ROLE_RULES_FIRST, ...(DESIG_RULES[dept] || []), ...ROLE_RULES_LAST]) if (r.re.test(dn)) return r.name;
   return t;
 };
-const othersLabel = (d: Department) => `Others (${d})`;
-/** Matrix bucket of an employee: a canonical designation, "Others (Dept)", or the typed designation for departments without a fixed list. */
-const desigBucket = (e: Employee): string => {
-  const list = DEPT_DESIGNATIONS[e.department];
-  if (list) return list.includes(e.designation) ? e.designation : othersLabel(e.department);
-  return e.designation || othersLabel(e.department);
-};
+/** Matrix bucket of an employee: its normalised designation, so every designation on file shows as its own chip (no generic "Others" bucket). */
+const desigBucket = (e: Employee): string => e.designation || 'Not specified';
 const inferCategory = (dept: Department, designation: string): Category => {
   const list = DEPT_DESIGNATIONS[dept];
-  if (list && list.includes(designation) && !/^Others/.test(designation)) return NON_MGT_DESIGNATIONS.includes(designation) ? 'Non-Management Staff' : 'Worker';
+  if (list?.includes(designation)) return NON_MGT_DESIGNATIONS.includes(designation) ? 'Non-Management Staff' : 'Worker';
   const dn = ruleText(designation);
   if (/\b(manager|officer|executive|engineer|director|head|gm|agm|dgm|merchandiser|accountant|consultant|coordinator)\b/.test(dn)) return 'Management Staff';
-  if (/supervisor|line chief|chief|in ?charge|clerk|keeper|secretary|data entry|cashier|nurse|technician|mechanic|electrician|staff|trainer/.test(dn)) return 'Non-Management Staff';
+  if (/supervisor|line chief|chief|in ?charge|clerk|keeper|secretary|data entry|cashier|nurse|technician|mechanic|electrician|staff|trainer|commander|auditor/.test(dn)) return 'Non-Management Staff';
   return 'Worker';
 };
 /** Current Salary as a number; null when blank / not a number. */
@@ -269,25 +306,29 @@ const normSalary = (raw: unknown): string => {
   const n = salaryOf(raw);
   return n === null ? normText(raw) : String(Math.round(n * 100) / 100);
 };
-// Matched against ruleText() output. Managerial / supervisory roles are staff-type, factory floor grades are Workers.
-const MGMT_DESIG_RE = /\b(manager|officer|executive|engineer|director|head|gm|agm|dgm|merchandiser|accountant|consultant|coordinator|supervisor|chief|in ?charge|incharge)\b/;
-const FLOOR_RE = /\b(operator|helper|cutting|cutter|quality|inspector|finishing|cleaner|security|guard|general)\b/;
 /**
- * Management / Non-Management / Worker from the HRMS staff category, designation and Current Salary:
- *  - Office Staff / Production Staff (or a supervisory / executive / managerial designation): salary 0 or blank -> Management, salary > 0 -> Non-Management
- *  - factory floor grades (Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security, General) -> Worker
+ * Staff Category code of the HRMS file: MS / Management Staff, NMS / Non-Management Staff / Non Management Staff, Worker.
+ * Any other text returns null, so the designation and Current Salary rule decides instead.
+ */
+const staffCodeOf = (raw: unknown): Category | null => {
+  const t = ruleText(String(raw ?? ''));
+  if (/^(ms|management staff)$/.test(t)) return 'Management Staff';
+  if (/^(nms|non management staff|non management)$/.test(t)) return 'Non-Management Staff';
+  if (/^workers?$/.test(t)) return 'Worker';
+  return null;
+};
+/**
+ * Management / Non-Management / Worker. The HRMS Staff Category (MS, NMS, Worker) is the primary source of truth.
+ * Only a blank Staff Category falls back to the designation and Current Salary: staff designations with Current Salary 0 (or blank) are
+ * Management Staff, above 0 are Non-Management Staff; every other row is Worker.
  */
 const classifyEmployee = (e: Pick<Employee, 'designation' | 'hrmsCategory' | 'currentSalary' | 'department'>): Category => {
-  const desig = ruleText(e.designation);
-  const raw = ruleText(e.hrmsCategory);
-  const byPay = (): Category => ((salaryOf(e.currentSalary) ?? 0) > 0 ? 'Non-Management Staff' : 'Management Staff');
-  if (MGMT_DESIG_RE.test(desig)) return byPay();
-  if (FLOOR_RE.test(desig)) return 'Worker';
-  if (/(office|production) staff|^staff$/.test(raw)) return byPay();
-  if (/worker|labou?r|operator|helper/.test(raw)) return 'Worker';
-  if (/non ?manag|non ?mgt/.test(raw)) return 'Non-Management Staff';
-  if (/manag|mgt|mgmt|officer|executive/.test(raw)) return 'Management Staff';
-  return inferCategory(e.department, normText(e.designation));
+  const code = staffCodeOf(e.hrmsCategory);
+  if (code) return code;
+  if (inferCategory(e.department, normText(e.designation)) === 'Worker') return 'Worker';
+  const salary = salaryOf(e.currentSalary) ?? 0;
+  if (salary === 0) return 'Management Staff';
+  return salary > 0 ? 'Non-Management Staff' : 'Worker';
 };
 const inferSepType = (raw: string): string => {
   const t = raw.toLowerCase();
@@ -393,7 +434,7 @@ const normExtras = (raw: unknown): Record<string, string> => {
 const normEmp = (raw: any): Employee | null => {
   const id = cleanId(raw?.empId);
   if (!id) return null;
-  const dept: Department = DEPARTMENTS.includes(raw?.department) ? raw.department : 'Others';
+  const dept: Department = DEPARTMENTS.includes(raw?.department) ? raw.department : normDepartment(raw?.department, raw?.designation);
   const age = typeof raw?.age === 'number' && Number.isFinite(raw.age) ? raw.age : null;
   return {
     empId: id,
@@ -945,14 +986,14 @@ const downloadTemplate = () => {
     head,
     ['1001', '50001', 'Rahima Begum', 'Sewing', 'Sewing Line', 'Senior Operator', 'Worker', '5', 'W-2', 'B+', '2019-03-15', 'FEMALE', '1992-07-21', '01711000001', '01811000011', 'SSC', 'Active', '12500', 'A'],
     ['1002', '50002', 'Karim Uddin', 'Cutting', 'Cutting', 'Cutting Man', 'Worker', '', 'W-3', 'O+', '2020-01-10', 'MALE', '1990-02-11', '1811000002', '01911000012', 'HSC', 'Active', '14000', 'A'],
-    ['1003', '50003', 'Nasrin Akter', 'Sewing', 'Sewing Line', 'Line Chief / Supervisor', 'Production Staff', '5', 'E-1', 'A+', '2017-08-01', 'FEMALE', '1988-11-30', '01911000003', '01711000013', 'HSC', 'Active', '22000', 'A'],
-    ['1004', '50004', 'Jahid Hasan', 'HR & Admin', 'HR', 'HR Executive', 'Office Staff', '', 'E-3', 'AB+', '2018-05-20', 'MALE', '1991-12-05', '01611000004', '01711000014', 'BBA', 'Active', '0', 'G'],
+    ['1003', '50003', 'Nasrin Akter', 'Sewing', 'Sewing Line', 'Line Chief / Supervisor', 'NMS', '5', 'E-1', 'A+', '2017-08-01', 'FEMALE', '1988-11-30', '01911000003', '01711000013', 'HSC', 'Active', '22000', 'A'],
+    ['1004', '50004', 'Jahid Hasan', 'HR & Admin', 'HR', 'HR Executive', 'MS', '', 'E-3', 'AB+', '2018-05-20', 'MALE', '1991-12-05', '01611000004', '01711000014', 'BBA', 'Active', '0', 'G'],
   ];
   const info: string[][] = [
     ['Column', 'Notes'],
     ['Employee ID No / Employee Name', 'Required. Rows with an existing Employee ID update that employee; new IDs are added.'],
     ['Punch Card / Line / Grade / Blood Group / Education', 'Optional. Grade such as W-1…W-4 or E-1…E-4. Blank cells never erase stored data.'],
-    ['Staff Category', `Office Staff | Production Staff | Worker (or ${CATEGORIES.join(' | ')}). The Management / Non-Management split is calculated from Current Salary.`],
+    ['Staff Category', 'MS | NMS | Worker (or Management Staff | Non-Management Staff | Worker; Non Management Staff also accepted). This is the primary source of the category.'],
     ['Department / Section / SubSection', `${DEPARTMENTS.join(' | ')} — the first recognisable of Department, Section and SubSection is used; Section / SubSection are also stored as typed.`],
     ['Designation', 'Free text is matched to the standard garment designations (e.g. "Sr. Operator" -> Senior Operator).'],
     ['Gender', 'Male | Female (the Gender column is trusted over Salutation).'],
@@ -960,7 +1001,7 @@ const downloadTemplate = () => {
     ['Joining Date / Birth Date', 'yyyy-mm-dd, dd/mm/yyyy, dd-MMM-yyyy or an Excel date. A plain number in a Birth Date / Age column is read as Age.'],
     ['Status / Separated', 'Active | Maternity Leave | Separated (optional columns: Separation Type, Separation Date, Separation Remarks, Confirmation Date).'],
     ['Never imported', 'Only garbled Bijoy Bangla columns are skipped. Everything else is stored — Current Salary, National ID, TIN, Bank Account No, Mobile A/C No, Present / Permanent Address, Shift, Religion, Marital Status and any additional column (kept per employee). The Super Admin privacy switches in Settings decide which of them are shown or exported.'],
-    ['Current Salary / Staff Category', 'Office Staff or Production Staff with Current Salary 0 or blank -> Management Staff; salary above 0 -> Non-Management Staff. Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security and General designations -> Worker.'],
+    ['Current Salary / Staff Category', 'Only when Staff Category is blank: a staff designation with Current Salary 0 (or blank) -> Management Staff; salary above 0 -> Non-Management Staff; floor designations (Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security …) -> Worker.'],
     ['Re-uploading', 'Employees are matched by Employee ID (trimmed, upper-case): existing rows are updated, new IDs are added, nothing is duplicated. Maternity Leave / Separated status is preserved.'],
   ];
   const wb = XLSX.utils.book_new();
@@ -1287,6 +1328,33 @@ interface MatForm { idInput: string; start: string; ret: string; retTouched: boo
 interface ConfirmState { title: string; body: string; label: string; danger?: boolean; onConfirm: () => void; }
 interface ImportState { busy: boolean; error: string; preview: ImportPreview | null; scan: ImportScan | null; aiBusy: boolean; aiNote: string; }
 
+/** Device mirror key of a unit's employee master (same sanitised unit id as the Firestore collection). */
+export const employeeMirrorKey = (unit: string) => `hr_emp_master_${unitIdOf(unit)}`;
+/**
+ * Dashboard sync: refreshes this device's employee mirror from Firestore when the cloud copy is newer.
+ * Reads the small meta document first and the 12 buckets only when the cloud copy changed. Unsaved local edits are never overwritten.
+ */
+export const syncEmployeeMirror = async (unit: string, restGet: (path: string) => Promise<any>): Promise<boolean> => {
+  const collectionId = `hr_employee_master_${unitIdOf(unit)}`;
+  const localKey = employeeMirrorKey(unit);
+  const local = readJSON(localKey);
+  if (local?.synced === false) return false;
+  const meta = await restGet(`${collectionId}/meta`);
+  if (!meta?.updatedAt || String(meta.updatedAt) <= String(local?.savedAt || '')) return false;
+  const docs = await Promise.all(Array.from({ length: BUCKETS }, (_, i) => restGet(`${collectionId}/b${i}`).catch(() => null)));
+  const remote: Employee[] = [];
+  for (const d of docs) {
+    if (!d || typeof d.payload !== 'string') continue;
+    try {
+      (JSON.parse(d.payload) as unknown[]).forEach(raw => { const e = normEmp(raw); if (e) remote.push(e); });
+    } catch { return false; }
+  }
+  if (remote.length !== Number(meta.count || 0)) return false;
+  writeJSON(localKey, { unit, savedAt: String(meta.updatedAt), synced: true, employees: remote });
+  window.dispatchEvent(new Event('hr-employee-master-updated'));
+  return true;
+};
+
 const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
   selectedUnit, unitFullName, canEdit, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
 }) => {
@@ -1397,6 +1465,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       await restSet(collectionId, 'meta', { unit, count: list.length, buckets: BUCKETS, schema: 1, updatedAt: stamp, updatedBy: userName || userRole || '' });
       remoteKnownRef.current = true;
       writeJSON(localKey, { unit, savedAt: stamp, synced: true, employees: list });
+      window.dispatchEvent(new Event('hr-employee-master-updated'));
       if (versionRef.current === startVersion) { dirtyRef.current = false; setDirty(false); }
       setSaveState('saved');
       setLastSaved(stamp);
@@ -1489,6 +1558,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
             sigsRef.current = sigs;
             empsRef.current = remote; setEmployees(remote);
             writeJSON(localKey, { unit, savedAt: String(meta.updatedAt), synced: true, employees: remote });
+            window.dispatchEvent(new Event('hr-employee-master-updated'));
             setLastSaved(String(meta.updatedAt));
             if (force) setToast({ tone: 'ok', text: `Synced ${fmtN(remote.length)} employee records from Firestore.` });
           } else {
@@ -1847,8 +1917,9 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     const withSalary = empsRef.current.filter(e => normText(e.currentSalary) !== '').length;
     setConfirm({
       title: 'Recalculate Categories', label: 'Recalculate',
-      body: `Re-classify all ${fmtN(empsRef.current.length)} employees: Office / Production Staff with Current Salary 0 or blank become Management Staff, those with Current Salary above 0 become Non-Management Staff, and factory floor grades (Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security, General) become Worker. `
-        + `${fmtN(withSalary)} employee(s) have a Current Salary stored${withSalary < empsRef.current.length ? ' — re-import the HRMS file first so every salary is stored, otherwise salaried staff with no stored salary will be counted as Management Staff' : ''}.`,
+      body: `Re-classify all ${fmtN(empsRef.current.length)} employees from the HRMS Staff Category: MS / Management Staff -> Management Staff, NMS / Non-Management Staff -> Non-Management Staff, Worker -> Worker. `
+        + `Only a blank Staff Category falls back to designation and Current Salary. `
+        + `${fmtN(withSalary)} employee(s) have a Current Salary stored${withSalary < empsRef.current.length ? ' — re-import the HRMS file first so every salary is stored, otherwise blank-category staff with no stored salary will be counted as Management Staff' : ''}.`,
       onConfirm: () => {
         let changed = 0;
         const next = empsRef.current.map(e => {
@@ -2001,8 +2072,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
           {DEPARTMENTS.map((dept, di) => {
             const d = matrix.get(dept)!;
             const color = DEPT_COLORS[dept];
-            const fixed = DEPT_DESIGNATIONS[dept];
-            const chips: string[] = fixed ? fixed : [...d.buckets.entries()].sort((a, b) => b[1].total - a[1].total).slice(0, 10).map(([k]) => k);
+            const chips: string[] = [...d.buckets.entries()].sort((a, b) => b[1].total - a[1].total).map(([k]) => k);
             const deptActive = filterIs({ status: 'Active', department: dept });
             return (
               <div key={dept} className={`${CARD} tmd-fade relative overflow-hidden p-4`} style={{ animationDelay: `${di * 40}ms` }}>
