@@ -1,5 +1,10 @@
 import React, { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { UNIT_DIRECTORY } from '../utils/unitDirectory';
+import {
+  DEFAULT_HR_FIELD_VISIBILITY, HR_FIELD_META, HR_FIELD_VISIBILITY_COLLECTION, HR_FIELD_VISIBILITY_DOC, HR_FIELD_VISIBILITY_PATH,
+  normalizeHrFieldVisibility, readLocalHrFieldVisibility, writeLocalHrFieldVisibility,
+  type HrFieldKey, type HrFieldVisibility,
+} from '../utils/hrFieldVisibility';
 
 export type ThemeKey = 'emerald' | 'navy' | 'midnight' | 'teal' | 'slate';
 
@@ -150,7 +155,7 @@ interface AlertRules {
   weeklySummary: boolean;
 }
 
-export type SettingsTab = 'lock' | 'reports' | 'alerts' | 'ticker' | 'bulk' | 'factors' | 'branding' | 'activity';
+export type SettingsTab = 'lock' | 'reports' | 'alerts' | 'ticker' | 'bulk' | 'factors' | 'branding' | 'activity' | 'hrprivacy';
 
 export interface FactorSet {
   ngMjPerM3: number;
@@ -3093,10 +3098,100 @@ function ActivitySection({ ctx }: { ctx: SectionCtx }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* HR Employee Field Visibility & Privacy Control (SUPER_ADMIN)        */
+/* ------------------------------------------------------------------ */
+
+function HrPrivacySection({ ctx }: { ctx: SectionCtx }) {
+  const { restGet, restSet, isSuper } = ctx;
+  const [vis, setVis] = useState<HrFieldVisibility>(() => readLocalHrFieldVisibility());
+  const [busy, setBusy] = useState<HrFieldKey | ''>('');
+  const [note, setNote] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isSuper || !restGet) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const doc = await Promise.resolve(restGet(HR_FIELD_VISIBILITY_PATH));
+        if (cancelled || !doc) return;
+        const next = normalizeHrFieldVisibility(doc);
+        setVis(next);
+        writeLocalHrFieldVisibility(next);
+      } catch (e) {
+        console.error('Failed to load the HR field visibility from Firestore.', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isSuper, restGet]);
+
+  if (!isSuper) {
+    return (<div><SectionHeader no={9} title="HR Employee Field Visibility & Privacy Control" subtitle="Super Admin only." /><p className="rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center text-sm font-semibold text-red-700">🔒 This section is restricted.</p></div>);
+  }
+
+  // Every switch applies instantly: device copy first (re-renders Total Manpower at once), then Firestore.
+  const flip = async (key: HrFieldKey, show: boolean) => {
+    const next = { ...vis, [key]: show };
+    const label = HR_FIELD_META.find((m) => m.key === key)?.label || key;
+    setVis(next);
+    setBusy(key);
+    setNote(null);
+    const localOk = writeLocalHrFieldVisibility(next);
+    try {
+      if (!restSet) throw new Error('Cloud storage is unavailable.');
+      await Promise.resolve(restSet(HR_FIELD_VISIBILITY_COLLECTION, HR_FIELD_VISIBILITY_DOC, { ...next, updatedAt: nowIso(), updatedBy: userLabel(ctx) }));
+      setNote({ tone: 'ok', text: `${label} is now ${show ? 'shown' : 'hidden'} in Total Manpower.` });
+      void logSettingsActivity(restSet, 'HR Employee Field Visibility', `${label} set to ${show ? 'Show' : 'Hide'}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setNote({ tone: 'warn', text: `${label} is now ${show ? 'shown' : 'hidden'} on this browser, but the cloud save failed: ${msg}${localOk ? '' : ' (device copy also failed)'}` });
+    } finally {
+      setBusy('');
+    }
+  };
+  const reset = async () => {
+    setVis({ ...DEFAULT_HR_FIELD_VISIBILITY });
+    writeLocalHrFieldVisibility({ ...DEFAULT_HR_FIELD_VISIBILITY });
+    try {
+      if (!restSet) throw new Error('Cloud storage is unavailable.');
+      await Promise.resolve(restSet(HR_FIELD_VISIBILITY_COLLECTION, HR_FIELD_VISIBILITY_DOC, { ...DEFAULT_HR_FIELD_VISIBILITY, updatedAt: nowIso(), updatedBy: userLabel(ctx) }));
+      setNote({ tone: 'ok', text: 'Restored the default privacy settings.' });
+    } catch (e) {
+      setNote({ tone: 'warn', text: `Defaults restored on this browser, but the cloud save failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  };
+
+  return (
+    <div>
+      <SectionHeader no={9} title="HR Employee Field Visibility & Privacy Control" subtitle="Choose which employee fields appear in Total Manpower. Hidden fields stay stored — they are simply not shown or exported." />
+      <Card title="HR Employee Field Visibility & Privacy Control" subtitle="Applies to the Employee Profile Dossier, the Directory columns and the Export Columns list for every user."
+        right={<button type="button" className={btnGhost} onClick={() => void reset()}>Restore defaults</button>}>
+        <ul className="divide-y divide-slate-100">
+          {HR_FIELD_META.map((m) => (
+            <li key={m.key} className="flex items-center justify-between gap-4 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-800">{m.label} {m.sensitive && <span className="ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">Sensitive</span>}</p>
+                <p className="text-xs text-slate-500">{m.hint}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className={`w-12 text-right text-xs font-bold ${vis[m.key] ? 'text-emerald-700' : 'text-slate-500'}`}>{vis[m.key] ? 'Show' : 'Hide'}</span>
+                <Toggle checked={vis[m.key]} disabled={busy === m.key} label={`${m.label}: ${vis[m.key] ? 'Show' : 'Hide'}`} onChange={(v) => void flip(m.key, v)} />
+              </div>
+            </li>
+          ))}
+        </ul>
+        {note && <p role="status" className={`mt-3 rounded-lg border px-3 py-2 text-xs ${note.tone === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{note.text}</p>}
+        <p className="mt-3 text-[11px] text-slate-400">Saved to Firestore ({HR_FIELD_VISIBILITY_PATH}) and this browser (hr_field_visibility_config).</p>
+      </Card>
+    </div>
+  );
+}
+const userLabel = (ctx: SectionCtx): string => ctx.userRole || '';
+
+/* ------------------------------------------------------------------ */
 /* Main component                                                      */
 /* ------------------------------------------------------------------ */
 
-const TAB_ALIASES: Record<string, SettingsTab> = { theme: 'branding', branding: 'branding', factors: 'factors', lock: 'lock', alerts: 'alerts', bulk: 'bulk', activity: 'activity', reports: 'reports', ticker: 'ticker' };
+const TAB_ALIASES: Record<string, SettingsTab> = { theme: 'branding', branding: 'branding', factors: 'factors', lock: 'lock', alerts: 'alerts', bulk: 'bulk', activity: 'activity', reports: 'reports', ticker: 'ticker', hrprivacy: 'hrprivacy' };
 
 export default function SettingsPanel({
   currentThemeId,
@@ -3124,7 +3219,7 @@ export default function SettingsPanel({
   const isAdmin = ['admin', 'unit_admin'].includes((userRole || '').toLowerCase());
   const settingsKeyByTab: Record<SettingsTab, string> = {
     lock: 'unit_lock', reports: 'ai_scheduler', alerts: 'alert_rules', ticker: 'hero_ticker',
-    bulk: 'bulk_operations', factors: 'emission_factors', branding: 'theme', activity: 'calendar_reminders',
+    bulk: 'bulk_operations', factors: 'emission_factors', branding: 'theme', activity: 'calendar_reminders', hrprivacy: 'hr_field_visibility',
   };
   const canEdit = useMemo<boolean>(() => {
     if (!userRole) return true;
@@ -3231,6 +3326,7 @@ export default function SettingsPanel({
       { id: 'alerts' as const, no: 3, label: 'Smart Alerts & Notifications', icon: '🔔' },
       { id: 'ticker' as const, no: 4, label: 'Hero News Ticker', icon: '📰' },
       { id: 'activity' as const, no: 8, label: 'Activity Log (Audit Trail)', icon: '🧾' },
+      { id: 'hrprivacy' as const, no: 9, label: 'HR Field Visibility & Privacy', icon: '🙈' },
     ] : []),
   ];
   const visibleNav = nav;
@@ -3267,6 +3363,7 @@ export default function SettingsPanel({
             {activeTab === 'factors' && <FactorsSection ctx={ctx} />}
             {activeTab === 'branding' && <BrandingSection ctx={ctx} currentThemeId={currentThemeId} onThemeChange={onThemeChange} />}
             {activeTab === 'activity' && <ActivitySection ctx={ctx} />}
+            {activeTab === 'hrprivacy' && <HrPrivacySection ctx={ctx} />}
           </main>
         </div>
       </div>

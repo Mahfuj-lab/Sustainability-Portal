@@ -5048,6 +5048,17 @@ const App: React.FC = () => {
     }
   }, [activeModule, pushPortalHistory]);
 
+  // Dashboard mount guard: once a user is signed in, keep one extra in-app entry beneath the current one. The first mobile Back press then lands on an
+  // in-app entry (absorbed by the popstate handler below) instead of leaving the portal or bouncing the user to the login page.
+  const guardedUser = useRef('');
+  useEffect(() => {
+    if (!user) { guardedUser.current = ''; return; }
+    if (guardedUser.current === user.email) return;
+    guardedUser.current = user.email;
+    pushPortalHistory({ module: activeModule }, true);
+    pushPortalHistory({ module: activeModule });
+  }, [user, activeModule, pushPortalHistory]);
+
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const state = (event.state || {}) as PortalHistoryState;

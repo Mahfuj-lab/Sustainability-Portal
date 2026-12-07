@@ -15,6 +15,10 @@ import {
   AlertTriangle, Baby, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Download, FileSpreadsheet, HeartPulse, IdCard,
   Layers, LogOut, Lock, Pencil, Phone, Printer, RefreshCw, RotateCcw, Save, Search, Sparkles, Trash2, Unlock, Upload, UserCheck, UserPlus, UserX, Users, X,
 } from 'lucide-react';
+import {
+  HR_FIELD_VISIBILITY_EVENT, HR_FIELD_VISIBILITY_KEY, HR_FIELD_VISIBILITY_PATH, normalizeHrFieldVisibility, readLocalHrFieldVisibility,
+  writeLocalHrFieldVisibility, type HrFieldKey, type HrFieldVisibility,
+} from '../utils/hrFieldVisibility';
 
 // ---------- Types ----------
 type Category = 'Management Staff' | 'Non-Management Staff' | 'Worker';
@@ -25,13 +29,21 @@ type TabId = 'directory' | 'separation' | 'maternity';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 type FieldKey = 'empId' | 'name' | 'designation' | 'department' | 'category' | 'gender' | 'mobile' | 'joiningDate' | 'dob' | 'age' | 'status'
   | 'separationType' | 'separationDate' | 'separationRemarks' | 'maternityStartDate' | 'maternityExpectedReturn'
-  | 'punchCard' | 'emergencyPhone' | 'grade' | 'bloodGroup' | 'line' | 'section' | 'subSection' | 'education' | 'confirmationDate' | 'separated' | 'salutation';
+  | 'punchCard' | 'emergencyPhone' | 'grade' | 'bloodGroup' | 'line' | 'section' | 'subSection' | 'education' | 'confirmationDate' | 'separated' | 'salutation'
+  | 'currentSalary' | 'nid' | 'tin' | 'bankAccount' | 'mobileAccount' | 'address' | 'permanentAddress' | 'shift' | 'religion' | 'maritalStatus';
 
 interface Employee {
   empId: string; name: string; category: Category; department: Department; designation: string; gender: Gender; mobile: string;
   emergencyPhone: string; punchCard: string; grade: string; bloodGroup: string; line: string; section: string; subSection: string; education: string; confirmationDate: string;
   joiningDate: string; dob: string; age: number | null; serviceYears: string; status: Status;
   separationType: string; separationDate: string; separationRemarks: string; maternityStartDate: string; maternityExpectedReturn: string;
+  /** Full HRMS data: kept in the database even while a field is hidden by the Super Admin privacy switches. */
+  currentSalary: string; nid: string; tin: string; bankAccount: string; mobileAccount: string; address: string; permanentAddress: string;
+  shift: string; religion: string; maritalStatus: string;
+  /** Raw "Staff Category" text from the HRMS file (Office Staff / Production Staff / Worker …) — the input of the Management / Non-Management rule. */
+  hrmsCategory: string;
+  /** Every other HRMS column, keyed by its header text. */
+  extraFields: Record<string, string>;
 }
 interface Filters { q: string; status: string; category: string; department: string; designation: string; gender: string; service: string; grade: string; }
 
@@ -197,15 +209,6 @@ const normGender = (raw: unknown): Gender => {
   if (/^(m|male|man|boy|mr)$|^mal/.test(t)) return 'Male';
   return '';
 };
-const normCategory = (raw: unknown): Category | '' => {
-  const t = normText(raw).toLowerCase();
-  if (!t) return '';
-  if (/non/.test(t)) return 'Non-Management Staff';
-  if (/manag|mgt|mgmt|officer|executive/.test(t)) return 'Management Staff';
-  if (/worker|operator|labou?r|helper/.test(t)) return 'Worker';
-  if (/staff/.test(t)) return 'Non-Management Staff';
-  return '';
-};
 const normDepartment = (rawDept: unknown, rawDesig: unknown): Department => {
   const probe = (t: string): Department | null => {
     if (!t) return null;
@@ -254,6 +257,38 @@ const inferCategory = (dept: Department, designation: string): Category => {
   if (/supervisor|line chief|chief|in ?charge|clerk|keeper|secretary|data entry|cashier|nurse|technician|mechanic|electrician|staff|trainer/.test(dn)) return 'Non-Management Staff';
   return 'Worker';
 };
+/** Current Salary as a number; null when blank / not a number. */
+const salaryOf = (raw: unknown): number | null => {
+  const t = normText(raw).replace(/[,৳\s]|tk\.?|bdt/gi, '');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
+const normSalary = (raw: unknown): string => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(Math.round(raw * 100) / 100) : '';
+  const n = salaryOf(raw);
+  return n === null ? normText(raw) : String(Math.round(n * 100) / 100);
+};
+// Matched against ruleText() output. Managerial / supervisory roles are staff-type, factory floor grades are Workers.
+const MGMT_DESIG_RE = /\b(manager|officer|executive|engineer|director|head|gm|agm|dgm|merchandiser|accountant|consultant|coordinator|supervisor|chief|in ?charge|incharge)\b/;
+const FLOOR_RE = /\b(operator|helper|cutting|cutter|quality|inspector|finishing|cleaner|security|guard|general)\b/;
+/**
+ * Management / Non-Management / Worker from the HRMS staff category, designation and Current Salary:
+ *  - Office Staff / Production Staff (or a supervisory / executive / managerial designation): salary 0 or blank -> Management, salary > 0 -> Non-Management
+ *  - factory floor grades (Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security, General) -> Worker
+ */
+const classifyEmployee = (e: Pick<Employee, 'designation' | 'hrmsCategory' | 'currentSalary' | 'department'>): Category => {
+  const desig = ruleText(e.designation);
+  const raw = ruleText(e.hrmsCategory);
+  const byPay = (): Category => ((salaryOf(e.currentSalary) ?? 0) > 0 ? 'Non-Management Staff' : 'Management Staff');
+  if (MGMT_DESIG_RE.test(desig)) return byPay();
+  if (FLOOR_RE.test(desig)) return 'Worker';
+  if (/(office|production) staff|^staff$/.test(raw)) return byPay();
+  if (/worker|labou?r|operator|helper/.test(raw)) return 'Worker';
+  if (/non ?manag|non ?mgt/.test(raw)) return 'Non-Management Staff';
+  if (/manag|mgt|mgmt|officer|executive/.test(raw)) return 'Management Staff';
+  return inferCategory(e.department, normText(e.designation));
+};
 const inferSepType = (raw: string): string => {
   const t = raw.toLowerCase();
   const table: [RegExp, string][] = [
@@ -276,6 +311,11 @@ const normStatus = (raw: unknown): { status: Status; type: string } | null => {
   if (/sepa|left|resign|terminat|discharg|dismiss|death|dead|expire|retrench|retire|remov|abscond|absent|inactive|exit/.test(t)) return { status: 'Separated', type: inferSepType(t) };
   if (/active|working|regular|on ?roll|current/.test(t)) return { status: 'Active', type: '' };
   return null;
+};
+/** Identity-like cell (NID, TIN, account no, any extra column) as text: large Excel numbers stay full-length instead of turning into 1.2e+16. */
+const idText = (v: unknown): string => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v.toLocaleString('fullwide', { useGrouping: false, maximumFractionDigits: 6 }) : '';
+  return normText(v).replace(/^(\d+)\.0+$/, '$1');
 };
 /** Phone / mobile / emergency numbers: strips spaces and dashes and restores the leading 0 Excel drops (1705472581 -> 01705472581). */
 const normMobile = (raw: unknown): string => {
@@ -336,7 +376,19 @@ const blankEmployee = (id: string): Employee => ({
   emergencyPhone: '', punchCard: '', grade: '', bloodGroup: '', line: '', section: '', subSection: '', education: '', confirmationDate: '',
   joiningDate: '', dob: '', age: null, serviceYears: '',
   status: 'Active', separationType: '', separationDate: '', separationRemarks: '', maternityStartDate: '', maternityExpectedReturn: '',
+  currentSalary: '', nid: '', tin: '', bankAccount: '', mobileAccount: '', address: '', permanentAddress: '', shift: '', religion: '', maritalStatus: '',
+  hrmsCategory: '', extraFields: {},
 });
+const normExtras = (raw: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const key = normText(k), val = normText(v);
+      if (key && val) out[key] = val;
+    }
+  }
+  return out;
+};
 /** Rebuilds an employee with a fixed key order and valid enumerations (storage, Firestore and the import all pass through here). */
 const normEmp = (raw: any): Employee | null => {
   const id = cleanId(raw?.empId);
@@ -370,6 +422,18 @@ const normEmp = (raw: any): Employee | null => {
     separationRemarks: normText(raw?.separationRemarks),
     maternityStartDate: isoOk(raw?.maternityStartDate) ? raw.maternityStartDate : '',
     maternityExpectedReturn: isoOk(raw?.maternityExpectedReturn) ? raw.maternityExpectedReturn : '',
+    currentSalary: normText(raw?.currentSalary),
+    nid: normText(raw?.nid),
+    tin: normText(raw?.tin),
+    bankAccount: normText(raw?.bankAccount),
+    mobileAccount: normText(raw?.mobileAccount),
+    address: normText(raw?.address),
+    permanentAddress: normText(raw?.permanentAddress),
+    shift: normText(raw?.shift),
+    religion: normText(raw?.religion),
+    maritalStatus: normText(raw?.maritalStatus),
+    hrmsCategory: normText(raw?.hrmsCategory),
+    extraFields: normExtras(raw?.extraFields),
   };
 };
 /** Refreshes the stored derived values (age / service years) and drops fields that do not apply to the current status. */
@@ -385,9 +449,11 @@ const DIFF_FIELDS: (keyof Employee)[] = [
   'name', 'category', 'department', 'designation', 'gender', 'mobile', 'emergencyPhone', 'punchCard', 'grade', 'bloodGroup', 'line', 'section', 'subSection',
   'education', 'confirmationDate', 'joiningDate', 'dob', 'status',
   'separationType', 'separationDate', 'separationRemarks', 'maternityStartDate', 'maternityExpectedReturn',
+  'currentSalary', 'nid', 'tin', 'bankAccount', 'mobileAccount', 'address', 'permanentAddress', 'shift', 'religion', 'maritalStatus', 'hrmsCategory',
 ];
 const diffFields = (a: Employee, b: Employee): string[] => {
   const out = DIFF_FIELDS.filter(k => a[k] !== b[k]) as string[];
+  if (JSON.stringify(a.extraFields) !== JSON.stringify(b.extraFields)) out.push('extraFields');
   if (!a.dob && !b.dob && a.age !== b.age) out.push('age');
   return out;
 };
@@ -399,6 +465,8 @@ const FIELD_LABEL: Record<FieldKey, string> = {
   separationDate: 'Separation Date', separationRemarks: 'Separation Remarks', maternityStartDate: 'Maternity Start', maternityExpectedReturn: 'Maternity Return',
   punchCard: 'Punch Card', emergencyPhone: 'Emergency Phone', grade: 'Grade', bloodGroup: 'Blood Group', line: 'Line', section: 'Section', subSection: 'SubSection',
   education: 'Education', confirmationDate: 'Confirmation Date', separated: 'Separated', salutation: 'Salutation (gender fallback only)',
+  currentSalary: 'Current Salary', nid: 'National ID', tin: 'TIN', bankAccount: 'Bank Account No', mobileAccount: 'Mobile A/C No',
+  address: 'Present Address', permanentAddress: 'Permanent Address', shift: 'Shift', religion: 'Religion', maritalStatus: 'Marital Status',
 };
 const FIELD_ALIASES: [FieldKey, string[]][] = [
   ['empId', ['id', 'empid', 'employeeid', 'employeeidno', 'empidno', 'idnumber', 'employeeno', 'employeenumber', 'empnumber', 'employeecode', 'empcode', 'empno', 'idno', 'staffid', 'workerid', 'payrollid', 'code']],
@@ -428,8 +496,28 @@ const FIELD_ALIASES: [FieldKey, string[]][] = [
   ['separationRemarks', ['separationremarks', 'remarks', 'remark', 'separationremark']],
   ['maternityStartDate', ['maternitystartdate', 'maternityleavestart', 'leavestartdate', 'maternitystart']],
   ['maternityExpectedReturn', ['maternityexpectedreturn', 'expectedreturndate', 'expectedreturn', 'maternityreturndate', 'maternityend']],
+  ['currentSalary', ['currentsalary', 'salary', 'presentsalary', 'monthlysalary', 'salaryamount']],
+  ['nid', ['nationalid', 'nationalidno', 'nationalidnumber', 'nid', 'nidno', 'nidnumber']],
+  ['tin', ['tin', 'tinno', 'tinnumber']],
+  ['bankAccount', ['bankaccountno', 'bankaccount', 'bankaccountnumber', 'bankacno', 'bankac', 'accountno', 'acno']],
+  ['mobileAccount', ['mobileacno', 'mobileaccountno', 'mobileaccount', 'mobileac', 'mobileacc', 'mobilebankingno', 'mobilebankingaccount']],
+  ['address', ['presentaddress', 'presentadd', 'currentaddress', 'address']],
+  ['permanentAddress', ['permanentaddress', 'permanentadd', 'parmanentaddress']],
+  ['shift', ['shift', 'shiftname', 'shifttype']],
+  ['religion', ['religion']],
+  ['maritalStatus', ['maritalstatus', 'marital', 'marriagestatus']],
 ];
 const FIELD_FUZZY: [FieldKey, (k: string) => boolean][] = [
+  ['currentSalary', k => /^(current|present)?salary$/.test(k)],
+  ['nid', k => /nationalid|^nid/.test(k)],
+  ['tin', k => /^tin(no|number)?$/.test(k)],
+  ['mobileAccount', k => /mobile(ac|acc|account|banking)|bkashno|nagadno|rocketno/.test(k)],
+  ['bankAccount', k => /bank(ac|account)|^(ac|acc|account)(no|number)$/.test(k)],
+  ['permanentAddress', k => /perman.*add|parman.*add/.test(k)],
+  ['address', k => /present.*add|current.*add|^address/.test(k)],
+  ['maritalStatus', k => /marital/.test(k)],
+  ['shift', k => /^shift/.test(k)],
+  ['religion', k => /religion/.test(k)],
   ['emergencyPhone', k => /emergency|alternat/.test(k)],
   ['separationDate', k => /(separat|left|resign|leaving|exit).*date|date.*(separat|leaving|exit)/.test(k)],
   ['confirmationDate', k => /confirm/.test(k)],
@@ -454,12 +542,11 @@ const FIELD_FUZZY: [FieldKey, (k: string) => boolean][] = [
 ];
 const hkey = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 type HeaderMap = Partial<Record<FieldKey, number>>;
-/** Columns that must never be imported: identity / banking / pay data and garbled Bijoy-Bangla headers (any non-ASCII character). */
-const isExcludedHeader = (raw: unknown): boolean => {
-  const text = String(raw ?? '');
-  if (/[^\x20-\x7E]/.test(text)) return true;
-  return /nationalid|^nid|bank|account|salary|^tin$|^tin(no|number)|mobileac|acno|accno|wage|gross|passport|bkash|nagad/.test(hkey(text));
-};
+/** Only garbled Bijoy-Bangla headers (any non-ASCII character) are skipped; every other HRMS column is imported. */
+const isExcludedHeader = (raw: unknown): boolean => /[^\x20-\x7E]/.test(String(raw ?? ''));
+/** Identity / pay / banking headers: still imported, but their values are never sent to the AI column matcher. */
+const isSensitiveHeader = (raw: unknown): boolean =>
+  /nationalid|^nid|bank|account|salary|^tin$|^tin(no|number)|mobileac|acno|accno|wage|gross|passport|bkash|nagad|address/.test(hkey(raw));
 const mapHeaderRow = (cells: any[]): HeaderMap => {
   const map: HeaderMap = {};
   const usedCols = new Set<number>();
@@ -488,6 +575,8 @@ interface ParsedRow {
   emergency: string; punchCard: string; grade: string; bloodGroup: string; line: string; education: string; confirmDate: string;
   joining: string; dob: string; age: number | null | undefined; status: { status: Status; type: string } | null;
   sepType: string; sepDate: string; sepRemarks: string; matStart: string; matReturn: string; issues: string[];
+  currentSalary: string; nid: string; tin: string; bankAccount: string; mobileAccount: string; address: string; permanentAddress: string;
+  shift: string; religion: string; maritalStatus: string; hasSalaryCol: boolean; extras: Record<string, string>;
 }
 interface ImportScan { fileName: string; rows: any[][]; headerIdx: number; map: HeaderMap; }
 interface ImportPreview {
@@ -503,14 +592,15 @@ interface ImportPreview {
 
 /** Folds one parsed HRMS row into an existing employee (or a brand-new record). Only values present in the file overwrite stored ones. */
 const mergeRow = (ex: Employee | undefined, p: ParsedRow): Employee => {
-  const e: Employee = ex ? { ...ex } : blankEmployee(p.id);
+  const e: Employee = ex ? { ...ex, extraFields: { ...ex.extraFields } } : blankEmployee(p.id);
   if (p.name) e.name = p.name;
   const dept: Department = p.rawDept || p.rawSection || p.rawSubSection ? normDepartmentMulti([p.rawDept, p.rawSection, p.rawSubSection], p.rawDesig) : ex ? ex.department : normDepartment('', p.rawDesig);
   e.department = dept;
   if (p.rawDesig) e.designation = canonDesignation(dept, p.rawDesig);
-  const cat = normCategory(p.rawCategory);
-  if (cat) e.category = cat;
-  else if (!ex) e.category = inferCategory(dept, e.designation);
+  if (p.rawCategory) e.hrmsCategory = p.rawCategory;
+  if (p.currentSalary) e.currentSalary = p.currentSalary;
+  // Category is derived from staff category + designation + Current Salary every time the file carries any of those inputs.
+  if (!ex || p.rawCategory || p.rawDesig || p.hasSalaryCol) e.category = classifyEmployee(e);
   if (p.gender) e.gender = p.gender;
   if (p.mobile) e.mobile = p.mobile;
   if (p.emergency) e.emergencyPhone = p.emergency;
@@ -521,12 +611,23 @@ const mergeRow = (ex: Employee | undefined, p: ParsedRow): Employee => {
   if (p.rawSection) e.section = p.rawSection;
   if (p.rawSubSection) e.subSection = p.rawSubSection;
   if (p.education) e.education = p.education;
+  if (p.nid) e.nid = p.nid;
+  if (p.tin) e.tin = p.tin;
+  if (p.bankAccount) e.bankAccount = p.bankAccount;
+  if (p.mobileAccount) e.mobileAccount = p.mobileAccount;
+  if (p.address) e.address = p.address;
+  if (p.permanentAddress) e.permanentAddress = p.permanentAddress;
+  if (p.shift) e.shift = p.shift;
+  if (p.religion) e.religion = p.religion;
+  if (p.maritalStatus) e.maritalStatus = p.maritalStatus;
+  Object.assign(e.extraFields, p.extras);
   if (p.confirmDate) e.confirmationDate = p.confirmDate;
   if (p.joining) e.joiningDate = p.joining;
   if (p.dob) e.dob = p.dob;
   if (p.age !== undefined && p.age !== null && !e.dob) e.age = p.age;
   const status: Status | null = p.status ? p.status.status : p.sepDate ? 'Separated' : p.matStart ? 'Maternity Leave' : null;
-  if (status === 'Active') { e.status = 'Active'; }
+  // A plain "Active" row never pulls someone out of Maternity Leave / Separated — those are changed through their own entries.
+  if (status === 'Active') { if (!ex || e.status === 'Active') e.status = 'Active'; }
   else if (status === 'Maternity Leave') {
     e.status = status;
     e.maternityStartDate = p.matStart || e.maternityStartDate;
@@ -585,7 +686,8 @@ const AI_FIELD_HELP =
   'empId (employee ID / ID No / Emp ID; use a Card No column only when no other ID exists), name, designation, department, section (Sec), subSection, '
   + 'category (staff category: Management / Non-Management / Worker), gender (Sex; Male/Female), mobile (phone / cell / mobile), emergencyPhone, punchCard (attendance card), '
   + 'grade (W-1…W-4, E-1…E-4), bloodGroup, line (sewing line), education, joiningDate (DOJ), confirmationDate, dob (date of birth; may hold age), age, status, '
-  + 'separated (separated flag or date), separationType, separationDate, separationRemarks, maternityStartDate, maternityExpectedReturn, salutation';
+  + 'separated (separated flag or date), separationType, separationDate, separationRemarks, maternityStartDate, maternityExpectedReturn, salutation, '
+  + 'currentSalary, nid (national ID), tin, bankAccount, mobileAccount (bKash / Nagad no), address (present), permanentAddress, shift, religion, maritalStatus';
 /**
  * "Smart AI Column Match": sends ONLY the header row plus two sample rows (identity / pay / banking columns blanked out) to /api/gemini-chat
  * and returns the heuristic map extended with the AI's answer. Heuristic matches are never overridden.
@@ -593,7 +695,7 @@ const AI_FIELD_HELP =
 const aiMatchColumns = async (scan: ImportScan): Promise<HeaderMap> => {
   const header = scan.rows[scan.headerIdx] || [];
   const blocked = new Set<number>();
-  header.forEach((h, i) => { if (isExcludedHeader(h)) blocked.add(i); });
+  header.forEach((h, i) => { if (isExcludedHeader(h) || isSensitiveHeader(h)) blocked.add(i); });
   const samples = scan.rows.slice(scan.headerIdx + 1).filter(r => (r || []).some(c => normText(c) !== '')).slice(0, 2);
   const clean = (r: any[]) => header.map((_, i) => (blocked.has(i) ? '' : normText(r?.[i]).slice(0, 60)));
   const prompt = [
@@ -635,8 +737,19 @@ const buildPreview = (scan: ImportScan, existing: Employee[]): ImportPreview => 
   const mapped = (Object.keys(map) as FieldKey[]).map(field => ({ field, header: normText(headerCells[map[field] as number]) }));
   const mappedCols = new Set(Object.values(map) as number[]);
   const excluded = headerCells.map(h => (isExcludedHeader(h) ? normText(h) || '(garbled header)' : '')).filter(Boolean);
-  // "Unit" is implied by the selected unit and "Experience…" is recalculated from the joining date, so neither counts as an unrecognised column.
-  const unmapped = headerCells.map((h, i) => (mappedCols.has(i) || isExcludedHeader(h) || /^(unit|experience)/.test(hkey(h)) ? '' : normText(h))).filter(Boolean);
+  // "Unit" is implied by the selected unit and "Experience…" is recalculated from the joining date, so neither is kept as an extra column.
+  // Every other column the detector did not map is stored per employee in `extraFields`.
+  const extraCols: { col: number; key: string }[] = [];
+  const usedKeys = new Set<string>();
+  headerCells.forEach((h, i) => {
+    const label = normText(h);
+    if (!label || mappedCols.has(i) || isExcludedHeader(h) || /^(unit|experience|sl|sno|serial)/.test(hkey(h))) return;
+    let key = label.slice(0, 80);
+    if (usedKeys.has(key)) key = `${key} (${i + 1})`;
+    usedKeys.add(key);
+    extraCols.push({ col: i, key });
+  });
+  const unmapped = extraCols.map(c => c.key);
 
   const cell = (row: any[], f: FieldKey): any => (map[f] === undefined ? undefined : row[map[f] as number]);
   const parsed: ParsedRow[] = [];
@@ -691,6 +804,12 @@ const buildPreview = (scan: ImportScan, existing: Employee[]): ImportPreview => 
       status, sepType: normSepType(cell(row, 'separationType')),
       sepDate, sepRemarks: normText(cell(row, 'separationRemarks')),
       matStart: dateField('maternityStartDate', 'Maternity start'), matReturn: dateField('maternityExpectedReturn', 'Maternity return'), issues,
+      currentSalary: normSalary(cell(row, 'currentSalary') ?? ''), nid: idText(cell(row, 'nid')), tin: idText(cell(row, 'tin')),
+      bankAccount: idText(cell(row, 'bankAccount')), mobileAccount: normMobile(idText(cell(row, 'mobileAccount'))),
+      address: normText(cell(row, 'address')), permanentAddress: normText(cell(row, 'permanentAddress')),
+      shift: normText(cell(row, 'shift')), religion: normText(cell(row, 'religion')), maritalStatus: normText(cell(row, 'maritalStatus')),
+      hasSalaryCol: map.currentSalary !== undefined,
+      extras: Object.fromEntries(extraCols.map(c => [c.key, idText(row[c.col])] as [string, string]).filter(([, v]) => v !== '')),
     });
   }
 
@@ -745,7 +864,7 @@ const exportTable = (aoa: (string | number)[][], base: string, kind: 'xlsx' | 'c
   XLSX.writeFile(wb, `${base}.xlsx`);
 };
 /** Columns the user can tick in the "Export Columns" dropdown; the same selection drives the Excel / CSV download and the Print / PDF view. */
-interface ExportCol { id: string; label: string; heads: string[]; get: (e: Employee) => (string | number)[]; def: boolean }
+interface ExportCol { id: string; label: string; heads: string[]; get: (e: Employee) => (string | number)[]; def: boolean; gate?: HrFieldKey }
 const EXPORT_COLS: ExportCol[] = [
   { id: 'empId', label: 'Employee ID', heads: ['Employee ID'], get: e => [e.empId], def: true },
   { id: 'punchCard', label: 'Punch Card', heads: ['Punch Card'], get: e => [e.punchCard], def: false },
@@ -756,18 +875,41 @@ const EXPORT_COLS: ExportCol[] = [
   { id: 'designation', label: 'Designation', heads: ['Designation'], get: e => [e.designation], def: true },
   { id: 'grade', label: 'Grade', heads: ['Grade'], get: e => [e.grade], def: true },
   { id: 'line', label: 'Line', heads: ['Line'], get: e => [e.line], def: false },
+  { id: 'shift', label: 'Shift', heads: ['Shift'], get: e => [e.shift], def: false },
   { id: 'gender', label: 'Gender', heads: ['Gender'], get: e => [e.gender], def: true },
-  { id: 'mobile', label: 'Mobile Number', heads: ['Mobile Number'], get: e => [e.mobile], def: true },
-  { id: 'emergencyPhone', label: 'Emergency Phone', heads: ['Emergency Phone'], get: e => [e.emergencyPhone], def: false },
+  { id: 'religion', label: 'Religion', heads: ['Religion'], get: e => [e.religion], def: false },
+  { id: 'maritalStatus', label: 'Marital Status', heads: ['Marital Status'], get: e => [e.maritalStatus], def: false },
+  { id: 'mobile', label: 'Mobile Number', heads: ['Mobile Number'], get: e => [e.mobile], def: true, gate: 'mobile' },
+  { id: 'emergencyPhone', label: 'Emergency Phone', heads: ['Emergency Phone'], get: e => [e.emergencyPhone], def: false, gate: 'emergencyPhone' },
+  { id: 'currentSalary', label: 'Current Salary', heads: ['Current Salary'], get: e => [salaryOf(e.currentSalary) ?? ''], def: false, gate: 'currentSalary' },
+  { id: 'nid', label: 'National ID (NID)', heads: ['National ID'], get: e => [e.nid], def: false, gate: 'nid' },
+  { id: 'tin', label: 'TIN Number', heads: ['TIN'], get: e => [e.tin], def: false, gate: 'tin' },
+  { id: 'bankAccount', label: 'Bank Account No', heads: ['Bank Account No'], get: e => [e.bankAccount], def: false, gate: 'bankAccount' },
+  { id: 'mobileAccount', label: 'Mobile A/C No', heads: ['Mobile A/C No'], get: e => [e.mobileAccount], def: false, gate: 'mobileAccount' },
+  { id: 'address', label: 'Present / Permanent Address', heads: ['Present Address', 'Permanent Address'], get: e => [e.address, e.permanentAddress], def: false, gate: 'address' },
   { id: 'joiningDate', label: 'Joining Date', heads: ['Joining Date'], get: e => [prettyDate(e.joiningDate)], def: true },
   { id: 'service', label: 'Service Year', heads: ['Service Year'], get: e => [fmtService(serviceOf(e))], def: true },
   { id: 'age', label: 'Age', heads: ['Age'], get: e => [ageOf(e) ?? ''], def: true },
-  { id: 'bloodGroup', label: 'Blood Group', heads: ['Blood Group'], get: e => [e.bloodGroup], def: false },
-  { id: 'education', label: 'Education', heads: ['Education'], get: e => [e.education], def: false },
+  { id: 'bloodGroup', label: 'Blood Group', heads: ['Blood Group'], get: e => [e.bloodGroup], def: false, gate: 'bloodEducation' },
+  { id: 'education', label: 'Education', heads: ['Education'], get: e => [e.education], def: false, gate: 'bloodEducation' },
   { id: 'status', label: 'Status', heads: ['Status'], get: e => [e.status], def: true },
   { id: 'separation', label: 'Separation Type & Date', heads: ['Separation Type', 'Separation Date'], get: e => [e.separationType, e.separationDate ? prettyDate(e.separationDate) : ''], def: false },
 ];
 const DEFAULT_EXPORT_COLS = EXPORT_COLS.filter(c => c.def).map(c => c.id);
+/** Which privacy switch (if any) controls a free-form extra HRMS column, judged from its header text. */
+const extraGate = (header: string): HrFieldKey | null => {
+  const h = header.toLowerCase();
+  if (/emergency/.test(h)) return 'emergencyPhone';
+  if (/salary|wage|gross|basic|allowance|bonus|incentive|deduction|payment|\bpay\b/.test(h)) return 'currentSalary';
+  if (/bank|account|a\/c|bkash|nagad|rocket|wallet/.test(h)) return 'bankAccount';
+  if (/passport|national|\bnid\b|\btin\b|birth ?cert/.test(h)) return 'nid';
+  if (/address|village|thana|upazila|district|post ?office/.test(h)) return 'address';
+  if (/phone|mobile|cell|contact/.test(h)) return 'mobile';
+  if (/blood|educat|qualif/.test(h)) return 'bloodEducation';
+  return null;
+};
+const visibleExtras = (e: Employee, vis: HrFieldVisibility): [string, string][] =>
+  Object.entries(e.extraFields).filter(([k]) => { const g = extraGate(k); return !g || vis[g]; });
 const escapeHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 /** Clean landscape corporate print view: unit, date, active filters, headcount and only the ticked columns. */
 const buildPrintHtml = (o: { unitName: string; filterSummary: string; heads: string[]; rows: (string | number)[][]; male: number; female: number }): string => `<!doctype html>
@@ -798,26 +940,28 @@ ${o.rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map(c => `<td>${escapeHtml(c)}<
 </body></html>`;
 const downloadTemplate = () => {
   const head = ['Employee ID No', 'Punch Card', 'Employee Name', 'Department', 'Section', 'Designation', 'Staff Category', 'Line', 'Grade', 'Blood Group',
-    'Joining Date', 'Gender', 'Birth Date', 'Phone', 'Emergency Phone', 'Education', 'Status'];
+    'Joining Date', 'Gender', 'Birth Date', 'Phone', 'Emergency Phone', 'Education', 'Status', 'Current Salary', 'Shift'];
   const aoa: string[][] = [
     head,
-    ['1001', '50001', 'Rahima Begum', 'Sewing', 'Sewing Line', 'Senior Operator', 'Worker', '5', 'W-2', 'B+', '2019-03-15', 'FEMALE', '1992-07-21', '01711000001', '01811000011', 'SSC', 'Active'],
-    ['1002', '50002', 'Karim Uddin', 'Cutting', 'Cutting', 'Cutting Man', 'Worker', '', 'W-3', 'O+', '2020-01-10', 'MALE', '1990-02-11', '1811000002', '01911000012', 'HSC', 'Active'],
-    ['1003', '50003', 'Nasrin Akter', 'Sewing', 'Sewing Line', 'Line Chief / Supervisor', 'Non-Management Staff', '5', 'E-1', 'A+', '2017-08-01', 'FEMALE', '1988-11-30', '01911000003', '01711000013', 'HSC', 'Active'],
-    ['1004', '50004', 'Jahid Hasan', 'HR & Admin', 'HR', 'HR Executive', 'Management Staff', '', 'E-3', 'AB+', '2018-05-20', 'MALE', '1991-12-05', '01611000004', '01711000014', 'BBA', 'Active'],
+    ['1001', '50001', 'Rahima Begum', 'Sewing', 'Sewing Line', 'Senior Operator', 'Worker', '5', 'W-2', 'B+', '2019-03-15', 'FEMALE', '1992-07-21', '01711000001', '01811000011', 'SSC', 'Active', '12500', 'A'],
+    ['1002', '50002', 'Karim Uddin', 'Cutting', 'Cutting', 'Cutting Man', 'Worker', '', 'W-3', 'O+', '2020-01-10', 'MALE', '1990-02-11', '1811000002', '01911000012', 'HSC', 'Active', '14000', 'A'],
+    ['1003', '50003', 'Nasrin Akter', 'Sewing', 'Sewing Line', 'Line Chief / Supervisor', 'Production Staff', '5', 'E-1', 'A+', '2017-08-01', 'FEMALE', '1988-11-30', '01911000003', '01711000013', 'HSC', 'Active', '22000', 'A'],
+    ['1004', '50004', 'Jahid Hasan', 'HR & Admin', 'HR', 'HR Executive', 'Office Staff', '', 'E-3', 'AB+', '2018-05-20', 'MALE', '1991-12-05', '01611000004', '01711000014', 'BBA', 'Active', '0', 'G'],
   ];
   const info: string[][] = [
     ['Column', 'Notes'],
     ['Employee ID No / Employee Name', 'Required. Rows with an existing Employee ID update that employee; new IDs are added.'],
     ['Punch Card / Line / Grade / Blood Group / Education', 'Optional. Grade such as W-1…W-4 or E-1…E-4. Blank cells never erase stored data.'],
-    ['Staff Category', `${CATEGORIES.join(' | ')} (inferred from the designation when blank)`],
+    ['Staff Category', `Office Staff | Production Staff | Worker (or ${CATEGORIES.join(' | ')}). The Management / Non-Management split is calculated from Current Salary.`],
     ['Department / Section / SubSection', `${DEPARTMENTS.join(' | ')} — the first recognisable of Department, Section and SubSection is used; Section / SubSection are also stored as typed.`],
     ['Designation', 'Free text is matched to the standard garment designations (e.g. "Sr. Operator" -> Senior Operator).'],
     ['Gender', 'Male | Female (the Gender column is trusted over Salutation).'],
     ['Phone / Emergency Phone', '10-digit numbers without the leading 0 are corrected (1705472581 -> 01705472581).'],
     ['Joining Date / Birth Date', 'yyyy-mm-dd, dd/mm/yyyy, dd-MMM-yyyy or an Excel date. A plain number in a Birth Date / Age column is read as Age.'],
     ['Status / Separated', 'Active | Maternity Leave | Separated (optional columns: Separation Type, Separation Date, Separation Remarks, Confirmation Date).'],
-    ['Never imported', 'National ID, Bank Account No, Current Salary, TIN, Mobile A/C No and garbled Bijoy Bangla columns are skipped automatically.'],
+    ['Never imported', 'Only garbled Bijoy Bangla columns are skipped. Everything else is stored — Current Salary, National ID, TIN, Bank Account No, Mobile A/C No, Present / Permanent Address, Shift, Religion, Marital Status and any additional column (kept per employee). The Super Admin privacy switches in Settings decide which of them are shown or exported.'],
+    ['Current Salary / Staff Category', 'Office Staff or Production Staff with Current Salary 0 or blank -> Management Staff; salary above 0 -> Non-Management Staff. Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security and General designations -> Worker.'],
+    ['Re-uploading', 'Employees are matched by Employee ID (trimmed, upper-case): existing rows are updated, new IDs are added, nothing is duplicated. Maternity Leave / Separated status is preserved.'],
   ];
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -827,6 +971,119 @@ const downloadTemplate = () => {
   wsInfo['!cols'] = [{ wch: 22 }, { wch: 110 }];
   XLSX.utils.book_append_sheet(wb, wsInfo, 'Instructions');
   XLSX.writeFile(wb, 'HRMS_Employee_Template.xlsx');
+};
+
+// ---------- Maternity / Separation register import (full HRMS file or a simple ID-based sheet) ----------
+type RegKind = 'maternity' | 'separation';
+interface RegRow { rowNo: number; next: Employee; detail: string }
+interface RegPreview { kind: RegKind; fileName: string; rows: RegRow[]; invalid: { rowNo: number; reason: string }[]; skipped: number; duplicates: number }
+interface RegImportState { busy: boolean; error: string; preview: RegPreview | null }
+// Header spellings that only make sense inside a register sheet ("Date", "Start Date" …), so they are not part of the global HRMS aliases.
+const REG_EXTRA_ALIASES: Record<RegKind, [FieldKey, string[]][]> = {
+  maternity: [
+    ['maternityStartDate', ['startdate', 'fromdate', 'leavefrom', 'leavestartdate', 'maternitydate', 'datefrom']],
+    ['maternityExpectedReturn', ['returndate', 'enddate', 'todate', 'leaveto', 'leaveend', 'leaveenddate', 'dateto', 'returnon']],
+  ],
+  separation: [
+    ['separationDate', ['date', 'lastday', 'lastworkingdate', 'separationon']],
+    ['separationType', ['type', 'reason', 'separationcategory']],
+  ],
+};
+const scanRegisterWorkbook = (wb: XLSX.WorkBook, fileName: string, kind: RegKind): ImportScan => {
+  if (!wb.SheetNames.length) throw new Error('The file has no sheets.');
+  const wanted: FieldKey[] = kind === 'maternity' ? ['maternityStartDate', 'maternityExpectedReturn', 'status'] : ['separationType', 'separationDate', 'separationRemarks', 'status'];
+  let best: (ImportScan & { score: number }) | null = null;
+  for (const sheetName of wb.SheetNames) {
+    const rows = sheetRows(wb, sheetName);
+    for (let i = 0; i < Math.min(rows.length, 25); i += 1) {
+      const cells = rows[i] || [];
+      const map = mapHeaderRow(cells);
+      const used = new Set(Object.values(map) as number[]);
+      for (const [field, aliases] of REG_EXTRA_ALIASES[kind]) {
+        if (map[field] !== undefined) continue;
+        const col = cells.findIndex((c, ci) => !used.has(ci) && !isExcludedHeader(c) && aliases.includes(hkey(c)));
+        if (col >= 0) { map[field] = col; used.add(col); }
+      }
+      const score = (map.empId !== undefined ? 100 : 0) + wanted.filter(f => map[f] !== undefined).length;
+      if (map.empId !== undefined && (!best || score > best.score)) best = { fileName, rows, headerIdx: i, map, score };
+    }
+  }
+  if (!best) throw new Error('Could not find an "Employee ID No" column. Use Download Sample for the expected layout.');
+  return { fileName: best.fileName, rows: best.rows, headerIdx: best.headerIdx, map: best.map };
+};
+/** Links every row to the unit's master employee by Employee ID and prepares the register change (service year is recalculated by finalizeEmployee). */
+const buildRegisterPreview = (scan: ImportScan, kind: RegKind, existing: Employee[]): RegPreview => {
+  const { rows, headerIdx, map, fileName } = scan;
+  const master = new Map(existing.map(e => [idKey(e.empId), e]));
+  const cell = (row: any[], f: FieldKey): any => (map[f] === undefined ? undefined : row[map[f] as number]);
+  const out = new Map<string, RegRow>();
+  const invalid: RegPreview['invalid'] = [];
+  let skipped = 0, duplicates = 0;
+  for (let i = headerIdx + 1; i < rows.length; i += 1) {
+    const row = rows[i] || [];
+    if (row.every(c => normText(c) === '')) continue;
+    const rowNo = i + 1;
+    const id = cleanId(cell(row, 'empId'));
+    if (!id) { invalid.push({ rowNo, reason: 'Missing Employee ID' }); continue; }
+    const key = idKey(id);
+    const ex = master.get(key);
+    if (!ex) { invalid.push({ rowNo, reason: `ID ${id}: not found in this unit's employee master (import the HRMS file first)` }); continue; }
+    const status = normStatus(normText(cell(row, 'status')));
+    let next: Employee, detail: string;
+    if (kind === 'separation') {
+      const rawType = normText(cell(row, 'separationType'));
+      const date = parseDateLoose(cell(row, 'separationDate'));
+      // A full HRMS file lists everybody: rows with no separation data (still Active) are simply not separations.
+      if (!date && !rawType && status?.status !== 'Separated') { skipped += 1; continue; }
+      if (!date) { invalid.push({ rowNo, reason: `ID ${id}: Separation Date is missing or not a valid date` }); continue; }
+      if (ex.joiningDate && date < ex.joiningDate) { invalid.push({ rowNo, reason: `ID ${id}: separation date is before the joining date (${prettyDate(ex.joiningDate)})` }); continue; }
+      const type = normSepType(rawType) || (rawType ? 'Others' : '') || status?.type || (ex.status === 'Separated' ? ex.separationType : '');
+      const remarks = normText(cell(row, 'separationRemarks')) || (ex.status === 'Separated' ? ex.separationRemarks : '');
+      next = finalizeEmployee({ ...ex, status: 'Separated', separationType: type, separationDate: date, separationRemarks: remarks });
+      detail = `${type || 'Type not specified'} • ${prettyDate(date)} • Service ${fmtService(serviceOf(next)) || '—'}`;
+    } else {
+      const start = parseDateLoose(cell(row, 'maternityStartDate'));
+      if (!start && status?.status !== 'Maternity Leave') { skipped += 1; continue; }
+      if (!start) { invalid.push({ rowNo, reason: `ID ${id}: Maternity Start Date is missing or not a valid date` }); continue; }
+      if (ex.gender === 'Male') { invalid.push({ rowNo, reason: `ID ${id}: maternity leave applies to female employees only` }); continue; }
+      if (ex.status === 'Separated') { invalid.push({ rowNo, reason: `ID ${id}: employee is separated — reinstate before assigning leave` }); continue; }
+      const ret = parseDateLoose(cell(row, 'maternityExpectedReturn')) || addDaysISO(start, MATERNITY_DAYS);
+      if (ret <= start) { invalid.push({ rowNo, reason: `ID ${id}: expected return must be after the start date` }); continue; }
+      next = finalizeEmployee({ ...ex, status: 'Maternity Leave', maternityStartDate: start, maternityExpectedReturn: ret });
+      detail = `${prettyDate(start)} → ${prettyDate(ret)} • Service ${fmtService(serviceOf(next)) || '—'}`;
+    }
+    if (out.has(key)) duplicates += 1;
+    out.set(key, { rowNo, next, detail });
+  }
+  return { kind, fileName, rows: [...out.values()], invalid, skipped, duplicates };
+};
+const downloadRegisterSample = (kind: RegKind) => {
+  const sep = kind === 'separation';
+  const head = sep ? ['Employee ID No', 'Separation Type', 'Separation Date', 'Remarks'] : ['Employee ID No', 'Maternity Start Date', 'Expected Return Date', 'Remarks'];
+  const aoa: string[][] = sep
+    ? [head, ['1001', 'Resign', '2025-03-31', 'Personal reason'], ['1002', 'Absent (Lefty / Unauthorized Absence)', '2025-04-10', 'Absent since 01-Apr'], ['1003', 'Retired', '2025-05-01', '']]
+    : [head, ['1001', '2025-06-01', '2025-09-21', 'First child'], ['1005', '2025-07-15', '', 'Return date defaults to 16 weeks after the start']];
+  const info: string[][] = sep
+    ? [['Column', 'Notes'],
+      ['Employee ID No', 'Required. Must already exist in this unit\'s employee master — the row is linked to that profile.'],
+      ['Separation Type', `Optional. One of: ${SEPARATION_TYPES.map((t, i) => `${i + 1}. ${t}`).join('  |  ')}. Free text is matched to the closest type.`],
+      ['Separation Date', 'Required. yyyy-mm-dd, dd/mm/yyyy, dd-MMM-yyyy or an Excel date. Service Year is calculated from the joining date up to this date.'],
+      ['Remarks', 'Optional.'],
+      ['Full HRMS file', 'A full HRMS export also works: rows with a Separation Date / Separation Type / Status = Separated are imported, the other rows are ignored.']]
+    : [['Column', 'Notes'],
+      ['Employee ID No', 'Required. Must already exist in this unit\'s employee master — the row is linked to that profile.'],
+      ['Maternity Start Date', 'Required. yyyy-mm-dd, dd/mm/yyyy, dd-MMM-yyyy or an Excel date.'],
+      ['Expected Return Date', `Optional. Defaults to ${MATERNITY_DAYS / 7} weeks after the start date.`],
+      ['Remarks', 'Optional.'],
+      ['Full HRMS file', 'A full HRMS export also works: rows with a Maternity Start Date (or Status = Maternity Leave with a start date) are imported, the other rows are ignored.']];
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = head.map(h => ({ wch: Math.max(18, h.length + 4) }));
+  XLSX.utils.book_append_sheet(wb, ws, sep ? 'Separation Sample' : 'Maternity Sample');
+  const wsInfo = XLSX.utils.aoa_to_sheet(info);
+  wsInfo['!cols'] = [{ wch: 24 }, { wch: 120 }];
+  XLSX.utils.book_append_sheet(wb, wsInfo, 'Instructions');
+  XLSX.writeFile(wb, sep ? 'Separation_Register_Sample.xlsx' : 'Maternity_Leave_Sample.xlsx');
 };
 
 // ---------- Storage keys ----------
@@ -933,10 +1190,12 @@ const Pager: React.FC<{ page: number; pages: number; total: number; size: number
 );
 
 const Dossier: React.FC<{
-  emp: Employee; editable: boolean; onClose: () => void; onEdit: () => void; onSeparate: () => void; onMaternity: () => void; onReturn: () => void; onReinstate: () => void;
-}> = ({ emp, editable, onClose, onEdit, onSeparate, onMaternity, onReturn, onReinstate }) => {
+  emp: Employee; editable: boolean; vis: HrFieldVisibility; onClose: () => void; onEdit: () => void; onSeparate: () => void; onMaternity: () => void; onReturn: () => void; onReinstate: () => void;
+}> = ({ emp, editable, vis, onClose, onEdit, onSeparate, onMaternity, onReturn, onReinstate }) => {
   const color = emp.gender === 'Female' ? FEMALE_COLOR : emp.gender === 'Male' ? MALE_COLOR : '#94a3b8';
   const initials = emp.name.split(' ').filter(Boolean).slice(0, 2).map(w => w[0]?.toUpperCase()).join('') || '#';
+  const salary = salaryOf(emp.currentSalary);
+  const extras = visibleExtras(emp, vis);
   return (
     <div className={`${CARD} relative overflow-hidden p-4 sm:p-5`} aria-label={`Employee profile ${emp.empId}`}>
       <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full opacity-25 blur-3xl" style={{ background: color }} />
@@ -969,15 +1228,25 @@ const Dossier: React.FC<{
         <Info label="Department" value={emp.department} />
         <Info label="Designation" value={emp.designation} />
         <Info label="Gender" value={emp.gender} />
-        <Info label="Mobile" value={emp.mobile} />
-        <Info label="Emergency Phone" value={emp.emergencyPhone} />
+        {vis.mobile && <Info label="Mobile" value={emp.mobile} />}
+        {vis.emergencyPhone && <Info label="Emergency Phone" value={emp.emergencyPhone} />}
         <Info label="Punch Card" value={emp.punchCard} />
         <Info label="Grade" value={emp.grade} />
         <Info label="Line" value={emp.line} />
         <Info label="Section" value={emp.section} />
         <Info label="SubSection" value={emp.subSection} />
-        <Info label="Blood Group" value={emp.bloodGroup} />
-        <Info label="Education" value={emp.education} />
+        <Info label="Shift" value={emp.shift} />
+        <Info label="Religion" value={emp.religion} />
+        <Info label="Marital Status" value={emp.maritalStatus} />
+        {vis.bloodEducation && <Info label="Blood Group" value={emp.bloodGroup} />}
+        {vis.bloodEducation && <Info label="Education" value={emp.education} />}
+        {vis.currentSalary && <Info label="Current Salary" value={salary === null ? '' : fmtN(salary)} />}
+        {vis.nid && <Info label="National ID (NID)" value={emp.nid} />}
+        {vis.tin && <Info label="TIN Number" value={emp.tin} />}
+        {vis.bankAccount && <Info label="Bank Account No" value={emp.bankAccount} />}
+        {vis.mobileAccount && <Info label="Mobile A/C No" value={emp.mobileAccount} />}
+        {vis.address && <Info label="Present Address" value={emp.address} className="col-span-2" />}
+        {vis.address && <Info label="Permanent Address" value={emp.permanentAddress} className="col-span-2" />}
         <Info label="Confirmation Date" value={emp.confirmationDate ? prettyDate(emp.confirmationDate) : ''} />
         <Info label="Joining Date" value={prettyDate(emp.joiningDate)} />
         <Info label={emp.status === 'Separated' ? 'Service Year (to separation)' : 'Service Year'} value={fmtService(serviceOf(emp))} />
@@ -997,6 +1266,14 @@ const Dossier: React.FC<{
           </>
         )}
       </div>
+      {extras.length > 0 && (
+        <div className="relative mt-4 border-t border-slate-700/60 pt-3">
+          <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-300">Additional HRMS fields</p>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
+            {extras.map(([k, v]) => <Info key={k} label={k} value={v} />)}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1051,6 +1328,10 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     return ids.length ? ids : DEFAULT_EXPORT_COLS;
   });
   const [colMenuOpen, setColMenuOpen] = useState(false);
+  const [vis, setVis] = useState<HrFieldVisibility>(() => readLocalHrFieldVisibility());
+  const [regImp, setRegImp] = useState<RegImportState | null>(null);
+  const regFileRef = useRef<HTMLInputElement>(null);
+  const regKindRef = useRef<RegKind>('separation');
   const colMenuRef = useRef<HTMLDivElement>(null);
   const editable = allowEdit && unlocked;
   const editableRef = useRef(editable);
@@ -1069,6 +1350,19 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
   autoRef.current = autoSave;
 
   useEffect(() => { if (!allowEdit) setUnlocked(false); }, [allowEdit]);
+  // Super Admin field-visibility switches: the Settings panel announces changes on this window; the Firestore copy is read once per mount.
+  useEffect(() => {
+    const onChange = (e: Event) => setVis(normalizeHrFieldVisibility((e as CustomEvent).detail));
+    const onStorage = (e: StorageEvent) => { if (e.key === HR_FIELD_VISIBILITY_KEY) setVis(readLocalHrFieldVisibility()); };
+    window.addEventListener(HR_FIELD_VISIBILITY_EVENT, onChange);
+    window.addEventListener('storage', onStorage);
+    let cancelled = false;
+    Promise.resolve(restGet(HR_FIELD_VISIBILITY_PATH)).then(doc => {
+      if (cancelled || !doc) return;
+      writeLocalHrFieldVisibility(normalizeHrFieldVisibility(doc));
+    }).catch(error => console.error('Could not load the HR field visibility from Firestore — using the device copy.', error));
+    return () => { cancelled = true; window.removeEventListener(HR_FIELD_VISIBILITY_EVENT, onChange); window.removeEventListener('storage', onStorage); };
+  }, [restGet]);
   useEffect(() => {
     if (!colMenuOpen) return;
     const onDown = (e: MouseEvent) => { if (colMenuRef.current && !colMenuRef.current.contains(e.target as Node)) setColMenuOpen(false); };
@@ -1303,10 +1597,10 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       if (filters.gender && e.gender !== filters.gender) return false;
       if (filters.grade && e.grade !== filters.grade) return false;
       if (bracket) { const y = serviceOf(e); if (y === null || !bracket.test(y)) return false; }
-      if (q && !(e.empId.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || e.mobile.toLowerCase().includes(q) || e.punchCard.toLowerCase().includes(q))) return false;
+      if (q && !(e.empId.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (vis.mobile && e.mobile.toLowerCase().includes(q)) || e.punchCard.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [sorted, filters]);
+  }, [sorted, filters, vis.mobile]);
   const gradeOptions = useMemo(() => [...new Set(employees.map(e => e.grade).filter(Boolean))].sort(naturalCompare), [employees]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -1369,7 +1663,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
 
   // ---------- Exports ----------
   const stampName = (label: string) => `Manpower_${unitId}_${label}_${todayISO()}`;
-  const pickedCols = EXPORT_COLS.filter(c => exportCols.includes(c.id));
+  const availableCols = useMemo(() => EXPORT_COLS.filter(c => !c.gate || vis[c.gate]), [vis]);
+  const pickedCols = availableCols.filter(c => exportCols.includes(c.id));
   const setCols = (ids: string[]) => { setExportCols(ids); writeJSON(exportKey, ids); };
   const toggleCol = (id: string) => setCols(exportCols.includes(id) ? exportCols.filter(x => x !== id) : EXPORT_COLS.map(c => c.id).filter(x => x === id || exportCols.includes(x)));
   const filterSummary = () => {
@@ -1535,14 +1830,65 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       setImp(i => (i ? { ...i, aiBusy: false, error: `Smart AI Column Match failed: ${errMsg(error)}` } : i));
     }
   };
+  /** Zero-duplicate upsert: employees are matched by trimmed, upper-cased Employee ID; matches are merged, unknown IDs are added. */
   const applyImport = () => {
     if (!imp?.preview) return;
-    const map = new Map(empsRef.current.map(e => [idKey(e.empId), e]));
+    const map = new Map<string, Employee>();
+    empsRef.current.forEach(e => map.set(idKey(e.empId), e));
     imp.preview.parsed.forEach(p => { const k = idKey(p.id); map.set(k, mergeRow(map.get(k), p)); });
     commit([...map.values()]);
     const s = imp.preview.stats;
     setImp(null);
-    setToast({ tone: 'ok', text: `HRMS import applied: ${fmtN(s.newCount)} added, ${fmtN(s.updated)} updated, ${fmtN(s.unchanged)} unchanged.${autoRef.current ? '' : ' Press Save Data to store the changes.'}` });
+    setToast({ tone: 'ok', text: `HRMS import applied — Updated: ${fmtN(s.updated + s.unchanged)}, New Added: ${fmtN(s.newCount)}, Duplicates Skipped: ${fmtN(s.duplicates)}${s.updated ? ` (${fmtN(s.updated)} with changed data)` : ''}.${autoRef.current ? '' : ' Press Save Data to store the changes.'}` });
+  };
+
+  /** One-click category refresh: re-runs the Staff Category / designation / Current Salary rule over every employee. */
+  const askRecalculate = () => {
+    const withSalary = empsRef.current.filter(e => normText(e.currentSalary) !== '').length;
+    setConfirm({
+      title: 'Recalculate Categories', label: 'Recalculate',
+      body: `Re-classify all ${fmtN(empsRef.current.length)} employees: Office / Production Staff with Current Salary 0 or blank become Management Staff, those with Current Salary above 0 become Non-Management Staff, and factory floor grades (Operator, Helper, Cutting, Quality, Finishing, Cleaner, Security, General) become Worker. `
+        + `${fmtN(withSalary)} employee(s) have a Current Salary stored${withSalary < empsRef.current.length ? ' — re-import the HRMS file first so every salary is stored, otherwise salaried staff with no stored salary will be counted as Management Staff' : ''}.`,
+      onConfirm: () => {
+        let changed = 0;
+        const next = empsRef.current.map(e => {
+          const category = classifyEmployee(e);
+          if (category === e.category) return e;
+          changed += 1;
+          return { ...e, category };
+        });
+        if (changed) commit(next);
+        const count = (c: Category) => next.filter(e => e.category === c).length;
+        setToast({ tone: 'ok', text: `Categories recalculated: ${fmtN(changed)} changed • Management ${fmtN(count('Management Staff'))} • Non-Management ${fmtN(count('Non-Management Staff'))} • Worker ${fmtN(count('Worker'))}.${changed && !autoRef.current ? ' Press Save Data to store the changes.' : ''}` });
+      },
+    });
+  };
+
+  // ---------- Maternity / Separation register import ----------
+  const pickRegisterFile = (kind: RegKind) => { regKindRef.current = kind; regFileRef.current?.click(); };
+  const onRegisterFilePicked = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    const kind = regKindRef.current;
+    ev.target.value = '';
+    if (!file) return;
+    if (!/\.(xlsx|xls|csv)$/i.test(file.name)) { setToast({ tone: 'error', text: 'Please choose an .xlsx, .xls or .csv file.' }); return; }
+    if (file.size > 15 * 1024 * 1024) { setToast({ tone: 'error', text: 'File is larger than 15 MB — split it and import in parts.' }); return; }
+    setRegImp({ busy: true, error: '', preview: null });
+    try {
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const preview = buildRegisterPreview(scanRegisterWorkbook(wb, file.name, kind), kind, empsRef.current);
+      setRegImp({ busy: false, error: '', preview });
+    } catch (error) {
+      setRegImp({ busy: false, error: errMsg(error), preview: null });
+    }
+  };
+  const applyRegisterImport = () => {
+    const p = regImp?.preview;
+    if (!p || !p.rows.length) return;
+    const repl = new Map(p.rows.map(r => [idKey(r.next.empId), r.next]));
+    commit(empsRef.current.map(e => repl.get(idKey(e.empId)) || e));
+    setRegImp(null);
+    setToast({ tone: 'ok', text: `${p.kind === 'maternity' ? 'Maternity Leave' : 'Separation'} import applied — ${fmtN(p.rows.length)} employee(s) updated${p.invalid.length ? `, ${fmtN(p.invalid.length)} row(s) skipped` : ''}.${autoRef.current ? '' : ' Press Save Data to store the changes.'}` });
   };
 
   // ---------- Render ----------
@@ -1550,6 +1896,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     : lastSaved ? `Saved ${prettyStamp(lastSaved)}` : '';
   const toastTone = toast?.tone === 'ok' ? 'border-emerald-400/40 text-emerald-100' : toast?.tone === 'warn' ? 'border-amber-400/50 text-amber-100' : 'border-rose-400/50 text-rose-100';
   const showDossier = !!dossierEmp && tab === 'directory';
+  // ID, Punch Card, Name, Designation, Department, Category, Section, Grade, Line, Gender, Joining, Service, Age, Status are always shown.
+  const dirColCount = 14 + (editable ? 1 : 0) + (['mobile', 'emergencyPhone', 'bloodEducation', 'currentSalary', 'nid', 'tin', 'bankAccount', 'mobileAccount'] as const).filter(k => vis[k]).length + (vis.address ? 2 : 0);
   const isEmpty = !loading && employees.length === 0;
 
   return (
@@ -1603,6 +1951,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
           <button type="button" disabled={!editable} onClick={openAdd} className={BTN_ACCENT}><UserPlus size={13} /> Add New Joiner</button>
           <button type="button" disabled={!editable || imp?.busy} onClick={() => fileRef.current?.click()} title={editable ? 'Numbers are read in browser memory; the file is never stored' : 'Unlock to Edit to import'} className={BTN_ACCENT}><Upload size={13} /> Import HRMS Excel / CSV</button>
           <button type="button" onClick={downloadTemplate} className={BTN}><Download size={13} /> Download HRMS Template</button>
+          <input ref={regFileRef} type="file" accept=".xlsx,.xls,.csv,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={e => void onRegisterFilePicked(e)} />
+          <button type="button" disabled={!editable || employees.length === 0} onClick={askRecalculate} title="Re-classify Management / Non-Management / Worker from Staff Category, designation and Current Salary" className={BTN_ACCENT}><RefreshCw size={13} /> Recalculate Categories</button>
           <button type="button" disabled={!editable} onClick={() => openSep()} className={BTN_DANGER}><LogOut size={13} /> Record Separation</button>
           <button type="button" disabled={!editable} onClick={() => openMat()} className={BTN}><Baby size={13} /> Assign Maternity Leave</button>
           {!editable && <span className="text-[11px] text-slate-500">{allowEdit ? 'Locked — click Unlock to Edit to add, edit, delete, import or record separations / maternity leave.' : 'You have view-only access to this module.'}</span>}
@@ -1709,7 +2059,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       {tab === 'directory' && (
         <section className="space-y-3">
           {showDossier && dossierEmp && (
-            <Dossier emp={dossierEmp} editable={editable}
+            <Dossier emp={dossierEmp} editable={editable} vis={vis}
               onClose={() => { setSelectedId(''); if (filters.q) setFilter({ q: '' }); }}
               onEdit={() => openEdit(dossierEmp)} onSeparate={() => openSep(dossierEmp.empId)} onMaternity={() => openMat(dossierEmp.empId)}
               onReturn={() => returnToActive(dossierEmp)} onReinstate={() => askReinstate(dossierEmp)} />
@@ -1720,7 +2070,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
               <div className="relative">
                 <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input value={filters.q} onChange={e => setFilter({ q: e.target.value })} aria-label="Employee ID, punch card, name or mobile lookup"
-                  placeholder="Type an Employee ID for an instant profile — or search by punch card / name / mobile"
+                  placeholder={vis.mobile ? 'Type an Employee ID for an instant profile — or search by punch card / name / mobile' : 'Type an Employee ID for an instant profile — or search by punch card / name'}
                   className={`${INPUT} !py-2.5 pl-9 text-sm`} />
               </div>
               <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
@@ -1765,11 +2115,11 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                     {colMenuOpen && (
                       <div className="mp-skin absolute right-0 z-30 mt-2 w-64 rounded-xl border border-slate-700/60 bg-[#131c2e] p-3 shadow-2xl">
                         <div className="mb-2 flex items-center justify-between text-[11px] font-bold">
-                          <button type="button" onClick={() => setCols(EXPORT_COLS.map(c => c.id))} className="text-emerald-300 hover:underline">Select All</button>
+                          <button type="button" onClick={() => setCols(availableCols.map(c => c.id))} className="text-emerald-300 hover:underline">Select All</button>
                           <button type="button" onClick={() => setCols(DEFAULT_EXPORT_COLS)} className="text-slate-400 hover:underline">Reset Default</button>
                         </div>
                         <div className="max-h-64 space-y-0.5 overflow-y-auto">
-                          {EXPORT_COLS.map(c => (
+                          {availableCols.map(c => (
                             <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-slate-200 hover:bg-[#1e293b]">
                               <input type="checkbox" checked={exportCols.includes(c.id)} onChange={() => toggleCol(c.id)} className="h-3.5 w-3.5 accent-emerald-500" />
                               {c.label}
@@ -1792,14 +2142,24 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                 <thead className="mp-thead bg-[#1e293b]">
                   <tr>
                     <th className={TH}>ID</th><th className={TH}>Punch Card</th><th className={TH}>Name</th><th className={TH}>Designation</th><th className={TH}>Department</th>
-                    <th className={TH}>Section</th><th className={TH}>Grade</th><th className={TH}>Line</th><th className={TH}>Gender</th><th className={TH}>Mobile</th>
-                    <th className={TH}>Emergency Phone</th><th className={TH}>Blood</th><th className={TH}>Joining Date</th><th className={TH}>Service Year</th>
+                    <th className={TH}>Category</th><th className={TH}>Section</th><th className={TH}>Grade</th><th className={TH}>Line</th><th className={TH}>Gender</th>
+                    {vis.mobile && <th className={TH}>Mobile</th>}
+                    {vis.emergencyPhone && <th className={TH}>Emergency Phone</th>}
+                    {vis.bloodEducation && <th className={TH}>Blood</th>}
+                    {vis.currentSalary && <th className={TH}>Current Salary</th>}
+                    {vis.nid && <th className={TH}>National ID</th>}
+                    {vis.tin && <th className={TH}>TIN</th>}
+                    {vis.bankAccount && <th className={TH}>Bank Account No</th>}
+                    {vis.mobileAccount && <th className={TH}>Mobile A/C No</th>}
+                    {vis.address && <th className={TH}>Present Address</th>}
+                    {vis.address && <th className={TH}>Permanent Address</th>}
+                    <th className={TH}>Joining Date</th><th className={TH}>Service Year</th>
                     <th className={TH}>Age</th><th className={TH}>Status</th>{editable && <th className={`${TH} text-right`}>Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {pageRows.length === 0 && (
-                    <tr><td colSpan={editable ? 17 : 16} className="px-4 py-12 text-center text-xs text-slate-400">
+                    <tr><td colSpan={dirColCount} className="px-4 py-12 text-center text-xs text-slate-400">
                       {employees.length === 0 ? 'No employee records yet.' : 'No employees match the current search and filters.'}
                     </td></tr>
                   )}
@@ -1810,13 +2170,21 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                       <td className={`${TD} font-semibold text-slate-100`}>{e.name}</td>
                       <td className={TD}>{e.designation || '—'}</td>
                       <td className={TD}><span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: DEPT_COLORS[e.department] }} />{e.department}</td>
+                      <td className={TD}>{e.category}</td>
                       <td className={TD}>{e.section || '—'}</td>
                       <td className={`${TD} font-semibold`}>{e.grade || '—'}</td>
                       <td className={TD}>{e.line || '—'}</td>
                       <td className={TD}><span style={{ color: e.gender === 'Female' ? FEMALE_COLOR : e.gender === 'Male' ? MALE_COLOR : undefined }}>{e.gender || '—'}</span></td>
-                      <td className={TD}>{e.mobile ? <span className="inline-flex items-center gap-1"><Phone size={11} className="text-slate-500" />{e.mobile}</span> : '—'}</td>
-                      <td className={TD}>{e.emergencyPhone || '—'}</td>
-                      <td className={TD}>{e.bloodGroup || '—'}</td>
+                      {vis.mobile && <td className={TD}>{e.mobile ? <span className="inline-flex items-center gap-1"><Phone size={11} className="text-slate-500" />{e.mobile}</span> : '—'}</td>}
+                      {vis.emergencyPhone && <td className={TD}>{e.emergencyPhone || '—'}</td>}
+                      {vis.bloodEducation && <td className={TD}>{e.bloodGroup || '—'}</td>}
+                      {vis.currentSalary && <td className={`${TD} tabular-nums`}>{salaryOf(e.currentSalary) === null ? '—' : fmtN(salaryOf(e.currentSalary) as number)}</td>}
+                      {vis.nid && <td className={TD}>{e.nid || '—'}</td>}
+                      {vis.tin && <td className={TD}>{e.tin || '—'}</td>}
+                      {vis.bankAccount && <td className={TD}>{e.bankAccount || '—'}</td>}
+                      {vis.mobileAccount && <td className={TD}>{e.mobileAccount || '—'}</td>}
+                      {vis.address && <td className={`${TD} max-w-[220px] truncate`} title={e.address}>{e.address || '—'}</td>}
+                      {vis.address && <td className={`${TD} max-w-[220px] truncate`} title={e.permanentAddress}>{e.permanentAddress || '—'}</td>}
                       <td className={TD}>{prettyDate(e.joiningDate)}</td>
                       <td className={`${TD} tabular-nums`}>{fmtService(serviceOf(e)) || '—'}</td>
                       <td className={`${TD} tabular-nums`}>{fmtAge(ageOf(e))}</td>
@@ -1848,6 +2216,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" disabled={!editable} onClick={() => openSep()} className={BTN_DANGER}><LogOut size={13} /> Record Separation</button>
+                <button type="button" disabled={!editable || regImp?.busy} onClick={() => pickRegisterFile('separation')} title={editable ? 'Excel / CSV with Employee ID No, Separation Type, Separation Date, Remarks' : 'Unlock to Edit to import'} className={BTN_ACCENT}><Upload size={13} /> Import Separation Excel/CSV</button>
+                <button type="button" onClick={() => downloadRegisterSample('separation')} className={BTN}><Download size={13} /> Download Sample</button>
                 <button type="button" onClick={() => exportSep('xlsx')} className={BTN_ACCENT}><FileSpreadsheet size={13} /> Excel</button>
                 <button type="button" onClick={() => exportSep('csv')} className={BTN}><Download size={13} /> CSV</button>
               </div>
@@ -1922,6 +2292,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" disabled={!editable} onClick={() => openMat()} className={BTN}><Baby size={13} /> Assign Maternity Leave</button>
+                <button type="button" disabled={!editable || regImp?.busy} onClick={() => pickRegisterFile('maternity')} title={editable ? 'Excel / CSV with Employee ID No, Maternity Start Date, Expected Return Date, Remarks' : 'Unlock to Edit to import'} className={BTN_ACCENT}><Upload size={13} /> Import Maternity Excel/CSV</button>
+                <button type="button" onClick={() => downloadRegisterSample('maternity')} className={BTN}><Download size={13} /> Download Sample</button>
                 <button type="button" onClick={() => exportMat('xlsx')} className={BTN_ACCENT}><FileSpreadsheet size={13} /> Excel</button>
                 <button type="button" onClick={() => exportMat('csv')} className={BTN}><Download size={13} /> CSV</button>
               </div>
@@ -2010,8 +2382,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                 <option value="">Select…</option><option value="Male">Male</option><option value="Female">Female</option>
               </select>
             </Field>
-            <Field label="Mobile"><input value={form.draft.mobile} inputMode="tel" onChange={e => patchDraft({ mobile: e.target.value })} className={INPUT} placeholder="01XXXXXXXXX" /></Field>
-            <Field label="Emergency Phone"><input value={form.draft.emergencyPhone} inputMode="tel" onChange={e => patchDraft({ emergencyPhone: e.target.value })} className={INPUT} placeholder="01XXXXXXXXX" /></Field>
+            {vis.mobile && <Field label="Mobile"><input value={form.draft.mobile} inputMode="tel" onChange={e => patchDraft({ mobile: e.target.value })} className={INPUT} placeholder="01XXXXXXXXX" /></Field>}
+            {vis.emergencyPhone && <Field label="Emergency Phone"><input value={form.draft.emergencyPhone} inputMode="tel" onChange={e => patchDraft({ emergencyPhone: e.target.value })} className={INPUT} placeholder="01XXXXXXXXX" /></Field>}
             <Field label="Punch Card"><input value={form.draft.punchCard} onChange={e => patchDraft({ punchCard: e.target.value })} className={INPUT} /></Field>
             <Field label="Grade" hint="e.g. W-1 … W-4 (workers), E-1 … E-4 (staff)"><input value={form.draft.grade} list="tmd-grade-list" onChange={e => patchDraft({ grade: e.target.value })} className={INPUT} />
               <datalist id="tmd-grade-list">{['W-1', 'W-2', 'W-3', 'W-4', 'E-1', 'E-2', 'E-3', 'E-4'].map(g => <option key={g} value={g} />)}</datalist>
@@ -2019,12 +2391,12 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
             <Field label="Line"><input value={form.draft.line} onChange={e => patchDraft({ line: e.target.value })} className={INPUT} /></Field>
             <Field label="Section"><input value={form.draft.section} onChange={e => patchDraft({ section: e.target.value })} className={INPUT} /></Field>
             <Field label="SubSection"><input value={form.draft.subSection} onChange={e => patchDraft({ subSection: e.target.value })} className={INPUT} /></Field>
-            <Field label="Blood Group">
+            {vis.bloodEducation && <Field label="Blood Group">
               <select value={form.draft.bloodGroup} onChange={e => patchDraft({ bloodGroup: e.target.value })} className={INPUT}>
                 <option value="">Unknown</option>{['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map(b => <option key={b} value={b}>{b}</option>)}
               </select>
-            </Field>
-            <Field label="Education"><input value={form.draft.education} onChange={e => patchDraft({ education: e.target.value })} className={INPUT} /></Field>
+            </Field>}
+            {vis.bloodEducation && <Field label="Education"><input value={form.draft.education} onChange={e => patchDraft({ education: e.target.value })} className={INPUT} /></Field>}
             <Field label="Confirmation Date"><input type="date" value={form.draft.confirmationDate} onChange={e => patchDraft({ confirmationDate: e.target.value })} className={`${INPUT} ${isDark ? '[color-scheme:dark]' : ''}`} /></Field>
             <Field label="Joining Date *"><input type="date" value={form.draft.joiningDate} onChange={e => patchDraft({ joiningDate: e.target.value })} className={`${INPUT} ${isDark ? '[color-scheme:dark]' : ''}`} /></Field>
             <Field label="Date of Birth"><input type="date" value={form.draft.dob} onChange={e => patchDraft({ dob: e.target.value })} className={`${INPUT} ${isDark ? '[color-scheme:dark]' : ''}`} /></Field>
@@ -2144,7 +2516,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                 </div>
                 {(p.stats.duplicates > 0 || p.stats.noGender > 0 || p.stats.badDates > 0) && (
                   <ul className="space-y-0.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-200">
-                    {p.stats.duplicates > 0 && <li>• {fmtN(p.stats.duplicates)} duplicate Employee ID row(s) in the file — the last occurrence wins.</li>}
+                    {p.stats.duplicates > 0 && <li>• {fmtN(p.stats.duplicates)} duplicate Employee ID row(s) in the file — merged into one employee (the last occurrence wins); no duplicate records are created.</li>}
                     {p.stats.noGender > 0 && <li>• {fmtN(p.stats.noGender)} row(s) have no recognisable gender (left blank — they will not count in Male / Female splits).</li>}
                     {p.stats.badDates > 0 && <li>• {fmtN(p.stats.badDates)} date value(s) could not be read and were skipped.</li>}
                   </ul>
@@ -2153,13 +2525,13 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                   <p className={LABEL}>Detected columns</p>
                   <div className="flex flex-wrap gap-1.5">
                     {p.mapped.map(m => <span key={m.field} className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-200">{m.header} → {FIELD_LABEL[m.field]}</span>)}
-                    {p.unmapped.map(u => <span key={u} className="rounded-full border border-slate-700/60 px-2 py-0.5 text-[10.5px] text-slate-500" title="Not recognised — ignored">{u} (ignored)</span>)}
-                    {p.excluded.map((u, i) => <span key={`${u}-${i}`} className="rounded-full border border-rose-400/30 bg-rose-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-rose-300" title="Identity / pay / banking or garbled column — never imported">{u} (excluded)</span>)}
+                    {p.unmapped.map(u => <span key={u} className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-sky-300" title="Not a core field — stored per employee as an additional HRMS field">{u} (extra)</span>)}
+                    {p.excluded.map((u, i) => <span key={`${u}-${i}`} className="rounded-full border border-rose-400/30 bg-rose-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-rose-300" title="Garbled Bijoy-Bangla header — skipped">{u} (skipped)</span>)}
                   </div>
                   {p.unmapped.length > 0 && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <button type="button" disabled={imp.aiBusy} onClick={() => void runAiMatch()} className={BTN_ACCENT}><Sparkles size={13} className={imp.aiBusy ? 'animate-pulse' : ''} /> {imp.aiBusy ? 'Matching…' : 'Smart AI Column Match'}</button>
-                      <span className="text-[10.5px] text-slate-500">Sends only the header row + 2 sample rows (identity / pay columns blanked) to the AI to place the ignored columns.</span>
+                      <span className="text-[10.5px] text-slate-500">Extra columns are kept as additional fields. To place one of them in a core field instead, send only the header row + 2 sample rows (identity / pay / address columns blanked) to the AI.</span>
                     </div>
                   )}
                   {imp.aiNote && <p className="mt-2 text-[11px] font-semibold text-emerald-300">{imp.aiNote}</p>}
@@ -2191,7 +2563,61 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                     </ul>
                   </div>
                 )}
-                <p className="text-[10.5px] text-slate-500">Import adds new IDs and updates existing ones with the values present in the file (blank cells never erase stored data). {autoSave ? 'Auto-Save is ON — changes are stored automatically.' : 'Auto-Save is OFF — press Save Data afterwards.'}</p>
+                <p className="text-[10.5px] text-slate-500">Employees are matched by Employee ID (trimmed, upper-case): existing ones are updated with the values present in the file (blank cells never erase stored data), unknown IDs are added — nothing is duplicated. Maternity Leave / Separated status is preserved. {autoSave ? 'Auto-Save is ON — changes are stored automatically.' : 'Auto-Save is OFF — press Save Data afterwards.'}</p>
+              </div>
+            );
+          })()}
+        </Modal>
+      )}
+
+      {/* MATERNITY / SEPARATION REGISTER IMPORT MODAL */}
+      {regImp && (
+        <Modal title={regImp.preview?.kind === 'maternity' ? 'Maternity Leave Excel / CSV Import' : regImp.preview?.kind === 'separation' ? 'Separation Register Excel / CSV Import' : 'Register Import'} icon={FileSpreadsheet} wide onClose={() => setRegImp(null)}
+          footer={<>
+            <button type="button" onClick={() => setRegImp(null)} className={BTN}>Cancel</button>
+            <button type="button" onClick={applyRegisterImport} disabled={!regImp.preview || regImp.preview.rows.length === 0} className={BTN_PRIMARY}>
+              <Upload size={13} /> {regImp.preview ? `Import ${fmtN(regImp.preview.rows.length)} record(s)` : 'Import'}
+            </button>
+          </>}>
+          {regImp.busy && <p className="flex items-center gap-2 text-xs font-semibold text-emerald-300"><RefreshCw size={13} className="animate-spin" /> Reading file…</p>}
+          {regImp.error && <p role="alert" className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300">{regImp.error}</p>}
+          {regImp.preview && (() => {
+            const p = regImp.preview;
+            return (
+              <div className="space-y-4">
+                <p className="text-xs text-slate-400">File: <b className="text-slate-100">{p.fileName}</b> — each row is linked to the employee master by Employee ID.</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {([['Ready to import', p.rows.length, '#10b981'], ['Invalid', p.invalid.length, '#f43f5e'], ['No register data (ignored)', p.skipped, '#94a3b8'], ['Duplicate IDs merged', p.duplicates, '#f59e0b']] as [string, number, string][]).map(([l, v, c]) => (
+                    <div key={l} className="rounded-xl border border-slate-700/60 bg-[#0f172a] px-3 py-2"><p className={LABEL}>{l}</p><p className="text-xl font-extrabold tabular-nums" style={{ color: c }}>{fmtN(v)}</p></div>
+                  ))}
+                </div>
+                {p.rows.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-slate-700/60">
+                    <table className="w-full border-separate border-spacing-0 text-xs">
+                      <thead className="mp-thead bg-[#1e293b]"><tr><th className={TH}>Row</th><th className={TH}>ID</th><th className={TH}>Name</th><th className={TH}>Department</th><th className={TH}>Joining Date</th><th className={TH}>{p.kind === 'maternity' ? 'Leave' : 'Separation'}</th></tr></thead>
+                      <tbody>
+                        {p.rows.slice(0, 12).map(r => (
+                          <tr key={`${r.rowNo}-${r.next.empId}`}>
+                            <td className={`${TD} tabular-nums`}>{r.rowNo}</td>
+                            <td className={`${TD} font-bold text-emerald-300`}>{r.next.empId}</td><td className={TD}>{r.next.name}</td><td className={TD}>{r.next.department}</td>
+                            <td className={TD}>{prettyDate(r.next.joiningDate)}</td><td className={TD}>{r.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {p.rows.length > 12 && <p className="border-t border-slate-700/40 px-3 py-1.5 text-[10.5px] text-slate-500">…and {fmtN(p.rows.length - 12)} more row(s).</p>}
+                  </div>
+                )}
+                {p.invalid.length > 0 && (
+                  <div>
+                    <p className={LABEL}>Skipped rows</p>
+                    <ul className="max-h-24 space-y-0.5 overflow-y-auto text-[11px] text-rose-300">
+                      {p.invalid.slice(0, 20).map(i => <li key={i.rowNo}>Row {i.rowNo}: {i.reason}</li>)}
+                      {p.invalid.length > 20 && <li>…and {p.invalid.length - 20} more.</li>}
+                    </ul>
+                  </div>
+                )}
+                <p className="text-[10.5px] text-slate-500">{autoSave ? 'Auto-Save is ON — changes are stored automatically.' : 'Auto-Save is OFF — press Save Data afterwards.'} Service Year is recalculated for every imported employee.</p>
               </div>
             );
           })()}

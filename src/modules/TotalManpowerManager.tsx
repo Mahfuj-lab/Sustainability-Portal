@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import {
   Activity, AlertTriangle, ArrowDownToLine, Briefcase, CalendarDays, CheckCircle2, Cog, FileSpreadsheet,
-  HeartPulse, Layers, Lock, Plus, Printer, RefreshCw, Save, Target, Trash2, Unlock, Upload, UserCheck, UserX, Users,
+  HeartPulse, Layers, Lock, Plus, Printer, RefreshCw, Save, Sparkles, Target, Trash2, Unlock, Upload, UserCheck, UserX, Users,
 } from 'lucide-react';
 
 // ---------- Types ----------
@@ -161,6 +161,13 @@ const LINE_SUB_COLS: { key: LineSubKey; label: string; head: string; input: bool
 const LINE_COLS: { cat: Cat | null; key: string; input: boolean }[] = [
   ...CATS.flatMap(c => LINE_SUB_COLS.map(s => ({ cat: c.id as Cat | null, key: s.key as string, input: s.input }))),
   { cat: null, key: 'machines', input: true },
+];
+type LineGroupView = 'g1' | 'g2' | 'all';
+// Two-group views are narrow enough to sit on screen without horizontal scrolling; the full matrix keeps the wide table.
+const LINE_GROUP_VIEWS: { id: LineGroupView; label: string; cats: Cat[] }[] = [
+  { id: 'g1', label: '1. Operator & Asst. Operator', cats: ['operator', 'asstOperator'] },
+  { id: 'g2', label: '2. Line Ironman / Pressingman & Inputman', cats: ['ironman', 'inputman'] },
+  { id: 'all', label: 'All 4 Groups (Full Matrix)', cats: ['operator', 'asstOperator', 'ironman', 'inputman'] },
 ];
 const CAT_TO_SUMMARY: Record<Cat, string> = {
   operator: 'sew_operator', asstOperator: 'sew_asst_operator', ironman: 'sew_line_ironman', inputman: 'sew_inputman',
@@ -432,7 +439,7 @@ const catOf = (cell: unknown): Cat | null => {
   if (/asst|assistant|helper/.test(s)) return 'asstOperator';
   if (/iron|press/.test(s)) return 'ironman';
   if (/input/.test(s)) return 'inputman';
-  if (/operator/.test(s)) return 'operator';
+  if (/operator|\bopr?\b/.test(s)) return 'operator';
   return null;
 };
 const SECTION_FULL: [SectionId, RegExp][] = [
@@ -446,24 +453,66 @@ const SECTION_PREFIX: [SectionId, RegExp][] = [
   ['SEWING', /^sewing\b/], ['CUTTING', /^cutting\b/], ['FINISHING', /^finishing\b/], ['QUALITY', /^(quality|qa|qc)\b/], ['HR_OTHERS', /^hr( and)? others\b/],
 ];
 const sectionOf = (s: string): SectionId | null => SECTION_FULL.find(([, rx]) => rx.test(s))?.[0] || null;
-const workstationStarts = (rows: unknown[][], headerRow: number): Partial<Record<Cat, number>> => {
-  const starts: Partial<Record<Cat, number>> = {};
-  const CAT_ORDER: Cat[] = ['operator', 'asstOperator', 'ironman', 'inputman'];
-  let catIdx = 0;
-  for (let r = headerRow; r >= Math.max(0, headerRow - 4); r -= 1) {
-    const row = (rows[r] || []) ?? [];
-    for (let c = 0; c < row.length; c++) {
-      const cellVal = row[c];
-      const s = norm(cellVal);
-      if (s === 'budget' && catIdx < CAT_ORDER.length) {
-        starts[CAT_ORDER[catIdx]] = c;
-        catIdx++;
-      }
-    }
+const LINE_METRICS: LineMetric[] = ['budget', 'onRoll', 'present', 'gatePass'];
+const CAT_ORDER: Cat[] = ['operator', 'asstOperator', 'ironman', 'inputman'];
+type GroupCols = Partial<Record<Cat, Partial<Record<LineMetric, number>>>>;
+/**
+ * Locates the Budget / On Roll / Present / Gate Pass columns of every workstation group (OPERATOR, Asst OP, LINE IRONMAN/PRESSINGMAN, INPUTMAN).
+ * Group labels sit in the rows above the metric header (often merged); a group spans from its label to the next label, and inside that span each metric
+ * is taken from the header row itself — so shifted, spaced or re-ordered columns still land in the right group. Without labels the Budget columns are
+ * read left-to-right as Operator, Asst. Operator, Ironman, Inputman. Hard-coded template columns are only a last resort.
+ */
+const workstationGroups = (rows: unknown[][], headerRow: number): GroupCols => {
+  const header = (rows[headerRow] || []) as unknown[];
+  const labels: { col: number; cat: Cat }[] = [];
+  for (let r = headerRow - 1; r >= Math.max(0, headerRow - 4); r -= 1) {
+    ((rows[r] || []) as unknown[]).forEach((value, col) => {
+      const cat = catOf(value);
+      // Group labels are short ("OPERATOR", "Asst OP", "LINE IRONMAN/PRESSINGMAN"); long cells are sheet titles.
+      if (cat && !metricOf(value) && norm(value).length <= 32 && !labels.some(l => l.col === col)) labels.push({ col, cat });
+    });
   }
+  // Header cells such as "Operator Budget" carry their own group label.
+  header.forEach((value, col) => { const cat = catOf(value); if (cat && metricOf(value) && !labels.some(l => l.col === col)) labels.push({ col, cat }); });
+  const budgetCols = header.map((v, c) => (metricOf(v) === 'budget' ? c : -1)).filter(c => c >= 0);
+  let starts: { col: number; cat: Cat }[] = [];
+  const distinctCats = new Set(labels.map(l => l.cat));
+  if (distinctCats.size >= 2) {
+    // First label per category wins when a group label is repeated over several rows / merged cells.
+    const seen = new Set<Cat>();
+    starts = labels.sort((a, b) => a.col - b.col).filter(l => (seen.has(l.cat) ? false : (seen.add(l.cat), true)));
+  } else if (budgetCols.length >= 2) {
+    starts = budgetCols.slice(0, CAT_ORDER.length).map((col, i) => ({ col, cat: CAT_ORDER[i] }));
+  }
+  const out: GroupCols = {};
+  // Pass 1: where does each group's metric block begin? Pass 2: read the metric columns between consecutive block starts.
+  const used = new Set<number>();
+  const blocks = starts.map((s, i) => {
+    const nextLabel = starts[i + 1]?.col ?? Number.MAX_SAFE_INTEGER;
+    let from = s.col;
+    const right = budgetCols.find(b => b >= s.col && b < nextLabel && !used.has(b));
+    if (right !== undefined) from = right;
+    else {
+      // The label is centred over its block, i.e. it sits to the right of the first Budget column.
+      const left = budgetCols.filter(b => b < s.col && !used.has(b)).pop();
+      if (left !== undefined) from = left;
+    }
+    used.add(from);
+    return { cat: s.cat, from };
+  }).sort((a, b) => a.from - b.from);
+  blocks.forEach((blk, i) => {
+    const to = Math.min(blocks[i + 1]?.from ?? header.length, header.length);
+    const cols: Partial<Record<LineMetric, number>> = {};
+    for (let c = blk.from; c < to; c += 1) {
+      const m = metricOf(header[c]);
+      if (m && (LINE_METRICS as string[]).includes(m) && cols[m as LineMetric] === undefined) cols[m as LineMetric] = c;
+    }
+    if (Object.keys(cols).length) out[blk.cat] = cols;
+  });
+  if (Object.keys(out).length) return out;
   const defaults: Record<Cat, number> = { operator: 2, asstOperator: 12, ironman: 23, inputman: 32 };
-  Object.assign(starts, defaults);
-  return starts;
+  CAT_ORDER.forEach(cat => { out[cat] = Object.fromEntries(LINE_METRICS.map((m, i) => [m, defaults[cat] + i] as [LineMetric, number])) as Partial<Record<LineMetric, number>>; });
+  return out;
 };
 const matchDesignation = (section: SectionId | null, label: string): RowDef | null => {
   const s = norm(label);
@@ -485,7 +534,7 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     const metrics = header.map(metricOf);
     if (metrics.filter(Boolean).length < 2) { r += 1; continue; }
     const above = (rows[r - 1] || []) as unknown[];
-    const groupStarts = workstationStarts(rows, r);
+    const groups = workstationGroups(rows, r);
     const hasWorkstationGroups = rows.slice(Math.max(0, r - 4), r + 1)
       .some(row => row.filter(value => catOf(value)).length >= 2);
     const cats: (Cat | null)[] = [];
@@ -524,10 +573,10 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
         const metricColumnCount = metrics.filter(m => m && m !== 'machines').length;
         if (runningMachineTotal !== undefined && entry.machines === undefined) entry.machines = Math.round(num(runningMachineTotal));
         if (hasWorkstationGroups) {
-          (Object.entries(groupStarts) as [Cat, number][]).forEach(([cat, start]) => {
+          (Object.entries(groups) as [Cat, Partial<Record<LineMetric, number>>][]).forEach(([cat, cols]) => {
             const cell = { ...(entry.cats[cat] || {}) };
-            (['budget', 'onRoll', 'present', 'gatePass'] as LineMetric[]).forEach((metric, offset) => {
-              const value = row[start + offset];
+            (Object.entries(cols) as [LineMetric, number][]).forEach(([metric, col]) => {
+              const value = row[col];
               if (isNumeric(value)) cell[metric] = Math.round(num(value));
             });
             if (Object.keys(cell).length) entry.cats[cat] = cell;
@@ -563,6 +612,61 @@ const parseSheetRows = (rows: unknown[][], result: ParseResult) => {
     }
     r = i;
   }
+};
+const linesCovered = (result: ParseResult): number =>
+  CATS.filter(c => [...result.lines.values()].some(l => Object.keys(l.cats[c.id] || {}).length > 0)).length;
+/**
+ * "AI Smart Parse": when the column mapper cannot fill all four workstation groups (shifted columns / rows, unusual labels), the sheet is sent to
+ * /api/gemini-chat as [columnIndex, text] pairs (manpower numbers and line names only — no employee data) and the AI returns every line with its
+ * Operator / Asst. Operator / Line Ironman / Inputman [budget, onRoll, present, gatePass] numbers.
+ */
+const aiParseLineSheets = async (sheets: unknown[][][]): Promise<Map<string, ParsedLine>> => {
+  const lineCount = (rows: unknown[][]) => rows.filter(r => (r || []).slice(0, 5).some(v => /\b(line|ln)\s*-?\s*0*\d+\b/i.test(String(v ?? '')))).length;
+  const rows = [...sheets].sort((a, b) => lineCount(b) - lineCount(a))[0] || [];
+  if (!rows.length) throw new Error('The file has no rows to read.');
+  const text = rows.slice(0, 140).map((r, i) => {
+    const pairs = ((r || []) as unknown[]).map((v, c) => [c, String(v ?? '').trim().slice(0, 30)] as [number, string]).filter(([, s]) => s !== '').slice(0, 70);
+    return pairs.length ? `${i}: ${JSON.stringify(pairs)}` : '';
+  }).filter(Boolean).join('\n');
+  const prompt = [
+    'Read a garment-factory SEWING LINE-WISE manpower sheet. Each row is given as "rowIndex: [[columnIndex, cellText], ...]" (empty cells are omitted, so columns may be shifted or merged).',
+    'Four horizontal groups appear left to right: OPERATOR, Asst OP (assistant operator / helper), LINE IRONMAN / PRESSINGMAN, INPUTMAN. Each group has the columns Budget, On Roll, Present (as per HRMS) and Gate Pass; ignore Total Present, Absent, Leave and % columns.',
+    'Find the header rows, work out which columns belong to which group, and read one record per sewing line (Line-1, Line-2 …). Skip floor / unit sub-total, total and grand-total rows.',
+    'Reply with ONLY this JSON, no prose: {"lines":[{"line":"Line-1","floor":"Unit 01","machines":null,"operator":[budget,onRoll,present,gatePass],"asstOperator":[b,o,p,g],"ironman":[b,o,p,g],"inputman":[b,o,p,g]}]}',
+    'Use null for blank cells, numbers (not strings) otherwise. "floor" is the unit / floor the line belongs to (or null). "machines" is the total running machines of that line (or null).',
+    text,
+  ].join('\n');
+  const response = await fetch('/api/gemini-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task: 'parse_line_manpower', prompt, systemInstruction: 'You are a precise spreadsheet-extraction assistant. Output valid JSON only.' }),
+  });
+  const body = await response.json().catch(() => ({})) as { reply?: string; error?: string };
+  if (!response.ok) throw new Error(body.error || `AI request failed (${response.status}).`);
+  const json = /\{[\s\S]*\}/.exec(String(body.reply || ''));
+  if (!json) throw new Error('The AI service returned no data.');
+  let parsed: any;
+  try { parsed = JSON.parse(json[0]); } catch { throw new Error('The AI answer could not be read.'); }
+  const out = new Map<string, ParsedLine>();
+  (Array.isArray(parsed?.lines) ? parsed.lines : []).forEach((l: any) => {
+    const n = /(\d{1,3})/.exec(String(l?.line ?? ''));
+    if (!n) return;
+    const name = `Line-${Number(n[1])}`;
+    const entry: ParsedLine = { name, cats: {} };
+    const floor = /(unit|floor)\s*0*(\d{1,2})/i.exec(String(l?.floor ?? ''));
+    if (floor) entry.floor = `${/unit/i.test(floor[1]) ? 'Unit' : 'Floor'} ${pad(Number(floor[2]))}`;
+    if (l?.machines !== null && l?.machines !== undefined && isNumeric(l.machines)) entry.machines = Math.round(num(l.machines));
+    CATS.forEach(c => {
+      const arr = l?.[c.id];
+      if (!Array.isArray(arr)) return;
+      const cell: LineCell = {};
+      LINE_METRICS.forEach((m, i) => { if (arr[i] !== null && arr[i] !== undefined && isNumeric(arr[i])) cell[m] = Math.round(num(arr[i])); });
+      if (Object.keys(cell).length) entry.cats[c.id] = cell;
+    });
+    if (Object.keys(entry.cats).length) out.set(lineKey(name), entry);
+  });
+  if (!out.size) throw new Error('The AI service found no sewing lines in this sheet.');
+  return out;
 };
 const parseCsv = (text: string): string[][] => {
   const rows: string[][] = [];
@@ -978,6 +1082,12 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(todayISO);
   const [period, setPeriod] = useState<Period>('daily');
   const [entryView, setEntryView] = useState<EntryView>('summary');
+  const [lineGroupView, setLineGroupView] = useState<LineGroupView>('g1');
+  const visCatIds = (LINE_GROUP_VIEWS.find(v => v.id === lineGroupView) || LINE_GROUP_VIEWS[0]).cats;
+  const visCats = CATS.filter(c => visCatIds.includes(c.id));
+  // Columns on screen (paste targets follow what the user sees, never the hidden groups).
+  const visCols = LINE_COLS.filter(col => col.cat === null || visCatIds.includes(col.cat));
+  const compactLines = lineGroupView !== 'all';
   const [doc, setDoc] = useState<DayDoc>(() => emptyDoc(unit, todayISO()));
   const [loading, setLoading] = useState(true);
   const [localEditing, setLocalEditing] = useState(false);
@@ -993,6 +1103,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const aiForceRef = useRef(false);
   const docRef = useRef<DayDoc>(doc);
   const dirtyRef = useRef(false);
   const versionRef = useRef(0);
@@ -1210,7 +1321,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
         const line = lines[rowIdx + r];
         if (!line) return;
         cells.forEach((raw, c) => {
-          const col = LINE_COLS[colIdx + c];
+          const col = visCols[colIdx + c];
           if (!col || !col.input) return;
           const v = parseCell(raw);
           if (v === undefined) return;
@@ -1247,10 +1358,32 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
           XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], { header: 1, raw: false, defval: '' }));
       }
       sheets.forEach(sheet => parseSheetRows(sheet, result));
+      // AI Smart Parse fallback: the mapper left a workstation group empty (or found nothing at all), or the user asked for it explicitly.
+      let aiNote = '';
+      const forceAi = aiForceRef.current;
+      aiForceRef.current = false;
+      const incomplete = forceAi || (result.lines.size > 0 ? linesCovered(result) < CATS.length : !Object.keys(result.summary).length);
+      if (incomplete) {
+        setNotice({ tone: 'warn', text: forceAi ? 'Running AI Smart Parse…' : 'Some groups were not recognised by the column mapper — running AI Smart Parse…' });
+        try {
+          const ai = await aiParseLineSheets(sheets);
+          ai.forEach((p, key) => {
+            const cur = result.lines.get(key);
+            if (!cur) { result.lines.set(key, p); return; }
+            if (p.floor && !cur.floor) cur.floor = p.floor;
+            if (p.machines !== undefined && cur.machines === undefined) cur.machines = p.machines;
+            // Forced runs trust the AI for every group; automatic runs only fill the groups the mapper missed.
+            CATS.forEach(c => { if (p.cats[c.id] && (forceAi || !Object.keys(cur.cats[c.id] || {}).length)) cur.cats[c.id] = p.cats[c.id]; });
+          });
+          aiNote = ` AI Smart Parse mapped ${ai.size} line(s) across ${linesCovered(result)} of ${CATS.length} groups.`;
+        } catch (error) {
+          aiNote = ` AI Smart Parse could not help: ${errMsg(error)}`;
+        }
+      }
       const s = Object.keys(result.summary).length;
       const l = result.lines.size;
       if (!s && !l) {
-        setNotice({ tone: 'warn', text: `No recognisable manpower table found in "${file.name}". The sheet needs a header row with Budget / On Roll / Present columns and designation or Line-N labels.` });
+        setNotice({ tone: 'warn', text: `No recognisable manpower table found in "${file.name}". The sheet needs a header row with Budget / On Roll / Present columns and designation or Line-N labels.${aiNote}` });
         return;
       }
       mutate(d => {
@@ -1272,7 +1405,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
         });
         return { ...d, summary, lines, machineTotal: result.machineTotal, source: 'hrms-excel' };
       });
-      setNotice({ tone: 'ok', text: `Extracted ${s} designation row(s) and ${l} sewing line(s) from "${file.name}" in browser memory. Only the numbers were kept — the file itself was not uploaded or stored.` });
+      setNotice({ tone: 'ok', text: `Extracted ${s} designation row(s) and ${l} sewing line(s) from "${file.name}" in browser memory. Only the numbers were kept — the file itself was not uploaded or stored.${aiNote}` });
     } catch (error) {
       setNotice({ tone: 'error', text: `Could not read "${file.name}": ${errMsg(error)}` });
     } finally {
@@ -1374,8 +1507,8 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
     aoa.push(['GRAND TOTAL', '', ...SUMMARY_COLS.map(c => round2(colValue(table.grand, c.key)))]);
     return aoa;
   };
-  const lineValues = (cats: Partial<Record<Cat, LineCell>>, machines: number) => [
-    ...CATS.flatMap(c => { const k = lineCellCalc(cats[c.id]); return [k.budget, k.onRoll, k.present, k.gatePass, k.total, k.absent, round2(k.pctAbs)]; }),
+  const lineValues = (cats: Partial<Record<Cat, LineCell>>, machines: number, list: typeof CATS = CATS) => [
+    ...list.flatMap(c => { const k = lineCellCalc(cats[c.id]); return [k.budget, k.onRoll, k.present, k.gatePass, k.total, k.absent, round2(k.pctAbs)]; }),
     machines,
   ];
   const linesAoa = (): (string | number)[][] => {
@@ -1549,17 +1682,28 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
               <option value="summary">Section &amp; Designation Wise Summary Entry</option>
               <option value="lines">Sewing Line-Wise Manpower Entry</option>
             </select>
+            {entryView === 'lines' && (
+              <select aria-label="Sewing line-wise group view" value={lineGroupView} onChange={e => setLineGroupView(e.target.value as LineGroupView)}
+                className="rounded-xl border border-violet-400/30 bg-[#0f172a] px-3 py-2 text-xs font-bold text-slate-100 outline-none focus:ring-2 focus:ring-violet-400/40">
+                {LINE_GROUP_VIEWS.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+              </select>
+            )}
             <span className="text-[11px] text-slate-400">Entry date: <b className="text-slate-200">{prettyDate(doc.date)}</b></span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input ref={fileRef} type="file" accept=".xls,.xlsx,.csv,.pdf,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" className="hidden" onChange={e => void onExcelPicked(e)} />
-            <button type="button" disabled={!editable || importing} onClick={() => fileRef.current?.click()}
+            <button type="button" disabled={!editable || importing} onClick={() => { aiForceRef.current = false; fileRef.current?.click(); }}
               title={editable ? 'Numbers are read in browser memory; the file is never stored' : 'Click Edit to enable extraction'}
               className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-40">
               <Upload size={13} /> {importing ? 'Extracting…' : '📤 Extract HRMS XLS / XLSX / CSV / PDF'}
             </button>
             {entryView === 'lines' && editable && (
               <>
+                <button type="button" disabled={importing} onClick={() => { aiForceRef.current = true; fileRef.current?.click(); }}
+                  title="Upload the sewing line sheet and let AI map shifted columns / rows into all 4 groups (only line names and manpower numbers are sent)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-500/10 px-3 py-2 text-xs font-bold text-violet-100 hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-40">
+                  <Sparkles size={13} /> {importing ? 'Parsing…' : 'AI Smart Parse'}
+                </button>
                 <button type="button" onClick={addLine} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/30 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/10"><Plus size={13} /> Add Line</button>
                 <button type="button" onClick={addFloor} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/30 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/10"><Plus size={13} /> Add Line / Floor</button>
                 <button type="button" onClick={pushLinesToSummary} title="Copy line totals into Sewing Operator / Asst. Operator / Line Ironman / Inputman"
@@ -1631,15 +1775,15 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                 <tr className="bg-emerald-500/10">
                   <th rowSpan={2} className={`${thCls} sticky left-0 z-20 w-[76px] min-w-[76px] max-w-[76px] bg-slate-900 text-left`}>Floor</th>
                   <th rowSpan={2} className={`${thCls} sticky left-[76px] z-20 min-w-[76px] bg-slate-900 text-left`}>Line</th>
-                  {CATS.map(c => (
+                  {visCats.map(c => (
                     <th key={c.id} colSpan={LINE_SUB_COLS.length} className={`${thCls} border-l border-slate-700/60 text-center`} style={{ color: c.color }}>{c.label}</th>
                   ))}
-                  <th rowSpan={2} className={`${thBase} px-2 min-w-[64px] border-l border-slate-700/60 text-right`}>Total Running Machine</th>
+                  <th rowSpan={2} className={`${thBase} ${compactLines ? 'px-1' : 'px-2 min-w-[64px]'} border-l border-slate-700/60 text-right`}>Total Running Machine</th>
                   {editable && <th rowSpan={2} className={thCls} />}
                 </tr>
                 <tr className="bg-emerald-500/[0.06]">
-                  {CATS.map(c => LINE_SUB_COLS.map((s, si) => (
-                    <th key={`${c.id}-${s.key}`} title={s.label} className={`${thNumCls} text-right ${si === 0 ? 'border-l border-slate-700/60' : ''} ${s.input ? '' : 'text-cyan-200'}`}>{s.head}</th>
+                  {visCats.map(c => LINE_SUB_COLS.map((s, si) => (
+                    <th key={`${c.id}-${s.key}`} title={s.label} className={`${compactLines ? `${thBase} px-1` : thNumCls} text-right ${si === 0 ? 'border-l border-slate-700/60' : ''} ${s.input ? '' : 'text-cyan-200'}`}>{s.head}</th>
                   )))}
                 </tr>
               </thead>
@@ -1661,7 +1805,7 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                               className="w-full min-w-0 rounded-md border border-emerald-500/30 bg-[#0f172a] px-1 py-1 text-xs font-bold text-slate-100 outline-none" />
                               : <span className="text-slate-100">{line.name}</span>}
                           </td>
-                          {CATS.map((c, catIdx) => {
+                          {visCats.map((c, catIdx) => {
                             const cell = line.cats[c.id] || {};
                             const k = lineCellCalc(cell);
                             return LINE_SUB_COLS.map((s, si) => {
@@ -1669,19 +1813,19 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                               const border = si === 0 ? 'border-l border-slate-700/60' : '';
                               if (s.input) {
                                 return (
-                                  <td key={`${c.id}-${s.key}`} className={`min-w-[56px] border-b border-slate-700/40 px-2 py-1 text-right ${border}`}>
+                                  <td key={`${c.id}-${s.key}`} className={`${compactLines ? 'min-w-0 px-1' : 'min-w-[56px] px-2'} border-b border-slate-700/40 py-1 text-right ${border}`}>
                                     <NumInput label={`${line.name} ${c.label} ${s.label}`} value={cell[s.key as LineMetric]} editable={editable}
                                       onChange={v => setLineCell(line.id, c.id, s.key as LineMetric, v)} onPaste={handleLinePaste(index, colIdx)} />
                                   </td>
                                 );
                               }
                               const val = s.key === 'total' ? fmtN(k.total) : s.key === 'absent' ? fmtN(k.absent) : `${k.pctAbs.toFixed(2)}%`;
-                              return <td key={`${c.id}-${s.key}`} className={`border-b border-slate-700/40 ${autoTd} ${border} ${s.key === 'pctAbs' && k.pctAbs > 5 ? 'text-rose-300' : ''}`}>{val}</td>;
+                              return <td key={`${c.id}-${s.key}`} className={`border-b border-slate-700/40 ${autoTd} ${compactLines ? '!px-1' : ''} ${border} ${s.key === 'pctAbs' && k.pctAbs > 5 ? 'text-rose-300' : ''}`}>{val}</td>;
                             });
                           })}
-                          <td className="min-w-[64px] border-b border-l border-slate-700/60 px-2 py-1 text-right">
+                          <td className={`${compactLines ? 'min-w-0 px-1' : 'min-w-[64px] px-2'} border-b border-l border-slate-700/60 py-1 text-right`}>
                             <NumInput label={`${line.name} running machines`} value={line.machines} editable={editable}
-                              onChange={v => setMachines(line.id, v)} onPaste={handleLinePaste(index, LINE_COLS.length - 1)} />
+                              onChange={v => setMachines(line.id, v)} onPaste={handleLinePaste(index, visCols.length - 1)} />
                           </td>
                           {editable && (
                             <td className="border-b border-slate-700/40 px-1 text-center">
@@ -1693,9 +1837,9 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                       <tr className="mp-hl-violet bg-violet-500/10 font-bold text-violet-100">
                         <td className="sticky left-0 z-10 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2" colSpan={1}>{group.floor || '—'}</td>
                         <td className="sticky left-[76px] z-10 min-w-[76px] px-2 py-2">Sub-Total</td>
-                        {lineValues(fCats, fMachines).map((v, i) => (
-                          <td key={i} className={`${tdCls} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
-                            {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
+                        {lineValues(fCats, fMachines, visCats).map((v, i) => (
+                          <td key={i} className={`${tdCls} ${compactLines ? '!px-1' : ''} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
+                            {i < visCols.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
                           </td>
                         ))}
                         {editable && <td />}
@@ -1705,14 +1849,14 @@ const TotalManpowerManager: React.FC<TotalManpowerManagerProps> = ({
                 })}
                 {(() => {
                   const tCats = Object.fromEntries(CATS.map(c => [c.id, sumLineCells(doc.lines.map(l => l.cats[c.id]))])) as Partial<Record<Cat, LineCell>>;
-                  const vals = lineValues(tCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0));
+                  const vals = lineValues(tCats, doc.machineTotal ?? doc.lines.reduce((a, l) => a + num(l.machines), 0), visCats);
                   return (
                     <tr className={HL_ROW.grand}>
                       <td className="sticky left-0 z-10 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2">ALL</td>
                       <td className="sticky left-[76px] z-10 min-w-[76px] px-2 py-2">GRAND TOTAL</td>
                       {vals.map((v, i) => (
-                        <td key={i} className={`${tdCls} py-2 ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
-                          {i < LINE_COLS.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
+                        <td key={i} className={`${tdCls} py-2 ${compactLines ? '!px-1' : ''} ${i % LINE_SUB_COLS.length === 0 ? 'border-l border-slate-700/60' : ''}`}>
+                          {i < visCols.length - 1 && i % LINE_SUB_COLS.length === LINE_SUB_COLS.length - 1 ? `${Number(v).toFixed(2)}%` : fmtN(Number(v))}
                         </td>
                       ))}
                       {editable && <td />}
