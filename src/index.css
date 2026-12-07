@@ -438,7 +438,7 @@ div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !importa
    Hard-coded dark card surfaces inside any module / sub-module page render as clean white cards with
    readable dark text. Buttons, links and colour-filled chips keep their own colours. Midnight Pro is untouched.
    ===================================================================================================== */
-[data-theme="portal-light"] main :is(div, section, article, aside, table, thead, tfoot, form, dialog):is(
+:is([data-theme="portal-light"], [data-theme="epyllion_minimal"]) main :is(div, section, article, aside, table, thead, tfoot, form, dialog):is(
   .bg-slate-900, .bg-slate-950, .bg-gray-900, .bg-gray-950, .bg-neutral-900, .bg-neutral-950,
   [class*="bg-slate-900/"], [class*="bg-slate-950/"],
   [class*="bg-[#0f172a]"], [class*="bg-[#131c2e]"], [class*="bg-[#0b1120]"], [class*="bg-[#1e293b]"], [class*="bg-[#090f1e]"]
@@ -447,14 +447,14 @@ div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !importa
   border-color: #e2e8f0 !important;
   color: #0f172a;
 }
-[data-theme="portal-light"] main :is(th, td, tr, input, select, textarea):is(
+:is([data-theme="portal-light"], [data-theme="epyllion_minimal"]) main :is(th, td, tr, input, select, textarea):is(
   .bg-slate-900, .bg-slate-950, [class*="bg-[#0f172a]"], [class*="bg-[#131c2e]"], [class*="bg-[#0b1120]"], [class*="bg-[#1e293b]"]
 ) {
   background-color: #f8fafc !important;
   color: #0f172a !important;
   border-color: #e2e8f0 !important;
 }
-[data-theme="portal-light"] main :is(div, section, article, aside, table, form):is(
+:is([data-theme="portal-light"], [data-theme="epyllion_minimal"]) main :is(div, section, article, aside, table, form):is(
   .bg-slate-900, .bg-slate-950, [class*="bg-slate-900/"], [class*="bg-slate-950/"],
   [class*="bg-[#0f172a]"], [class*="bg-[#131c2e]"], [class*="bg-[#0b1120]"], [class*="bg-[#1e293b]"]
 ) :is(h1, h2, h3, h4, h5, h6, p, span, td, th, li, label, dt, dd, div):is(
@@ -462,12 +462,74 @@ div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !importa
 ):not([class*="bg-"]) {
   color: #0f172a !important;
 }
-[data-theme="portal-light"] main :is(div, section, article, aside, table, form):is(
+:is([data-theme="portal-light"], [data-theme="epyllion_minimal"]) main :is(div, section, article, aside, table, form):is(
   .bg-slate-900, .bg-slate-950, [class*="bg-slate-900/"], [class*="bg-slate-950/"],
   [class*="bg-[#0f172a]"], [class*="bg-[#131c2e]"], [class*="bg-[#0b1120]"], [class*="bg-[#1e293b]"]
 ) :is(.text-slate-300, .text-slate-400, .text-gray-300, .text-gray-400):not([class*="bg-"]) {
   color: #475569 !important;
 }
-[data-theme="portal-light"] main :is(.border-slate-700, .border-slate-800, [class*="border-slate-700/"], [class*="border-slate-800/"], [class*="border-white/"]) {
+:is([data-theme="portal-light"], [data-theme="epyllion_minimal"]) main :is(.border-slate-700, .border-slate-800, [class*="border-slate-700/"], [class*="border-slate-800/"], [class*="border-white/"]) {
   border-color: #e2e8f0 !important;
 }
+
+/* =====================================================================================================
+   EPYLLION CORPORATE MINIMAL — data-theme="epyllion_minimal" (App.tsx root, Settings -> Theme).
+   Executive ERP look: pure white cards on a #F4F7F6 canvas, 1px #CBD5E1 borders, Epyllion Green #008542 as the
+   primary brand colour (table headers, active nav, primary buttons) and Sun Orange #E59819 for focus and highlights.
+   Chart SVG fills are deliberately not touched, so the green / orange pairing with #0D9488 / #2563EB / #D97706 stays intact.
+   ===================================================================================================== */
+[data-theme="epyllion_minimal"] {
+  color-scheme: light;
+  color: #0F172A;
+  background-color: #F4F7F6;
+}
+
+/* Cards & surfaces: bordered white or dark-remapped panels inside a module become flat white cards */
+[data-theme="epyllion_minimal"] main :is(div, section, article, aside, form)[class*="border"]:is(
+  .bg-white, .bg-slate-50, .bg-gray-50, .bg-slate-900, .bg-slate-950,
+  [class*="bg-[#0f172a]"], [class*="bg-[#131c2e]"], [class*="bg-[#1e293b]"], [class*="bg-[#0b1120]"]
+) {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+/* Table headers: Epyllion Green band with white labels */
+[data-theme="epyllion_minimal"] main table thead th[class] {
+  background-color: #008542 !important;
+  color: #FFFFFF !important;
+  border-color: #006B35 !important;
+}
+
+/* Sharp data: tabular figures on every table cell, Jet Black headings */
+[data-theme="epyllion_minimal"] main :is(td, th) {
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="epyllion_minimal"] main :is(h1, h2, h3, h4):not([class*="text-"]) {
+  color: #0F172A;
+  letter-spacing: -0.01em;
+}
+
+/* Primary buttons: solid Epyllion Green (light tints such as bg-emerald-50 are left alone) */
+[data-theme="epyllion_minimal"] main button:is([class~="bg-emerald-500"], [class~="bg-emerald-600"], [class~="bg-emerald-700"], [class~="bg-teal-600"]) {
+  background-color: #008542 !important;
+  color: #FFFFFF !important;
+}
+[data-theme="epyllion_minimal"] main button:is([class~="bg-emerald-500"], [class~="bg-emerald-600"], [class~="bg-emerald-700"], [class~="bg-teal-600"]):hover {
+  background-color: #006B35 !important;
+}
+
+/* Active field borders: Sun Orange */
+[data-theme="epyllion_minimal"] main :is(input, select, textarea):focus {
+  border-color: #E59819 !important;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(229, 152, 25, 0.25);
+}
+
+/* Header logo tile: flat brand green instead of the emerald gradient */
+[data-theme="epyllion_minimal"] header .bg-gradient-to-br {
+  background-image: none !important;
+  background-color: #008542 !important;
+  box-shadow: none !important;
+}
+

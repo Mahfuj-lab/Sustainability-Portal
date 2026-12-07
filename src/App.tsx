@@ -5382,12 +5382,17 @@ const App: React.FC = () => {
   if (user.status !== 'approved') return <ApprovalStatusScreen status={user.status} onLogout={logout} />;
 
   const isDark = /-(800|900|950)\b|black|\[#[01]/i.test(`${themeConfig.pageBg || ''} ${themeConfig.sidebarBg || ''}`);
-  const navHover = isDark ? 'hover:bg-white/10' : 'hover:bg-emerald-50';
-  const navText = isDark ? 'text-slate-100' : 'text-slate-800';
+  const isEpyllion = currentTheme === 'epyllion_minimal';
+  const navHover = isDark ? 'hover:bg-white/10' : isEpyllion ? 'hover:bg-[#F4F7F6]' : 'hover:bg-emerald-50';
+  const navText = isDark ? 'text-slate-100' : isEpyllion ? 'text-[#0F172A]' : 'text-slate-800';
   const navMuted = isDark ? 'text-slate-400' : 'text-slate-500';
-  const navDivider = isDark ? 'border-white/10' : 'border-slate-200';
-  const navActive = 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_10px_26px_-8px_rgba(16,185,129,.85)] ring-1 ring-emerald-300/60';
-  const navSubActive = 'bg-emerald-500 text-white shadow-[0_8px_20px_-8px_rgba(16,185,129,.9)]';
+  const navDivider = isDark ? 'border-white/10' : isEpyllion ? 'border-[#CBD5E1]' : 'border-slate-200';
+  const navActive = isEpyllion
+    ? 'bg-[#008542] text-white shadow-sm ring-1 ring-[#E59819]/70'
+    : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_10px_26px_-8px_rgba(16,185,129,.85)] ring-1 ring-emerald-300/60';
+  const navSubActive = isEpyllion
+    ? 'bg-[#008542] text-white shadow-sm'
+    : 'bg-emerald-500 text-white shadow-[0_8px_20px_-8px_rgba(16,185,129,.9)]';
   const BADGES: Record<string, string> = {
     dashboard: 'from-emerald-400 to-teal-600 shadow-emerald-500/50',
     factory_profile: 'from-sky-400 to-blue-600 shadow-sky-500/50',
@@ -5448,7 +5453,7 @@ const App: React.FC = () => {
             return (
               <div key={m.id} className="flex flex-col">
                 <button onClick={() => toggleExpand(m.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${navText} ${navHover} ${hasActive ? (isDark ? 'bg-white/10' : 'bg-emerald-50 ring-1 ring-emerald-200') : ''}`}>
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${navText} ${navHover} ${hasActive ? (isDark ? 'bg-white/10' : isEpyllion ? 'bg-[#F4F7F6] ring-1 ring-[#CBD5E1]' : 'bg-emerald-50 ring-1 ring-emerald-200') : ''}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     {badge(m.id, Icon, false, mi)}
                     <span className="truncate">{m.label}</span>
@@ -5482,11 +5487,11 @@ const App: React.FC = () => {
   };
 
   return (
-    <div data-theme={currentTheme === 'midnight' ? 'midnight-dark' : 'portal-light'}
+    <div data-theme={currentTheme === 'midnight' ? 'midnight-dark' : isEpyllion ? 'epyllion_minimal' : 'portal-light'}
       className={`relative h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
       <div aria-hidden className="pointer-events-none absolute inset-0 z-0" style={{
-        backgroundImage: isDark
-          ? 'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.20), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(99,102,241,.14), transparent 60%)'
+        backgroundImage: isEpyllion ? 'none' : isDark
+          ?'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.20), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(99,102,241,.14), transparent 60%)'
           : 'radial-gradient(900px 520px at 8% -8%, rgba(16,185,129,.17), transparent 60%), radial-gradient(800px 520px at 100% 0%, rgba(56,189,248,.14), transparent 60%), radial-gradient(700px 500px at 50% 115%, rgba(100,116,139,.16), transparent 60%), linear-gradient(rgba(15,23,42,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(15,23,42,.035) 1px, transparent 1px)',
         backgroundSize: isDark ? undefined : 'auto, auto, auto, 36px 36px, 36px 36px',
       }} />
@@ -5563,7 +5568,7 @@ const App: React.FC = () => {
         {/* SIDEBAR */}
         {sidebarOpen && (
           <aside className={`relative w-72 shrink-0 ${themeConfig.sidebarBg} ${navText} border-r-2 ${navDivider} shadow-2xl shadow-slate-900/15 flex-col h-full overflow-y-auto hidden md:flex transition-colors duration-300`}>
-            <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: isDark
+            <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: isEpyllion ? 'none' : isDark
               ? 'radial-gradient(420px 260px at 0% 0%, rgba(16,185,129,.22), transparent 65%), radial-gradient(360px 300px at 100% 100%, rgba(56,189,248,.14), transparent 65%)'
               : 'radial-gradient(420px 260px at 0% 0%, rgba(16,185,129,.16), transparent 65%), radial-gradient(360px 300px at 100% 100%, rgba(99,102,241,.10), transparent 65%), linear-gradient(180deg, rgba(255,255,255,.55), rgba(241,245,249,.35))' }} />
             <div className="relative flex flex-col flex-1 min-h-full">{renderNav()}</div>

@@ -6,7 +6,7 @@ import {
   type HrFieldKey, type HrFieldVisibility,
 } from '../utils/hrFieldVisibility';
 
-export type ThemeKey = 'emerald' | 'navy' | 'midnight' | 'teal' | 'slate';
+export type ThemeKey = 'emerald' | 'navy' | 'midnight' | 'teal' | 'slate' | 'epyllion_minimal';
 
 export interface ThemeConfig {
   id: ThemeKey;
@@ -22,6 +22,7 @@ export interface ThemeConfig {
   accentText: string;
   previewPrimary: string;
   previewSecondary: string;
+  previewTertiary?: string;
 }
 
 export const THEMES: ThemeConfig[] = [
@@ -99,6 +100,22 @@ export const THEMES: ThemeConfig[] = [
     accentText: 'text-white',
     previewPrimary: '#334155',
     previewSecondary: '#94a3b8',
+  },
+  {
+    id: 'epyllion_minimal',
+    name: 'Epyllion Corporate Minimal',
+    description: 'Crisp executive ERP look: Epyllion green and sun orange on pure white cards.',
+    sidebarBg: 'bg-white border-r border-[#CBD5E1]',
+    sidebarText: 'text-[#0F172A] font-medium',
+    headerBg: 'bg-white border-b border-[#CBD5E1] text-[#0F172A]',
+    mainBg: 'bg-[#F4F7F6]',
+    pageBg: 'bg-[#F4F7F6]',
+    cardBg: 'bg-white',
+    accentBg: 'bg-[#008542]',
+    accentText: 'text-white',
+    previewPrimary: '#008542',
+    previewSecondary: '#E59819',
+    previewTertiary: '#FFFFFF',
   },
 ];
 interface EmissionFactor {
@@ -2863,7 +2880,7 @@ function BrandingSection({ ctx, currentThemeId, onThemeChange }: { ctx: SectionC
             const selected = currentThemeId === t.id;
             return (
               <button key={t.id} type="button" onClick={() => onThemeChange(t.id)} className={`rounded-xl border p-3 text-left transition hover:shadow-md ${selected ? 'border-emerald-600 bg-white ring-2 ring-emerald-300' : 'border-slate-200 bg-white'}`}>
-                <div className="mb-2 flex items-center justify-between"><div className="flex gap-1.5"><span className="h-5 w-5 rounded-full border border-white shadow" style={{ backgroundColor: t.previewPrimary }} /><span className="h-5 w-5 rounded-full border border-white shadow" style={{ backgroundColor: t.previewSecondary }} /></div>{selected && <Badge tone="green">Active</Badge>}</div>
+                <div className="mb-2 flex items-center justify-between"><div className="flex gap-1.5"><span className="h-5 w-5 rounded-full border border-white shadow" style={{ backgroundColor: t.previewPrimary }} /><span className="h-5 w-5 rounded-full border border-white shadow" style={{ backgroundColor: t.previewSecondary }} />{t.previewTertiary && <span className="h-5 w-5 rounded-full border border-slate-300 shadow" style={{ backgroundColor: t.previewTertiary }} />}</div>{selected && <Badge tone="green">Active</Badge>}</div>
                 <div className="text-sm font-semibold text-slate-800">{t.name}</div><div className="mt-0.5 text-[11px] text-slate-500">{t.description}</div>
               </button>
             );
