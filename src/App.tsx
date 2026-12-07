@@ -615,6 +615,8 @@ const MODULES = [
       { id: 'wc_counselling', label: 'Counselling' },
       { id: 'wc_maternity', label: 'Maternity' },
       { id: 'wc_grievance', label: 'Grievance' },
+      { id: 'wc_injury_register', label: 'Injury Register' },
+      { id: 'wc_benefit', label: 'Benefit' },
       { id: 'wc_others', label: 'Others' },
     ],
   },
@@ -2540,11 +2542,11 @@ const HrRichKpiCard: React.FC<{
   const ratio = (v: number, base: number): number | null => (base > 0 ? (v / base) * 100 : null);
   const pctText = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`);
   const tile = (label: string, value: string, badge: string | null, color: string) => (
-    <div className={`min-w-0 rounded-xl border px-3 py-2.5 ${dark ? 'border-white/10 bg-white/[0.04]' : 'border-slate-200/80 bg-white/70'}`}>
+    <div className={`min-w-0 rounded-xl border px-1.5 py-1.5 ${dark ? 'border-white/10 bg-white/[0.04]' : 'border-slate-200/80 bg-white/70'}`}>
       <p className={`truncate text-[10px] font-bold uppercase tracking-wider ${t.sub}`}>{label}</p>
-      <div className="mt-1 flex items-end justify-between gap-2">
-        <p className={`truncate text-lg font-extrabold tabular-nums ${t.title}`}>{value}</p>
-        {badge !== null && <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums" style={{ color, background: `${color}22` }}>{badge}</span>}
+      <div className="mt-1 flex flex-wrap items-end justify-between gap-x-1 gap-y-0.5">
+        <p className={`whitespace-nowrap text-sm font-extrabold tabular-nums ${t.title}`}>{value}</p>
+        {badge !== null && <span className="shrink-0 whitespace-nowrap rounded-md px-1 py-0.5 text-[9.5px] font-bold tabular-nums" style={{ color, background: `${color}22` }}>{badge}</span>}
       </div>
     </div>
   );
@@ -5480,7 +5482,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <div data-theme={currentTheme === 'midnight' ? 'midnight-dark' : undefined}
+    <div data-theme={currentTheme === 'midnight' ? 'midnight-dark' : 'portal-light'}
       className={`relative h-screen flex flex-col transition-colors duration-300 ${themeConfig.pageBg}`}>
       <div aria-hidden className="pointer-events-none absolute inset-0 z-0" style={{
         backgroundImage: isDark
@@ -5998,7 +6000,7 @@ const App: React.FC = () => {
               userRole={effectiveModuleRole}
               isDark={currentTheme === 'midnight'}
               onSelectSubModule={setActiveModule}
-              subModuleAccess={Object.fromEntries(['wc_counselling', 'wc_maternity', 'wc_grievance', 'wc_others'].map(id => [id, canAccessModule(id)]))}
+              subModuleAccess={Object.fromEntries(['wc_counselling', 'wc_maternity', 'wc_grievance', 'wc_injury_register', 'wc_benefit', 'wc_others'].map(id => [id, canAccessModule(id)]))}
             />
           )}
 

@@ -116,7 +116,17 @@ const MODULE_DEFS: { id: string; label: string; icon: any; parentId?: string }[]
   { id: 'esg_mcd_accessories', label: 'ESG / MCD Data — Accessories & Trims', icon: Globe, parentId: 'esg_mcd_data' },
   { id: 'esg_mcd_fabrics', label: 'ESG / MCD Data — Fabrics Input', icon: Globe, parentId: 'esg_mcd_data' },
   { id: 'human_resource', label: 'Human Resource', icon: Users },
+  { id: 'hr_summary', label: '↳ HR — Summary', icon: Users, parentId: 'human_resource' },
+  { id: 'hr_total_manpower', label: '↳ HR — Total Manpower', icon: Users, parentId: 'human_resource' },
+  { id: 'hr_work_station', label: '↳ HR — Work Station', icon: Users, parentId: 'human_resource' },
+  { id: 'hr_gate_pass', label: '↳ HR — Gate pass Report', icon: Users, parentId: 'human_resource' },
   { id: 'welfare_counselling', label: 'Welfare & Counselling', icon: HeartHandshake },
+  { id: 'wc_counselling', label: '↳ Welfare — Counselling', icon: HeartHandshake, parentId: 'welfare_counselling' },
+  { id: 'wc_maternity', label: '↳ Welfare — Maternity', icon: HeartHandshake, parentId: 'welfare_counselling' },
+  { id: 'wc_grievance', label: '↳ Welfare — Grievance', icon: HeartHandshake, parentId: 'welfare_counselling' },
+  { id: 'wc_injury_register', label: '↳ Welfare — Injury Register', icon: HeartHandshake, parentId: 'welfare_counselling' },
+  { id: 'wc_benefit', label: '↳ Welfare — Benefit', icon: HeartHandshake, parentId: 'welfare_counselling' },
+  { id: 'wc_others', label: '↳ Welfare — Others', icon: HeartHandshake, parentId: 'welfare_counselling' },
   { id: 'documents', label: 'Documents', icon: FolderOpen },
   { id: 'excel_export', label: 'Custom Excel Export', icon: FileSpreadsheet },
 ];
@@ -1104,14 +1114,15 @@ export default function UserManagement({
                   <Glass className="divide-y divide-white/5 overflow-hidden">
                     {MODULE_DEFS.map(m => {
                       const I = m.icon; const cur = drawer.draft.moduleAccess[m.id] || 'none';
+                      const isSub = m.label.startsWith('↳');
                       const opts: { v: Access; label: string; on: string }[] = [
                         { v: 'edit_export', label: 'Edit & Export', on: 'bg-emerald-500 text-white' },
                         { v: 'view_export', label: 'View & Export', on: 'bg-sky-500 text-white' },
                         { v: 'none', label: 'No Access', on: 'bg-slate-600 text-white' },
                       ];
                       return (
-                        <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                          <span className="flex items-center gap-2 text-xs font-bold text-slate-200"><I size={14} className="text-slate-400" />{m.label}</span>
+                        <div key={m.id} className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 ${isSub ? 'bg-white/[0.02] pl-9' : ''}`}>
+                          <span className={`flex items-center gap-2 text-xs ${isSub ? 'font-semibold text-slate-300' : 'font-bold text-slate-200'}`}>{!isSub && <I size={14} className="text-slate-400" />}{m.label}</span>
                           <div className="inline-flex rounded-lg border border-white/10 bg-slate-900/80 p-0.5" role="radiogroup" aria-label={`${m.label} access`}>
                             {opts.map(o => {
                               const disabled = o.v === 'edit_export' && drawer.draft.role === 'viewer';

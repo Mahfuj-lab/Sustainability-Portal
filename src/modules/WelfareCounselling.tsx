@@ -16,10 +16,12 @@ import {
   Clock,
   Users,
   AlertCircle,
+  HeartPulse,
+  Gift,
 } from 'lucide-react';
 
 export interface WelfareCounsellingProps {
-  /** wc_counselling | wc_maternity | wc_grievance | wc_others */
+  /** wc_counselling | wc_maternity | wc_grievance | wc_injury_register | wc_benefit | wc_others */
   activeSubModule: string;
   selectedUnit: string;
   unitFullName: string;
@@ -88,6 +90,32 @@ const TABS: TabDef[] = [
       { label: 'Escalated', value: '0', sub: 'Moved to higher committee', icon: ShieldCheck },
     ],
     setup: ['Grievance box / hotline intake log', 'Investigation steps and committee decisions', 'Resolution timeline and worker feedback'],
+  },
+  {
+    id: 'wc_injury_register',
+    label: 'Injury Register',
+    icon: HeartPulse,
+    description: 'Workplace injury and first-aid incident register with follow-up tracking.',
+    kpis: [
+      { label: 'Injuries (YTD)', value: '0', sub: 'Recorded this year', icon: HeartPulse },
+      { label: 'Lost-Time Cases', value: '0', sub: 'Resulting in lost workdays', icon: Clock },
+      { label: 'First-Aid Cases', value: '0', sub: 'Treated on site', icon: ShieldCheck },
+      { label: 'Under Follow-up', value: '0', sub: 'Open recovery cases', icon: Activity },
+    ],
+    setup: ['Injury register (worker, section, date, nature of injury)', 'Root-cause and corrective action log', 'Treatment, compensation and return-to-work status'],
+  },
+  {
+    id: 'wc_benefit',
+    label: 'Benefit',
+    icon: Gift,
+    description: 'Worker benefits, allowances and welfare entitlements.',
+    kpis: [
+      { label: 'Benefit Types', value: '0', sub: 'Active benefit schemes', icon: Gift },
+      { label: 'Beneficiaries', value: '0', sub: 'Workers receiving benefits', icon: Users },
+      { label: 'Disbursed (YTD)', value: '0', sub: 'Benefits paid this year', icon: CheckCircle2 },
+      { label: 'Pending Claims', value: '0', sub: 'Awaiting approval', icon: Clock },
+    ],
+    setup: ['Benefit scheme catalogue and eligibility rules', 'Claim intake and approval workflow', 'Disbursement tracking and reporting'],
   },
   {
     id: 'wc_others',
