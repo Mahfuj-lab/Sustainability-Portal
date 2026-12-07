@@ -533,3 +533,51 @@ div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !importa
   box-shadow: none !important;
 }
 
+/* Green table headers, bands & modal headers: pure white bold labels (never dark-on-green) */
+[data-theme="epyllion_minimal"] main :is(.bg-emerald-600, .bg-emerald-700, [class~="bg-[#008542]"]),
+[data-theme="epyllion_minimal"] main :is(thead, th):is([class~="bg-emerald-600"], [class~="bg-emerald-700"], [class~="bg-[#008542]"]),
+[data-theme="epyllion_minimal"] main :is(.bg-emerald-600, .bg-emerald-700, [class~="bg-[#008542]"]) :is(th, span, div, p, label) {
+  color: #FFFFFF !important;
+  font-weight: 700;
+}
+[data-theme="epyllion_minimal"] main thead:is(.bg-emerald-600, .bg-emerald-700, [class~="bg-[#008542]"]) th,
+[data-theme="epyllion_minimal"] main thead th:is([class*="bg-emerald-"], [class~="bg-[#008542]"]) {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+  font-weight: 700;
+}
+
+/* Locked, disabled & read-only data: full opacity, Jet Black text, crisp light surfaces */
+[data-theme="epyllion_minimal"] main :is(input, select, textarea):is(:disabled, [readonly]),
+[data-theme="epyllion_minimal"] main :is(.opacity-50, .opacity-60, .opacity-70):not(button, [class*="bg-emerald-"], [class~="bg-[#008542]"]),
+[data-theme="epyllion_minimal"] main [data-locked="true"] {
+  opacity: 1 !important;
+  color: #0F172A !important;
+  -webkit-text-fill-color: #0F172A !important;
+}
+[data-theme="epyllion_minimal"] main :is(input, select, textarea):is(:disabled, [readonly]) {
+  background-color: #F8FAFC !important;
+  border-color: #CBD5E1 !important;
+}
+[data-theme="epyllion_minimal"] main [data-locked="true"] :is(td, th, span, div, p, label, input, select, textarea) {
+  opacity: 1 !important;
+  color: #0F172A !important;
+  -webkit-text-fill-color: #0F172A !important;
+}
+[data-theme="epyllion_minimal"] main :is(td, th):is(.opacity-50, .opacity-60, .opacity-70) {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+}
+
+/* Active / expanded sidebar parent: Epyllion Green with white text and icons */
+[data-theme="epyllion_minimal"] .epy-parent-on,
+[data-theme="epyllion_minimal"] .epy-parent-on svg {
+  color: #FFFFFF !important;
+}
+
+/* Chart axis labels (Line-wise sewing chart X: Line-1..Line-10, Y: 0..50) in sharp Jet Black */
+[data-theme="epyllion_minimal"] .mp-axis-label {
+  fill: #0F172A !important;
+  font-weight: 700 !important;
+}
+

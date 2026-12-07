@@ -5469,10 +5469,11 @@ const App: React.FC = () => {
             const isExpanded = expandedModules.includes(m.id);
             const subs = m.subModules.filter(sub => canAccessModule(sub.id));
             const hasActive = subs.some(s => s.id === activeModule);
+            const epyParentOn = isEpyllion && (hasActive || isExpanded);
             return (
               <div key={m.id} className="flex flex-col">
                 <button onClick={() => toggleExpand(m.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${navText} ${navHover} ${hasActive ? (isDark ? 'bg-white/10' : isEpyllion ? 'bg-[#F4F7F6] ring-1 ring-[#CBD5E1]' : 'bg-emerald-50 ring-1 ring-emerald-200') : ''}`}>
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl text-left text-sm font-semibold transition-all duration-200 ${epyParentOn ? 'epy-parent-on bg-[#008542] text-white shadow-sm ring-1 ring-[#E59819]/70 hover:bg-[#006B35]' : `${navText} ${navHover} ${hasActive ? (isDark ? 'bg-white/10' : isEpyllion ? 'bg-[#F4F7F6] ring-1 ring-[#CBD5E1]' : 'bg-emerald-50 ring-1 ring-emerald-200') : ''}`}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     {badge(m.id, Icon, false, mi)}
                     <span className="truncate">{m.label}</span>

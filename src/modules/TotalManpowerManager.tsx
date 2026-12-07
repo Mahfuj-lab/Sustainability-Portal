@@ -1099,7 +1099,7 @@ const LineBars: React.FC<{ data: { name: string; present: number; budget: number
           return (
             <g key={k}>
               <line x1={PL} x2={W - PR} y1={y(v)} y2={y(v)} stroke="rgba(255,255,255,.07)" strokeDasharray={k ? '3 4' : undefined} />
-              <text x={PL - 6} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8">{Math.round(v)}</text>
+              <text className="mp-axis-label" x={PL - 6} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8">{Math.round(v)}</text>
             </g>
           );
         })}
@@ -1113,7 +1113,7 @@ const LineBars: React.FC<{ data: { name: string; present: number; budget: number
                 fill="rgba(34,211,238,.15)" stroke="#22d3ee" strokeWidth={1.2} style={{ filter: 'drop-shadow(0 0 5px rgba(34,211,238,.6))' }} />
               <rect x={cx + 2} y={y(d.present)} width={bw} height={Math.max(0, PT + ih - y(d.present))} rx={5}
                 fill={`url(#pb-${gid})`} style={{ filter: 'drop-shadow(0 0 6px rgba(16,185,129,.7))' }} />
-              <text x={cx} y={H - 12} textAnchor="middle" fontSize={10} fontWeight={hi === i ? 800 : 600} fill={hi === i ? '#fff' : '#cbd5e1'}>{d.name}</text>
+              <text className="mp-axis-label" x={cx} y={H - 12} textAnchor="middle" fontSize={10} fontWeight={hi === i ? 800 : 600} fill={hi === i ? '#fff' : '#cbd5e1'}>{d.name}</text>
               {(hi === i || data.length <= 12) && (
                 <text x={cx} y={Math.min(y(d.budget), y(d.present)) - 5} textAnchor="middle" fontSize={9} fontWeight={700} fill={short ? '#fda4af' : '#6ee7b7'}>
                   {d.budget > 0 ? `${pct(d.present, d.budget).toFixed(0)}%` : fmtN(d.present)}
