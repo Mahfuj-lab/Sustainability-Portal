@@ -191,6 +191,7 @@ const restExportAllDocuments = async (): Promise<{ collection: string; id: strin
 };
 
 const restSet = async (collectionId: string, docId: string, data: any) => {
+  invalidateLiveSearchCache();
   const r = await firestoreRequest(`${collectionId}/${docId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -211,6 +212,7 @@ const restSet = async (collectionId: string, docId: string, data: any) => {
 };
 
 const restPatch = async (collectionId: string, docId: string, data: any) => {
+  invalidateLiveSearchCache();
   const mask = Object.keys(data).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
   const r = await firestoreRequest(`${collectionId}/${docId}?${mask}`, {
     method: 'PATCH',
@@ -223,6 +225,7 @@ const restPatch = async (collectionId: string, docId: string, data: any) => {
 };
 
 const restDelete = async (collectionId: string, docId: string) => {
+  invalidateLiveSearchCache();
   const r = await firestoreRequest(`${collectionId}/${docId}`, { method: 'DELETE' });
   if (!r.ok && r.status !== 404) throw new Error(`DELETE ${collectionId}/${docId} failed: ${r.status} ${await r.text()}`);
   return true;
@@ -674,32 +677,69 @@ const requestPortalAi = async (payload: Record<string, unknown>): Promise<string
   return reply;
 };
 
+/** Last year offered in the AI search dropdown; grows automatically once the calendar passes 2030. */
+const LAST_SEARCH_YEAR = Math.max(2030, new Date().getFullYear() + 1);
 /** Year options for the AI search dropdown. 0 = All Years. */
-const SEARCH_YEARS = [0, 2024, 2025, 2026, 2027, 2028, 2029, 2030];
+const SEARCH_YEARS = [0, ...Array.from({ length: LAST_SEARCH_YEAR - 2022 }, (_, index) => 2023 + index)];
 
-/** Live Firestore data (device copy as fallback) for Production, Electricity, Gate Pass and Manpower, merged for the AI prompt. */
-const loadLiveSearchRecords = async (units: string[], years: number[]): Promise<SavedWorkspaceRecord[]> => {
-  const reads: Promise<SavedWorkspaceRecord | null>[] = [];
+/** Firestore snapshot of one or more units is reused for 30 seconds; every save clears it. */
+const LIVE_SEARCH_TTL = 30000;
+let liveSearchCache: { key: string; at: number; records: SavedWorkspaceRecord[] } | null = null;
+const invalidateLiveSearchCache = () => { liveSearchCache = null; };
+
+/** Every Firestore inventory document for the units (all years, all modules), plus gate pass and manpower registers. */
+const fetchFirestoreSearchRecords = async (units: string[]): Promise<SavedWorkspaceRecord[]> => {
+  const reads = units.map(async unit => {
+    const unitId = unit.replace(/[^A-Za-z0-9_-]+/g, '_');
+    const [inventory, gatePass, manpower] = await Promise.all([
+      restQuery('inventory_data', [{ field: 'unit', value: unit }]).catch(() => []),
+      restGet(`hr_gate_pass_${unitId}/register`).catch(() => null),
+      restGet(`hr_manpower/${unit}_latest`).catch(() => null),
+    ]);
+    let list: unknown = null;
+    try { list = gatePass?.payload ? JSON.parse(gatePass.payload) : null; } catch { list = null; }
+    const records: SavedWorkspaceRecord[] = (inventory as any[]).map(doc => ({ ...doc, unit: doc.unit || unit, moduleId: doc.moduleId || doc.id?.split('_').slice(2).join('_') }));
+    if (Array.isArray(list)) records.push({ unit, moduleId: 'hr_gate_pass', data: { records: list.slice(-300) } });
+    if (manpower?.date) records.push({ unit, moduleId: 'hr_total_manpower', data: manpower });
+    return records;
+  });
+  return (await Promise.all(reads)).flat();
+};
+
+/** Device copies of every saved inventory draft (all years, all modules) plus gate pass and manpower. Always read fresh. */
+const scanLocalSearchRecords = (units: string[]): SavedWorkspaceRecord[] => {
+  const records: SavedWorkspaceRecord[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const draft = key ? parseInventoryStorageKey(key) : null;
+      if (key && draft && units.includes(draft.unit)) {
+        const data = safeParse(localStorage.getItem(key));
+        if (data && typeof data === 'object') records.push({ unit: draft.unit, year: draft.year, moduleId: draft.moduleId, data });
+      }
+    }
+  } catch (error) {
+    console.error('Could not scan local search drafts.', error);
+  }
   units.forEach(unit => {
     const unitId = unit.replace(/[^A-Za-z0-9_-]+/g, '_');
-    years.forEach(year => ['prod_ops', 'process_electricity'].forEach(moduleId => reads.push(
-      restGet(`inventory_data/${unit}_${year}_${moduleId}`).then(doc => doc?.data ?? null).catch(() => null).then(remote => {
-        const data = remote ?? safeParse(localStorage.getItem(`${moduleId}_${unit}_${year}`));
-        return data && typeof data === 'object' ? { unit, year, moduleId, data } : null;
-      }),
-    )));
-    reads.push(restGet(`hr_gate_pass_${unitId}/register`).catch(() => null).then(remote => {
-      let list: unknown = null;
-      try { list = remote?.payload ? JSON.parse(remote.payload) : null; } catch { list = null; }
-      const records = Array.isArray(list) ? list : safeParse(localStorage.getItem(`hr_gate_pass_${unitId}`))?.records;
-      return Array.isArray(records) ? { unit, moduleId: 'hr_gate_pass', data: { records: records.slice(-300) } } : null;
-    }));
-    reads.push(restGet(`hr_manpower/${unit}_latest`).catch(() => null).then(remote => {
-      const latest = remote?.date ? remote : safeParse(localStorage.getItem(`hr_manpower_latest_${unit}`));
-      return latest ? { unit, moduleId: 'hr_total_manpower', data: latest } : null;
-    }));
+    const gatePass = safeParse(localStorage.getItem(`hr_gate_pass_${unitId}`))?.records;
+    if (Array.isArray(gatePass)) records.push({ unit, moduleId: 'hr_gate_pass', data: { records: gatePass.slice(-300) } });
+    const manpower = safeParse(localStorage.getItem(`hr_manpower_latest_${unit}`));
+    if (manpower) records.push({ unit, moduleId: 'hr_total_manpower', data: manpower });
   });
-  return (await Promise.all(reads)).filter((record): record is SavedWorkspaceRecord => !!record);
+  return records;
+};
+
+/** Live records for the AI prompt: device copies first (freshest on this device), then Firestore fills gaps from other devices. */
+const loadLiveSearchRecords = async (units: string[]): Promise<SavedWorkspaceRecord[]> => {
+  const key = [...units].sort().join('|');
+  if (!liveSearchCache || liveSearchCache.key !== key || Date.now() - liveSearchCache.at >= LIVE_SEARCH_TTL) {
+    liveSearchCache = { key, at: Date.now(), records: await fetchFirestoreSearchRecords(units) };
+  }
+  const local = scanLocalSearchRecords(units);
+  const seen = new Set(local.map(record => `${record.unit}|${record.year ?? ''}|${record.moduleId}`));
+  return [...local, ...liveSearchCache.records.filter(record => !seen.has(`${record.unit}|${record.year ?? ''}|${record.moduleId}`))];
 };
 
 interface SavedWorkspaceRecord {
@@ -3811,8 +3851,7 @@ const App: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [searchCategory, setSearchCategory] = useState('All');
   const [searchUnitScope, setSearchUnitScope] = useState<'active' | 'all'>('active');
-  const [searchYear, setSearchYear] = useState<number>(year);
-  useEffect(() => { setSearchYear(year); }, [year]);
+  const [searchYear, setSearchYear] = useState<number>(0);
   const [searchMonth, setSearchMonth] = useState(-1);
   const [smartSearchAnswer, setSmartSearchAnswer] = useState<SmartAnswer | null>(null);
   const [smartSearchLoading, setSmartSearchLoading] = useState(false);
@@ -4746,10 +4785,10 @@ const App: React.FC = () => {
       const records = await loadSearchRecords(true);
       const canQueryAll = canViewAllTenUnits && searchUnitScope === 'all';
       const unitScope = canQueryAll || isGroup ? FACTORIES : [factory];
-      // Year: one mentioned in the question wins, otherwise the dropdown (which follows the header year). 0 = All Years.
+      // Year: one mentioned in the question wins, otherwise the dropdown (defaults to All Years, independent of the header year). 0 = All Years.
       const queryYear = Number(searchText.match(/\b20\d{2}\b/)?.[0]) || 0;
       const aiYear = queryYear || searchYear;
-      const liveRecords = await loadLiveSearchRecords(unitScope, aiYear ? [aiYear] : SEARCH_YEARS.filter(Boolean));
+      const liveRecords = await loadLiveSearchRecords(unitScope);
       const liveSet = new Set(liveRecords);
       const accessibleRecords = [...liveRecords, ...records].filter(record => {
         const moduleId = routeForRecord(record);
@@ -4797,6 +4836,11 @@ const App: React.FC = () => {
       setSmartSearchLoading(false);
     }
   };
+
+  useEffect(() => {
+    window.addEventListener('storage', invalidateLiveSearchCache);
+    return () => window.removeEventListener('storage', invalidateLiveSearchCache);
+  }, []);
 
   useEffect(() => {
     if (searchText.trim().length < 2 || searchRecords) return;
