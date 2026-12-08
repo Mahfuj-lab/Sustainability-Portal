@@ -33,13 +33,13 @@ type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 type FieldKey = 'empId' | 'name' | 'designation' | 'department' | 'category' | 'gender' | 'mobile' | 'joiningDate' | 'dob' | 'age' | 'status'
   | 'separationType' | 'separationDate' | 'separationRemarks' | 'maternityStartDate' | 'maternityExpectedReturn'
   | 'punchCard' | 'emergencyPhone' | 'grade' | 'bloodGroup' | 'line' | 'section' | 'subSection' | 'education' | 'confirmationDate' | 'separated' | 'salutation'
-  | 'currentSalary' | 'nid' | 'tin' | 'bankAccount' | 'mobileAccount' | 'address' | 'permanentAddress' | 'shift' | 'religion' | 'maritalStatus';
+  | 'currentSalary' | 'nid' | 'tin' | 'bankAccount' | 'mobileAccount' | 'address' | 'permanentAddress' | 'shift' | 'religion' | 'maritalStatus' | 'absentFrom';
 
 interface Employee {
   empId: string; name: string; category: Category; department: Department; designation: string; gender: Gender; mobile: string;
   emergencyPhone: string; punchCard: string; grade: string; bloodGroup: string; line: string; section: string; subSection: string; education: string; confirmationDate: string;
   joiningDate: string; dob: string; age: number | null; serviceYears: string; status: Status;
-  separationType: string; separationDate: string; separationRemarks: string; maternityStartDate: string; maternityExpectedReturn: string;
+  separationType: string; separationDate: string; separationRemarks: string; absentFrom: string; maternityStartDate: string; maternityExpectedReturn: string;
   /** Full HRMS data: kept in the database even while a field is hidden by the Super Admin privacy switches. */
   currentSalary: string; nid: string; tin: string; bankAccount: string; mobileAccount: string; address: string; permanentAddress: string;
   shift: string; religion: string; maritalStatus: string;
@@ -420,7 +420,7 @@ const blankEmployee = (id: string): Employee => ({
   empId: id, name: '', category: 'Worker', department: 'Others', designation: '', gender: '', mobile: '',
   emergencyPhone: '', punchCard: '', grade: '', bloodGroup: '', line: '', section: '', subSection: '', education: '', confirmationDate: '',
   joiningDate: '', dob: '', age: null, serviceYears: '',
-  status: 'Active', separationType: '', separationDate: '', separationRemarks: '', maternityStartDate: '', maternityExpectedReturn: '',
+  status: 'Active', separationType: '', separationDate: '', separationRemarks: '', absentFrom: '', maternityStartDate: '', maternityExpectedReturn: '',
   currentSalary: '', nid: '', tin: '', bankAccount: '', mobileAccount: '', address: '', permanentAddress: '', shift: '', religion: '', maritalStatus: '',
   hrmsCategory: '', extraFields: {},
 });
@@ -465,6 +465,7 @@ const normEmp = (raw: any): Employee | null => {
     separationType: normText(raw?.separationType),
     separationDate: isoOk(raw?.separationDate) ? raw.separationDate : '',
     separationRemarks: normText(raw?.separationRemarks),
+    absentFrom: isoOk(raw?.absentFrom) ? raw.absentFrom : '',
     maternityStartDate: isoOk(raw?.maternityStartDate) ? raw.maternityStartDate : '',
     maternityExpectedReturn: isoOk(raw?.maternityExpectedReturn) ? raw.maternityExpectedReturn : '',
     currentSalary: normText(raw?.currentSalary),
@@ -484,7 +485,7 @@ const normEmp = (raw: any): Employee | null => {
 /** Refreshes the stored derived values (age / service years) and drops fields that do not apply to the current status. */
 const finalizeEmployee = (e: Employee): Employee => {
   const o: Employee = { ...e };
-  if (o.status !== 'Separated') { o.separationType = ''; o.separationDate = ''; o.separationRemarks = ''; }
+  if (o.status !== 'Separated') { o.separationType = ''; o.separationDate = ''; o.separationRemarks = ''; o.absentFrom = ''; }
   if (o.status !== 'Maternity Leave') { o.maternityStartDate = ''; o.maternityExpectedReturn = ''; }
   o.age = ageOf(o);
   o.serviceYears = fmtService(serviceOf(o));
@@ -493,7 +494,7 @@ const finalizeEmployee = (e: Employee): Employee => {
 const DIFF_FIELDS: (keyof Employee)[] = [
   'name', 'category', 'department', 'designation', 'gender', 'mobile', 'emergencyPhone', 'punchCard', 'grade', 'bloodGroup', 'line', 'section', 'subSection',
   'education', 'confirmationDate', 'joiningDate', 'dob', 'status',
-  'separationType', 'separationDate', 'separationRemarks', 'maternityStartDate', 'maternityExpectedReturn',
+  'separationType', 'separationDate', 'separationRemarks', 'absentFrom', 'maternityStartDate', 'maternityExpectedReturn',
   'currentSalary', 'nid', 'tin', 'bankAccount', 'mobileAccount', 'address', 'permanentAddress', 'shift', 'religion', 'maritalStatus', 'hrmsCategory',
 ];
 const diffFields = (a: Employee, b: Employee): string[] => {
@@ -507,7 +508,7 @@ const diffFields = (a: Employee, b: Employee): string[] => {
 const FIELD_LABEL: Record<FieldKey, string> = {
   empId: 'Employee ID', name: 'Name', designation: 'Designation', department: 'Department', category: 'Category', gender: 'Gender',
   mobile: 'Mobile / Phone', joiningDate: 'Joining Date', dob: 'DOB', age: 'Age', status: 'Status', separationType: 'Separation Type',
-  separationDate: 'Separation Date', separationRemarks: 'Separation Remarks', maternityStartDate: 'Maternity Start', maternityExpectedReturn: 'Maternity Return',
+  separationDate: 'Separation Date', separationRemarks: 'Separation Remarks', absentFrom: 'Absent From', maternityStartDate: 'Maternity Start', maternityExpectedReturn: 'Maternity Return',
   punchCard: 'Punch Card', emergencyPhone: 'Emergency Phone', grade: 'Grade', bloodGroup: 'Blood Group', line: 'Line', section: 'Section', subSection: 'SubSection',
   education: 'Education', confirmationDate: 'Confirmation Date', separated: 'Separated', salutation: 'Salutation (gender fallback only)',
   currentSalary: 'Current Salary', nid: 'National ID', tin: 'TIN', bankAccount: 'Bank Account No', mobileAccount: 'Mobile A/C No',
@@ -515,7 +516,7 @@ const FIELD_LABEL: Record<FieldKey, string> = {
 };
 const FIELD_ALIASES: [FieldKey, string[]][] = [
   ['empId', ['id', 'empid', 'employeeid', 'employeeidno', 'empidno', 'idnumber', 'employeeno', 'employeenumber', 'empnumber', 'employeecode', 'empcode', 'empno', 'idno', 'staffid', 'workerid', 'payrollid', 'code']],
-  ['name', ['name', 'employeename', 'empname', 'fullname', 'staffname', 'workername']],
+  ['name', ['name', 'employee', 'employeename', 'empname', 'fullname', 'staffname', 'workername']],
   ['designation', ['designation', 'desig', 'position', 'jobtitle', 'post', 'jobposition']],
   ['department', ['department', 'dept', 'departmentsection', 'sectiondepartment', 'deptsection', 'departmentname', 'deptname']],
   ['subSection', ['subsection', 'subsec', 'subsectionname', 'subsecname']],
@@ -588,7 +589,8 @@ const FIELD_FUZZY: [FieldKey, (k: string) => boolean][] = [
 const hkey = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 type HeaderMap = Partial<Record<FieldKey, number>>;
 /** Only garbled Bijoy-Bangla headers (any non-ASCII character) are skipped; every other HRMS column is imported. */
-const isExcludedHeader = (raw: unknown): boolean => /[^\x20-\x7E]/.test(String(raw ?? ''));
+// Line breaks inside a header ("Absent\nFrom") are normalised to a space first, so they are not mistaken for non-ASCII text.
+const isExcludedHeader = (raw: unknown): boolean => /[^\x20-\x7E]/.test(String(raw ?? '').replace(/\s+/g, ' '));
 /** Identity / pay / banking headers: still imported, but their values are never sent to the AI column matcher. */
 const isSensitiveHeader = (raw: unknown): boolean =>
   /nationalid|^nid|bank|account|salary|^tin$|^tin(no|number)|mobileac|acno|accno|wage|gross|passport|bkash|nagad|address/.test(hkey(raw));
@@ -1017,7 +1019,7 @@ const downloadTemplate = () => {
 
 // ---------- Maternity / Separation register import (full HRMS file or a simple ID-based sheet) ----------
 type RegKind = 'maternity' | 'separation';
-interface RegRow { rowNo: number; next: Employee; detail: string }
+interface RegRow { rowNo: number; next: Employee; detail: string; isNew: boolean }
 interface RegPreview { kind: RegKind; fileName: string; rows: RegRow[]; invalid: { rowNo: number; reason: string }[]; skipped: number; duplicates: number }
 interface RegImportState { busy: boolean; error: string; preview: RegPreview | null }
 // Header spellings that only make sense inside a register sheet ("Date", "Start Date" …), so they are not part of the global HRMS aliases.
@@ -1027,8 +1029,9 @@ const REG_EXTRA_ALIASES: Record<RegKind, [FieldKey, string[]][]> = {
     ['maternityExpectedReturn', ['returndate', 'enddate', 'todate', 'leaveto', 'leaveend', 'leaveenddate', 'dateto', 'returnon']],
   ],
   separation: [
-    ['separationDate', ['date', 'lastday', 'lastworkingdate', 'separationon']],
+    ['separationDate', ['date', 'lastday', 'lastworkingdate', 'separationon', 'separatedfrom']],
     ['separationType', ['type', 'reason', 'separationcategory']],
+    ['absentFrom', ['absentfrom']],
   ],
 };
 const scanRegisterWorkbook = (wb: XLSX.WorkBook, fileName: string, kind: RegKind): ImportScan => {
@@ -1069,21 +1072,28 @@ const buildRegisterPreview = (scan: ImportScan, kind: RegKind, existing: Employe
     if (!id) { invalid.push({ rowNo, reason: 'Missing Employee ID' }); continue; }
     const key = idKey(id);
     const ex = master.get(key);
-    if (!ex) { invalid.push({ rowNo, reason: `ID ${id}: not found in this unit's employee master (import the HRMS file first)` }); continue; }
     const status = normStatus(normText(cell(row, 'status')));
     let next: Employee, detail: string;
     if (kind === 'separation') {
       const rawType = normText(cell(row, 'separationType'));
       const date = parseDateLoose(cell(row, 'separationDate'));
       // A full HRMS file lists everybody: rows with no separation data (still Active) are simply not separations.
-      if (!date && !rawType && status?.status !== 'Separated') { skipped += 1; continue; }
-      if (!date) { invalid.push({ rowNo, reason: `ID ${id}: Separation Date is missing or not a valid date` }); continue; }
-      if (ex.joiningDate && date < ex.joiningDate) { invalid.push({ rowNo, reason: `ID ${id}: separation date is before the joining date (${prettyDate(ex.joiningDate)})` }); continue; }
-      const type = normSepType(rawType) || (rawType ? 'Others' : '') || status?.type || (ex.status === 'Separated' ? ex.separationType : '');
-      const remarks = normText(cell(row, 'separationRemarks')) || (ex.status === 'Separated' ? ex.separationRemarks : '');
-      next = finalizeEmployee({ ...ex, status: 'Separated', separationType: type, separationDate: date, separationRemarks: remarks });
-      detail = `${type || 'Type not specified'} • ${prettyDate(date)} • Service ${fmtService(serviceOf(next)) || '—'}`;
+      if (ex && !date && !rawType && status?.status !== 'Separated') { skipped += 1; continue; }
+      if (!date) { invalid.push({ rowNo, reason: `ID ${id}: Separated From / Separation Date is missing or not a valid date` }); continue; }
+      // ID not in the active master (standalone separation sheet): the full employee record is built from the sheet, so the active headcount is unchanged.
+      const base: Employee = ex ?? (normEmp({
+        empId: id, name: cell(row, 'name'), designation: cell(row, 'designation'), section: cell(row, 'section'), line: cell(row, 'line'),
+        department: normDepartmentMulti([cell(row, 'department'), cell(row, 'section'), cell(row, 'line')], cell(row, 'designation')),
+        joiningDate: parseDateLoose(cell(row, 'joiningDate')), dob: parseDateLoose(cell(row, 'dob')),
+        currentSalary: idText(cell(row, 'currentSalary')), nid: idText(cell(row, 'nid')),
+      }) as Employee);
+      if (base.joiningDate && date < base.joiningDate) { invalid.push({ rowNo, reason: `ID ${id}: separation date is before the joining date (${prettyDate(base.joiningDate)})` }); continue; }
+      const type = normSepType(rawType) || (rawType ? 'Others' : '') || status?.type || (base.status === 'Separated' ? base.separationType : '');
+      const remarks = normText(cell(row, 'separationRemarks')) || (base.status === 'Separated' ? base.separationRemarks : '');
+      next = finalizeEmployee({ ...base, status: 'Separated', separationType: type, separationDate: date, separationRemarks: remarks, absentFrom: parseDateLoose(cell(row, 'absentFrom')) || base.absentFrom });
+      detail = `${type || 'Type not specified'} • ${prettyDate(date)} • Service ${fmtService(serviceOf(next)) || '—'}${ex ? '' : ' • new record'}`;
     } else {
+      if (!ex) { invalid.push({ rowNo, reason: `ID ${id}: not found in this unit's employee master (import the HRMS file first)` }); continue; }
       const start = parseDateLoose(cell(row, 'maternityStartDate'));
       if (!start && status?.status !== 'Maternity Leave') { skipped += 1; continue; }
       if (!start) { invalid.push({ rowNo, reason: `ID ${id}: Maternity Start Date is missing or not a valid date` }); continue; }
@@ -1095,7 +1105,7 @@ const buildRegisterPreview = (scan: ImportScan, kind: RegKind, existing: Employe
       detail = `${prettyDate(start)} → ${prettyDate(ret)} • Service ${fmtService(serviceOf(next)) || '—'}`;
     }
     if (out.has(key)) duplicates += 1;
-    out.set(key, { rowNo, next, detail });
+    out.set(key, { rowNo, next, detail, isNew: !ex });
   }
   return { kind, fileName, rows: [...out.values()], invalid, skipped, duplicates };
 };
@@ -1356,6 +1366,20 @@ export const syncEmployeeMirror = async (unit: string, restGet: (path: string) =
   return true;
 };
 
+/** Reads the unit's employee master straight from Firestore (meta + buckets). Returns null when no cloud copy exists. Used by Gate Pass lookups. */
+export const fetchEmployeeMasterFromCloud = async (unit: string, restGet: (path: string) => Promise<any>): Promise<Employee[] | null> => {
+  const collectionId = `hr_employee_master_${unitIdOf(unit)}`;
+  const meta = await restGet(`${collectionId}/meta`);
+  if (!meta?.updatedAt) return null;
+  const docs = await Promise.all(Array.from({ length: BUCKETS }, (_, i) => restGet(`${collectionId}/b${i}`).catch(() => null)));
+  const out: Employee[] = [];
+  docs.forEach(d => {
+    if (!d || typeof d.payload !== 'string') return;
+    try { (JSON.parse(d.payload) as unknown[]).forEach(raw => { const e = normEmp(raw); if (e) out.push(e); }); } catch { /* skip a corrupt bucket */ }
+  });
+  return out;
+};
+
 const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
   selectedUnit, unitFullName, unitAddress, epyllionLogoUrl, canEdit, userRole, userName, isDark = true, restGet, restGetFresh, restSet,
 }) => {
@@ -1386,7 +1410,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
   const [matForm, setMatForm] = useState<MatForm | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [imp, setImp] = useState<ImportState | null>(null);
-  const [sepFilter, setSepFilter] = useState({ q: '', type: '', department: '', from: '', to: '' });
+  const [sepFilter, setSepFilter] = useState({ q: '', type: '', department: '', month: '', from: '', to: '' });
   const [matFilter, setMatFilter] = useState({ q: '', department: '' });
   const [sepPage, setSepPage] = useState(1);
   const [matPage, setMatPage] = useState(1);
@@ -1500,8 +1524,11 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     setEmployees(next);
     dirtyRef.current = true;
     setDirty(true);
+    // Device mirror is refreshed on every change so Gate Pass lookups see imports and edits immediately (cloud copy stays flagged unsaved until Save).
+    writeJSON(localKey, { unit, savedAt: new Date().toISOString(), synced: false, employees: next });
+    window.dispatchEvent(new Event('hr-employee-master-updated'));
     if (autoRef.current) scheduleSave();
-  }, [scheduleSave]);
+  }, [scheduleSave, localKey, unit]);
 
   const toggleAutoSave = () => {
     const next = !autoSave;
@@ -1527,6 +1554,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
         localSaved = String(local.savedAt || '');
         if (!cancelled) {
           empsRef.current = list; setEmployees(list);
+          writeJSON(localKey, { ...local, employees: list });
+          window.dispatchEvent(new Event('hr-employee-master-updated'));
           if (local.synced === false) {
             dirtyRef.current = true; setDirty(true);
             if (autoRef.current) scheduleSave();
@@ -1693,12 +1722,19 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     return employees.filter(e => e.status === 'Separated').filter(e => {
       if (sepFilter.type && (sepFilter.type === '__none' ? !!e.separationType : e.separationType !== sepFilter.type)) return false;
       if (sepFilter.department && e.department !== sepFilter.department) return false;
+      if (sepFilter.month && (e.separationDate || '').slice(0, 7) !== sepFilter.month) return false;
       if (sepFilter.from && (!e.separationDate || e.separationDate < sepFilter.from)) return false;
       if (sepFilter.to && (!e.separationDate || e.separationDate > sepFilter.to)) return false;
       if (q && !(e.empId.toLowerCase().includes(q) || e.name.toLowerCase().includes(q))) return false;
       return true;
     }).sort((a, b) => (b.separationDate || '').localeCompare(a.separationDate || '') || naturalCompare(a.empId, b.empId));
   }, [employees, sepFilter]);
+  // Months that actually have separations (YYYY-MM, newest first) for the Month Filter dropdown.
+  const sepMonths = useMemo(() => {
+    const months = new Set<string>();
+    employees.forEach(e => { if (e.status === 'Separated' && isoOk(e.separationDate)) months.add(e.separationDate.slice(0, 7)); });
+    return [...months].sort((a, b) => b.localeCompare(a));
+  }, [employees]);
   const sepTypeCounts = useMemo(() => {
     const m = new Map<string, number>();
     employees.forEach(e => { if (e.status === 'Separated') m.set(e.separationType || '__none', (m.get(e.separationType || '__none') || 0) + 1); });
@@ -1957,8 +1993,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
   const applyRegisterImport = () => {
     const p = regImp?.preview;
     if (!p || !p.rows.length) return;
-    const repl = new Map(p.rows.map(r => [idKey(r.next.empId), r.next]));
-    commit(empsRef.current.map(e => repl.get(idKey(e.empId)) || e));
+    const repl = new Map(p.rows.filter(r => !r.isNew).map(r => [idKey(r.next.empId), r.next]));
+    commit([...empsRef.current.map(e => repl.get(idKey(e.empId)) || e), ...p.rows.filter(r => r.isNew).map(r => r.next)]);
     setRegImp(null);
     setToast({ tone: 'ok', text: `${p.kind === 'maternity' ? 'Maternity Leave' : 'Separation'} import applied — ${fmtN(p.rows.length)} employee(s) updated${p.invalid.length ? `, ${fmtN(p.invalid.length)} row(s) skipped` : ''}.${autoRef.current ? '' : ' Press Save Data to store the changes.'}` });
   };
@@ -2294,6 +2330,10 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
+              <button type="button" onClick={() => { setSepFilter(f => ({ ...f, type: '' })); setSepPage(1); }} aria-pressed={!sepFilter.type}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition hover:bg-[#1e293b] ${!sepFilter.type ? 'border-rose-400/60 bg-rose-500/10 text-rose-300' : 'border-slate-700/60 text-slate-300'}`}>
+                All<span className="rounded-full bg-slate-700/50 px-1.5 text-[10px] font-extrabold tabular-nums text-slate-100">{fmtN([...sepTypeCounts.values()].reduce((a, b) => a + b, 0))}</span>
+              </button>
               {SEPARATION_TYPES.map((t, i) => (
                 <button key={t} type="button" onClick={() => { setSepFilter(f => ({ ...f, type: f.type === t ? '' : t })); setSepPage(1); }} aria-pressed={sepFilter.type === t}
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition hover:bg-[#1e293b] ${sepFilter.type === t ? 'border-rose-400/60 bg-rose-500/10 text-rose-300' : 'border-slate-700/60 text-slate-300'}`}>
@@ -2307,10 +2347,14 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
               <input value={sepFilter.q} onChange={e => { setSepFilter(f => ({ ...f, q: e.target.value })); setSepPage(1); }} placeholder="Search ID / name" aria-label="Search separation register" className={`${INPUT} col-span-2 md:col-span-1`} />
               <select aria-label="Department" value={sepFilter.department} onChange={e => { setSepFilter(f => ({ ...f, department: e.target.value })); setSepPage(1); }} className={INPUT}>
                 <option value="">All Departments</option>{DEPARTMENTS.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <select aria-label="Month" value={sepFilter.month} onChange={e => { setSepFilter(f => ({ ...f, month: e.target.value })); setSepPage(1); }} className={INPUT}>
+                <option value="">All Months</option>
+                {sepMonths.map(m => <option key={m} value={m}>{new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })}</option>)}
               </select>
               <input type="date" aria-label="Separated from" value={sepFilter.from} onChange={e => { setSepFilter(f => ({ ...f, from: e.target.value })); setSepPage(1); }} className={`${INPUT} ${isDark ? '[color-scheme:dark]' : ''}`} />
               <input type="date" aria-label="Separated to" value={sepFilter.to} onChange={e => { setSepFilter(f => ({ ...f, to: e.target.value })); setSepPage(1); }} className={`${INPUT} ${isDark ? '[color-scheme:dark]' : ''}`} />

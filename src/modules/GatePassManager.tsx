@@ -8,7 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { ChevronDown, DoorOpen, FileSpreadsheet, Lock, Printer, Save, Trash2, Unlock } from 'lucide-react';
-import { employeeMirrorKey, syncEmployeeMirror } from './TotalManpowerDatabase';
+import { employeeMirrorKey, fetchEmployeeMasterFromCloud } from './TotalManpowerDatabase';
 import { CORPORATE_CSS, PRINT_TRIGGER, corporateHeader, esc, openPrintWindow, signatureFooter } from './printKit';
 
 export interface GatePassManagerProps {
@@ -88,6 +88,7 @@ const GatePassManager: React.FC<GatePassManagerProps> = ({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const [draft, setDraft] = useState<Draft>(blank);
+  const [idOpen, setIdOpen] = useState(false);
   const [employees, setEmployees] = useState<Map<string, any>>(new Map());
   const [period, setPeriod] = useState<Period>('month');
   const [anchor, setAnchor] = useState(() => toISO(new Date()));
@@ -106,18 +107,26 @@ const GatePassManager: React.FC<GatePassManagerProps> = ({
   recRef.current = records;
   useEffect(() => { if (!allowEdit) setUnlocked(false); }, [allowEdit]);
 
-  // ---------- Employee master (Total Manpower) ----------
+  // ---------- Employee master (Total Manpower) — device mirror + Firestore, for the active unit ----------
   useEffect(() => {
     let off = false;
-    const read = () => {
+    const readLocal = () => {
       const m = new Map<string, any>();
       (readJSON(employeeMirrorKey(unit))?.employees || []).forEach((e: any) => m.set(idKey(e.empId), e));
       return m;
     };
-    const local = read();
-    setEmployees(local);
-    if (!local.size) void syncEmployeeMirror(unit, restGet).then(() => { if (!off) setEmployees(read()); }).catch(() => undefined);
-    const refresh = () => setEmployees(read());
+    setEmployees(readLocal());
+    // Cloud copy is merged in; when the device copy holds unsaved edits, those win over the cloud for the same ID.
+    void fetchEmployeeMasterFromCloud(unit, restGet).then(cloud => {
+      if (off || !cloud) return;
+      const unsaved = readJSON(employeeMirrorKey(unit))?.synced === false;
+      setEmployees(prev => {
+        const m = new Map(prev);
+        cloud.forEach(e => { const k = idKey(e.empId); if (!(unsaved && m.has(k))) m.set(k, e); });
+        return m;
+      });
+    }).catch(() => undefined);
+    const refresh = () => setEmployees(readLocal());
     window.addEventListener('hr-employee-master-updated', refresh);
     return () => { off = true; window.removeEventListener('hr-employee-master-updated', refresh); };
   }, [unit, restGet]);
@@ -173,6 +182,15 @@ const GatePassManager: React.FC<GatePassManagerProps> = ({
 
   // ---------- Entry form ----------
   const matched = employees.get(idKey(draft.empId));
+  // Instant suggestions: any employee whose ID or name contains what has been typed so far.
+  const suggestions = useMemo(() => {
+    const q = draft.empId.trim().toUpperCase();
+    if (!q) return [];
+    return [...employees.values()]
+      .filter(e => idKey(String(e.empId || '')).includes(q) || String(e.name || '').toUpperCase().includes(q))
+      .sort((a, b) => Number(!idKey(a.empId).startsWith(q)) - Number(!idKey(b.empId).startsWith(q)) || String(a.empId).localeCompare(String(b.empId), undefined, { numeric: true, sensitivity: 'base' }))
+      .slice(0, 8);
+  }, [employees, draft.empId]);
   const setId = (v: string) => {
     const e = employees.get(idKey(v));
     setDraft(d => ({ ...d, empId: v, ...(e ? { name: e.name || '', designation: e.designation || '', department: [e.department, e.section && e.section !== e.department ? e.section : ''].filter(Boolean).join(' / ') } : {}) }));
@@ -319,7 +337,20 @@ ${rowsOf().map((r, i) => `<tr><td>${i + 1}</td>${r.map(c => `<td>${esc(c)}</td>`
         <h3 className="mb-3 text-sm font-bold">New Gate Pass Entry {!editable && <span className={`text-[11px] font-normal ${muted}`}>— {allowEdit ? 'click Unlock to Edit to add entries' : 'read-only'}</span>}</h3>
         <fieldset disabled={!editable} className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
           <label className={lbl}>Date<input type="date" className={inp} value={draft.date} onChange={e => setDraft(d => ({ ...d, date: e.target.value }))} /></label>
-          <label className={lbl}>Office ID<input className={inp} value={draft.empId} onChange={e => setId(e.target.value)} placeholder="e.g. 1001" /></label>
+          <div className="relative">
+            <label className={lbl}>Office ID<input className={inp} value={draft.empId} onChange={e => { setId(e.target.value); setIdOpen(true); }} onFocus={() => setIdOpen(true)} onBlur={() => setIdOpen(false)} placeholder="e.g. 1001 or name" autoComplete="off" /></label>
+            {idOpen && suggestions.length > 0 && (
+              <ul className="absolute left-0 right-0 top-full z-30 mt-1 max-h-60 overflow-auto rounded-lg border border-slate-600 bg-[#0f172a] py-1 text-xs shadow-xl">
+                {suggestions.map(s => (
+                  <li key={s.empId}>
+                    <button type="button" onMouseDown={e => { e.preventDefault(); setId(s.empId); setIdOpen(false); }} className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-slate-200 hover:bg-emerald-500/15">
+                      <span className="font-semibold">{s.empId}</span><span className="truncate text-slate-400">{s.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <label className={`${lbl} lg:col-span-2`}>Name<input className={inp} value={draft.name} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} placeholder={matched ? '' : 'Auto-filled from Total Manpower'} /></label>
           <label className={lbl}>Designation<input className={inp} value={draft.designation} onChange={e => setDraft(d => ({ ...d, designation: e.target.value }))} /></label>
           <label className={lbl}>Department / Section<input className={inp} value={draft.department} onChange={e => setDraft(d => ({ ...d, department: e.target.value }))} /></label>
