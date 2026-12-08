@@ -219,7 +219,12 @@ const readJSON = (key: string): any => { try { const s = localStorage.getItem(ke
 const writeJSON = (key: string, value: unknown): boolean => {
   try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (error) { console.error(`Could not write "${key}" to this device.`, error); return false; }
 };
-const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+/** Compact device-mirror row: only the lookup fields Gate Pass and the Manpower dashboard read. Full records stay in Firestore. */
+const MIRROR_FIELDS = ['empId', 'punchCard', 'name', 'designation', 'department', 'section', 'line', 'grade', 'gender', 'mobile', 'category', 'status', 'separationType', 'separationDate', 'joiningDate'] as const;
+const toMirror = (e: Employee) => Object.fromEntries(MIRROR_FIELDS.map(k => [k, e[k]]));
+const writeMirror = (key: string, unit: string, savedAt: string, synced: boolean, list: Employee[]): boolean =>
+  writeJSON(key, { unit, savedAt, synced, compact: true, employees: list.map(toMirror) });
+const naturalCompare =(a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 // ---------- Derived employee values ----------
 const calcAge = (dob: string, ref = todayISO()): number | null => {
@@ -1361,7 +1366,7 @@ export const syncEmployeeMirror = async (unit: string, restGet: (path: string) =
     } catch { return false; }
   }
   if (remote.length !== Number(meta.count || 0)) return false;
-  writeJSON(localKey, { unit, savedAt: String(meta.updatedAt), synced: true, employees: remote });
+  writeMirror(localKey, unit, String(meta.updatedAt), true, remote);
   window.dispatchEvent(new Event('hr-employee-master-updated'));
   return true;
 };
@@ -1475,7 +1480,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     const list = empsRef.current;
     const startVersion = versionRef.current;
     const stamp = new Date().toISOString();
-    const stored = writeJSON(localKey, { unit, savedAt: stamp, synced: false, employees: list });
+    const stored = writeMirror(localKey, unit, stamp, false, list);
     setSaveState('saving');
     try {
       const buckets: Employee[][] = Array.from({ length: BUCKETS }, () => []);
@@ -1489,7 +1494,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       }
       await restSet(collectionId, 'meta', { unit, count: list.length, buckets: BUCKETS, schema: 1, updatedAt: stamp, updatedBy: userName || userRole || '' });
       remoteKnownRef.current = true;
-      writeJSON(localKey, { unit, savedAt: stamp, synced: true, employees: list });
+      writeMirror(localKey, unit, stamp, true, list);
       window.dispatchEvent(new Event('hr-employee-master-updated'));
       if (versionRef.current === startVersion) { dirtyRef.current = false; setDirty(false); }
       setSaveState('saved');
@@ -1525,7 +1530,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
     dirtyRef.current = true;
     setDirty(true);
     // Device mirror is refreshed on every change so Gate Pass lookups see imports and edits immediately (cloud copy stays flagged unsaved until Save).
-    writeJSON(localKey, { unit, savedAt: new Date().toISOString(), synced: false, employees: next });
+    writeMirror(localKey, unit, new Date().toISOString(), false, next);
     window.dispatchEvent(new Event('hr-employee-master-updated'));
     if (autoRef.current) scheduleSave();
   }, [scheduleSave, localKey, unit]);
@@ -1549,12 +1554,13 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
       const local = readJSON(localKey);
       let list: Employee[] = [];
       let localSaved = '';
-      if (local && Array.isArray(local.employees)) {
+      // A compact device copy lacks the full columns, so it is never used as the working set — the cloud copy is always loaded instead.
+      if (local && Array.isArray(local.employees) && !local.compact) {
         list = local.employees.map(normEmp).filter((e: Employee | null): e is Employee => !!e);
         localSaved = String(local.savedAt || '');
         if (!cancelled) {
           empsRef.current = list; setEmployees(list);
-          writeJSON(localKey, { ...local, employees: list });
+          writeMirror(localKey, unit, localSaved, local.synced !== false, list);
           window.dispatchEvent(new Event('hr-employee-master-updated'));
           if (local.synced === false) {
             dirtyRef.current = true; setDirty(true);
@@ -1562,6 +1568,8 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
             setToast({ tone: 'warn', text: 'This device holds changes that were not saved to the cloud yet — they will be re-sent on the next save.' });
           }
         }
+      } else if (local?.compact && local.synced === false && !cancelled) {
+        setToast({ tone: 'warn', text: 'Unsaved edits kept on this device were in compact form and cannot be restored — the cloud copy is loaded. Please re-enter them.' });
       }
       const get = force && restGetFresh ? restGetFresh : restGet;
       try {
@@ -1587,7 +1595,7 @@ const TotalManpowerDatabase: React.FC<TotalManpowerDatabaseProps> = ({
           if (!failed && remote.length === Number(meta.count || 0)) {
             sigsRef.current = sigs;
             empsRef.current = remote; setEmployees(remote);
-            writeJSON(localKey, { unit, savedAt: String(meta.updatedAt), synced: true, employees: remote });
+            writeMirror(localKey, unit, String(meta.updatedAt), true, remote);
             window.dispatchEvent(new Event('hr-employee-master-updated'));
             setLastSaved(String(meta.updatedAt));
             if (force) setToast({ tone: 'ok', text: `Synced ${fmtN(remote.length)} employee records from Firestore.` });
