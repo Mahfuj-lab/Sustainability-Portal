@@ -674,6 +674,34 @@ const requestPortalAi = async (payload: Record<string, unknown>): Promise<string
   return reply;
 };
 
+/** Year options for the AI search dropdown. 0 = All Years. */
+const SEARCH_YEARS = [0, 2024, 2025, 2026, 2027, 2028, 2029, 2030];
+
+/** Live Firestore data (device copy as fallback) for Production, Electricity, Gate Pass and Manpower, merged for the AI prompt. */
+const loadLiveSearchRecords = async (units: string[], years: number[]): Promise<SavedWorkspaceRecord[]> => {
+  const reads: Promise<SavedWorkspaceRecord | null>[] = [];
+  units.forEach(unit => {
+    const unitId = unit.replace(/[^A-Za-z0-9_-]+/g, '_');
+    years.forEach(year => ['prod_ops', 'process_electricity'].forEach(moduleId => reads.push(
+      restGet(`inventory_data/${unit}_${year}_${moduleId}`).then(doc => doc?.data ?? null).catch(() => null).then(remote => {
+        const data = remote ?? safeParse(localStorage.getItem(`${moduleId}_${unit}_${year}`));
+        return data && typeof data === 'object' ? { unit, year, moduleId, data } : null;
+      }),
+    )));
+    reads.push(restGet(`hr_gate_pass_${unitId}/register`).catch(() => null).then(remote => {
+      let list: unknown = null;
+      try { list = remote?.payload ? JSON.parse(remote.payload) : null; } catch { list = null; }
+      const records = Array.isArray(list) ? list : safeParse(localStorage.getItem(`hr_gate_pass_${unitId}`))?.records;
+      return Array.isArray(records) ? { unit, moduleId: 'hr_gate_pass', data: { records: records.slice(-300) } } : null;
+    }));
+    reads.push(restGet(`hr_manpower/${unit}_latest`).catch(() => null).then(remote => {
+      const latest = remote?.date ? remote : safeParse(localStorage.getItem(`hr_manpower_latest_${unit}`));
+      return latest ? { unit, moduleId: 'hr_total_manpower', data: latest } : null;
+    }));
+  });
+  return (await Promise.all(reads)).filter((record): record is SavedWorkspaceRecord => !!record);
+};
+
 interface SavedWorkspaceRecord {
   id?: string;
   unit?: string;
@@ -3783,7 +3811,8 @@ const App: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [searchCategory, setSearchCategory] = useState('All');
   const [searchUnitScope, setSearchUnitScope] = useState<'active' | 'all'>('active');
-  const [searchYear, setSearchYear] = useState<number>(() => [2023, 2024, 2025, 2026].includes(year) ? year : 2026);
+  const [searchYear, setSearchYear] = useState<number>(year);
+  useEffect(() => { setSearchYear(year); }, [year]);
   const [searchMonth, setSearchMonth] = useState(-1);
   const [smartSearchAnswer, setSmartSearchAnswer] = useState<SmartAnswer | null>(null);
   const [smartSearchLoading, setSmartSearchLoading] = useState(false);
@@ -4431,7 +4460,7 @@ const App: React.FC = () => {
             <label className="text-[9px] font-semibold text-slate-400">Year
               <select value={searchYear} onChange={event => { setSearchYear(Number(event.target.value)); setSmartSearchAnswer(null); }}
                 className="mt-1 w-full rounded-lg border border-white/10 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-100">
-                {[2023, 2024, 2025, 2026].map(value => <option key={value} value={value}>{value}</option>)}
+                {SEARCH_YEARS.map(value => <option key={value} value={value}>{value || 'All Years'}</option>)}
               </select>
             </label>
             <label className="text-[9px] font-semibold text-slate-400">Month
@@ -4692,7 +4721,7 @@ const App: React.FC = () => {
     const selectedMonth = queryMonth >= 0 ? queryMonth : searchMonth;
     return searchRecords
       .filter(record => scope.includes(String(record.unit || '')))
-      .filter(record => String(record.year || '') === String(selectedYear))
+      .filter(record => !selectedYear || String(record.year || '') === String(selectedYear))
       .filter(record => selectedMonth < 0 || monthlyRows(record.data ?? record.config ?? record.rows).some(row => MONTH_INDEX(row.month) === selectedMonth)
         || Number(String(record.date || '').slice(5, 7)) - 1 === selectedMonth)
       .filter(record => {
@@ -4717,22 +4746,29 @@ const App: React.FC = () => {
       const records = await loadSearchRecords(true);
       const canQueryAll = canViewAllTenUnits && searchUnitScope === 'all';
       const unitScope = canQueryAll || isGroup ? FACTORIES : [factory];
-      const accessibleRecords = records.filter(record => {
+      // Year: one mentioned in the question wins, otherwise the dropdown (which follows the header year). 0 = All Years.
+      const queryYear = Number(searchText.match(/\b20\d{2}\b/)?.[0]) || 0;
+      const aiYear = queryYear || searchYear;
+      const liveRecords = await loadLiveSearchRecords(unitScope, aiYear ? [aiYear] : SEARCH_YEARS.filter(Boolean));
+      const liveSet = new Set(liveRecords);
+      const accessibleRecords = [...liveRecords, ...records].filter(record => {
         const moduleId = routeForRecord(record);
         return unitScope.includes(String(record.unit || '')) && Boolean(moduleId) && canAccessModule(moduleId);
       });
       const categoryRecords = searchCategory === 'All' ? accessibleRecords
         : accessibleRecords.filter(record => categoryForRecord(record) === searchCategory);
-      const metricAnswer = answerSmartMetric(searchText, categoryRecords, factory, searchYear, canQueryAll || isGroup, searchMonth);
-      const direct = metricAnswer || (!detectSmartMetric(searchText)
-        ? answerFromSavedRecords(searchText, categoryRecords, factory, searchYear)
+      const metricAnswer = aiYear ? answerSmartMetric(searchText, categoryRecords, factory, aiYear, canQueryAll || isGroup, searchMonth) : null;
+      const direct = metricAnswer || (aiYear > 0 && !detectSmartMetric(searchText)
+        ? answerFromSavedRecords(searchText, categoryRecords, factory, aiYear)
         : null);
       const candidate = direct?.record || categoryRecords.find(record =>
         /portal_document_index|document_search_index|document|policy|sop|certificate|license|legal/i.test(
           `${record.id || ''} ${record.moduleId || ''} ${record.subModule || ''}`,
         )) || categoryRecords[0];
       if (candidate) {
-        const evidence = categoryRecords.slice(0, 12).map(record => ({
+        // Live Firestore/device data goes first so it is never cut off by the evidence limit.
+        const evidenceRecords = [...categoryRecords.filter(record => liveSet.has(record)), ...categoryRecords.filter(record => !liveSet.has(record)).slice(0, 12)];
+        const evidence = evidenceRecords.map(record => ({
           unit: record.unit,
           year: record.year,
           moduleId: record.moduleId,
@@ -4744,7 +4780,7 @@ const App: React.FC = () => {
           const answer = await requestPortalAi({
             task: 'smart_search',
             systemInstruction: 'Answer the user using only the supplied authorized sustainability portal records and indexed document text. Cite unit, year, document, or record details where available. If evidence is insufficient, state that clearly. Be concise.',
-            prompt: `Question: ${searchText}\n\nAuthorized matching portal records and document text:\n${JSON.stringify(evidence).slice(0, 50000)}`,
+            prompt: `Question: ${searchText}\nYear scope: ${aiYear || 'All Years (2024–2030)'}\n\nAuthorized matching portal records and document text:\n${JSON.stringify(evidence).slice(0, 50000)}`,
           });
           setSmartSearchAnswer({ answer, record: candidate, terms: searchQueryTokens(searchText) });
         } catch (error) {
