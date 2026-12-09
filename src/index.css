@@ -581,3 +581,163 @@ div.mp-native.mp-light tr.mp-hl-violet > td { background-color: #ede9fe !importa
   font-weight: 700 !important;
 }
 
+/* Light-card text, including KPI cards that are themselves buttons. */
+[data-theme="epyllion_minimal"] main :is(
+  .text-white, .text-slate-100, .text-slate-200, [style*="color: white"]
+):not(:where(
+  thead *, button:is(
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+    .bg-green-500, .bg-green-600, .bg-green-700,
+    .bg-teal-500, .bg-teal-600, .bg-teal-700,
+    .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-orange-500, .bg-orange-600, .bg-orange-700,
+    .bg-amber-500, .bg-amber-600, .bg-amber-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700,
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+    [class~="bg-[#008542]"]
+  ), button:is(
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+    .bg-green-500, .bg-green-600, .bg-green-700,
+    .bg-teal-500, .bg-teal-600, .bg-teal-700,
+    .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-orange-500, .bg-orange-600, .bg-orange-700,
+    .bg-amber-500, .bg-amber-600, .bg-amber-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700,
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+    [class~="bg-[#008542]"]
+  ) *, [class*="bg-gradient-"], [style*="background"]
+)) {
+  color: #0F172A !important;
+  opacity: 1 !important;
+  text-shadow: none !important;
+}
+
+/* Number badges inside designation and other filter chips. */
+[data-theme="epyllion_minimal"] main button span.rounded-full:is(
+  .bg-slate-700, .bg-slate-800, .bg-slate-900,
+  [class*="bg-slate-700/"], [class*="bg-slate-800/"], [class*="bg-slate-900/"],
+  [class~="bg-black/30"], [class~="bg-white/10"]
+) {
+  background: #ECFDF5 !important;
+  border: 1px solid #A7F3D0 !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  color: #065F46 !important;
+  -webkit-text-fill-color: #065F46 !important;
+}
+
+[data-theme="epyllion_minimal"][data-theme="epyllion_minimal"][data-theme="epyllion_minimal"] main table thead th {
+  background-color: #008542 !important;
+  border-color: #006B35 !important;
+}
+[data-theme="epyllion_minimal"][data-theme="epyllion_minimal"][data-theme="epyllion_minimal"] main table thead th,
+[data-theme="epyllion_minimal"][data-theme="epyllion_minimal"][data-theme="epyllion_minimal"] main table thead th :is(span, div, p, label):not(:where(button *)) {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+}
+[data-theme="epyllion_minimal"][data-theme="epyllion_minimal"][data-theme="epyllion_minimal"] main table thead :is(input, select, textarea) {
+  background-color: #FFFFFF !important;
+  color: #0F172A !important;
+  -webkit-text-fill-color: #0F172A !important;
+  border: 1px solid #CBD5E1 !important;
+}
+
+/* Outline actions stay distinct from solid primary and destructive actions. */
+[data-theme="epyllion_minimal"] main button:is([class*="border"], .bg-white, .bg-transparent, thead button):not(
+  .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+  .bg-green-500, .bg-green-600, .bg-green-700,
+  .bg-teal-500, .bg-teal-600, .bg-teal-700,
+  .bg-red-500, .bg-red-600, .bg-red-700,
+  .bg-rose-500, .bg-rose-600, .bg-rose-700,
+  .bg-orange-500, .bg-orange-600, .bg-orange-700,
+  .bg-amber-500, .bg-amber-600, .bg-amber-700,
+  .bg-blue-500, .bg-blue-600, .bg-blue-700,
+  .bg-sky-500, .bg-sky-600, .bg-sky-700,
+  .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+  [class~="bg-[#008542]"], [class*="bg-gradient-"]
+) {
+  background-color: #F8FAFC !important;
+  border: 1px solid #E2E8F0 !important;
+  color: #0F172A !important;
+  font-weight: 700 !important;
+}
+[data-theme="epyllion_minimal"][data-theme="epyllion_minimal"][data-theme="epyllion_minimal"] main table thead button {
+  -webkit-text-fill-color: currentColor !important;
+}
+[data-theme="epyllion_minimal"] main button[aria-pressed="true"]:is([class*="border"], .bg-white, .bg-transparent, thead button):not(
+  .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+  .bg-green-500, .bg-green-600, .bg-green-700,
+  .bg-teal-500, .bg-teal-600, .bg-teal-700,
+  .bg-red-500, .bg-red-600, .bg-red-700,
+  .bg-rose-500, .bg-rose-600, .bg-rose-700,
+  .bg-orange-500, .bg-orange-600, .bg-orange-700,
+  .bg-amber-500, .bg-amber-600, .bg-amber-700,
+  .bg-blue-500, .bg-blue-600, .bg-blue-700,
+  .bg-sky-500, .bg-sky-600, .bg-sky-700,
+  .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+  [class~="bg-[#008542]"], [class*="bg-gradient-"]
+) {
+  background-color: #ECFDF5 !important;
+  border-color: #008542 !important;
+}
+
+[data-theme="epyllion_minimal"] main :is(.bg-amber-50, .bg-yellow-50, [class~="bg-amber-500/10"]) {
+  background-color: #FFFBEB !important;
+  border-color: #FCD34D !important;
+  color: #78350F !important;
+  -webkit-text-fill-color: #78350F !important;
+}
+[data-theme="epyllion_minimal"] main :is(.bg-emerald-50, [class~="bg-emerald-500/10"]):not(button) {
+  background-color: #ECFDF5 !important;
+  border-color: #A7F3D0 !important;
+  color: #065F46 !important;
+  -webkit-text-fill-color: #065F46 !important;
+}
+[data-theme="epyllion_minimal"] main :is(.bg-sky-50, .bg-blue-50, [class~="bg-sky-500/10"]) {
+  background-color: #EFF6FF !important;
+  border-color: #93C5FD !important;
+  color: #1E3A8A !important;
+  -webkit-text-fill-color: #1E3A8A !important;
+}
+[data-theme="epyllion_minimal"] main :is(.bg-amber-50, .bg-yellow-50, [class~="bg-amber-500/10"]) :is(span, p, div, label):not(:where(button *)) {
+  color: #78350F !important;
+  -webkit-text-fill-color: #78350F !important;
+}
+[data-theme="epyllion_minimal"] main :is(.bg-emerald-50, [class~="bg-emerald-500/10"]):not(button) :is(span, p, div, label):not(:where(button *)) {
+  color: #065F46 !important;
+  -webkit-text-fill-color: #065F46 !important;
+}
+[data-theme="epyllion_minimal"] main :is(.bg-sky-50, .bg-blue-50, [class~="bg-sky-500/10"]) :is(span, p, div, label):not(:where(button *)) {
+  color: #1E3A8A !important;
+  -webkit-text-fill-color: #1E3A8A !important;
+}
+
+/* Midnight is set on the document; midnight-dark is the app's inner theme wrapper. */
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) input:is(:disabled, [readonly]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="range"]),
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) :is(select:disabled, textarea:disabled, textarea[readonly]) {
+  opacity: 1 !important;
+  background-color: #1E293B !important;
+  color: #F8FAFC !important;
+  -webkit-text-fill-color: #F8FAFC !important;
+}
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) :is(.opacity-50, .opacity-60) {
+  opacity: 1 !important;
+  color: #E2E8F0 !important;
+}
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) :is(td, th):is(.opacity-50, .opacity-60) {
+  background-color: #0F172A !important;
+}
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) :is(td, th):is(.opacity-50, .opacity-60) :is(span, div, p, label) {
+  color: #E2E8F0 !important;
+  -webkit-text-fill-color: #E2E8F0 !important;
+}
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark):is([data-theme="midnight"], [data-theme="midnight-dark"], .dark):is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) table thead th,
+:is([data-theme="midnight"], [data-theme="midnight-dark"], .dark):is([data-theme="midnight"], [data-theme="midnight-dark"], .dark):is([data-theme="midnight"], [data-theme="midnight-dark"], .dark) table thead th :is(span, div, p, label):not(:where(button *)) {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+}
+
