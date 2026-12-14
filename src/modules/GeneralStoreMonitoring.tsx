@@ -8,7 +8,7 @@
  * What it does
  *  1. Reads the Annual Budget workbook (.xlsx/.xls/.xlsb/.csv) and keeps ONLY
  *     "General office stationery" and "Production stationery" rows
- *     (duplicates combined, Yearly / Monthly / Weekly budget derived).
+ *     (each matching workbook row retained; Yearly / Monthly / Weekly budget derived).
  *  2. Reads the Weekly / Monthly Store-Issue workbook (or manual entry) and keeps ONLY
  *     budgeted items, auto-pricing every issue from the Budget `Rate`.
  *  3. Executive dashboard, early over-consumption warning, charts, two tables,
@@ -35,6 +35,7 @@ export interface GeneralStoreMonitoringProps {
   isDark: boolean;
   canEdit: boolean;
 }
+interface MatrixRow { item: BudgetItem; monthQty: number[]; totalQty: number; usedAmt: number; remaining: number; }
 
 type Cat = 'General office stationery' | 'Production stationery';
 type WeekNo = 1 | 2 | 3 | 4;
@@ -110,6 +111,7 @@ const CATS: Cat[] = ['General office stationery', 'Production stationery'];
 const WEEKS: WeekNo[] = [1, 2, 3, 4];
 const IGNORE = '__ignore__';
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const FY_MONTH_NAMES = ['July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March', 'April', 'May', 'June'];
 const DEFAULT_DEPTS = ['Admin', 'Quality', 'Sewing', 'Cutting', 'Finishing', 'MCD', 'Maintenance', 'IE', 'Medical', 'Operation', 'Security', 'EPM', 'Accounts', 'IT', 'Marketing & Merchandising'];
 const PAGE_SIZE = 100;
 const CHUNK_CHARS = 600_000; // keeps every Firestore document well under the 1 MiB limit
@@ -462,6 +464,7 @@ const BUDGET_SPECS: Record<string, FieldSpec> = {
   name: { exact: ['type item name', 'item name', 'name of item', 'items', 'item', 'particulars', 'material name', 'product name', 'description'], contains: ['item name'] },
   uom: { exact: ['uom', 'unit of measure', 'unit', 'mou'] },
   qty: { exact: ['qty', 'quantity', 'budget qty', 'yearly qty', 'annual qty'] },
+  code: { exact: ['code', 'item code', 'material code', 'item no', 'item number'] },
   rate: { exact: ['rate', 'unit rate', 'unit price', 'price', 'rate bdt', 'rate tk'] },
   freq: { exact: ['yearly frequency', 'frequency', 'freq', 'yearly freq'] },
   total: { exact: ['total amount', 'budget amount', 'yearly amount', 'total'] },
@@ -470,7 +473,7 @@ const BUDGET_SPECS: Record<string, FieldSpec> = {
 };
 interface BudgetParse {
   items: BudgetItem[]; fy: string; sheet: string; headerRow: number;
-  scanned: number; matchedRows: number; combined: number; skippedNoName: number;
+  scanned: number; matchedRows: number; skippedNoName: number;
   totals: Record<Cat, { items: number; amt: number }>;
 }
 function fyFromText(s: string): string | null {
@@ -498,9 +501,9 @@ function parseBudget(sheets: SheetData[], fileName: string): BudgetParse {
     throw new Error('Could not find the budget table. The sheet needs columns like "Group / BGT Head", "Type / Item Name", "Qty", "Rate" and "Total Amount".');
   }
   const { sheet, hi, cols } = best;
-  const acc = new Map<string, BudgetItem & { _fy: string[] }>();
+  const items: BudgetItem[] = [];
   const fyVotes = new Map<string, number>();
-  let matchedRows = 0; let combined = 0; let skippedNoName = 0; let scanned = 0;
+  let matchedRows = 0; let skippedNoName = 0; let scanned = 0;
   for (let r = hi + 1; r < sheet.rows.length; r++) {
     const row = sheet.rows[r]; if (!row) continue;
     scanned++;
@@ -516,25 +519,19 @@ function parseBudget(sheets: SheetData[], fileName: string): BudgetParse {
     const ya = rate > 0 && yq > 0 ? yq * rate : total;
     if (yq <= 0 && ya <= 0) { skippedNoName++; continue; }
     const uom = cols.uom >= 0 ? str(row[cols.uom]) : '';
-    const key = `${cat === 'General office stationery' ? 'G' : 'P'}|${normStr(name)}|${uomNorm(uom)}`;
+    const code = cols.code >= 0 ? str(row[cols.code]) : '';
+    const key = `${cat === 'General office stationery' ? 'G' : 'P'}|${r + 1}|${normStr(code)}|${normStr(name)}|${uomNorm(uom)}`;
     matchedRows++;
     if (cols.fy >= 0) { const fy = fyFromText(str(row[cols.fy])); if (fy) fyVotes.set(fy, (fyVotes.get(fy) ?? 0) + 1); }
-    const prev = acc.get(key);
-    if (prev) {
-      prev.yearlyQty += yq; prev.yearlyAmt += ya; prev.rows += 1; combined++;
-      prev.rate = prev.yearlyQty > 0 ? prev.yearlyAmt / prev.yearlyQty : prev.rate;
-    } else {
-      acc.set(key, { key, name, category: cat, uom: uom || 'Pcs', rate: yq > 0 ? ya / yq : rate, yearlyQty: yq, yearlyAmt: ya, rows: 1, _fy: [] });
-    }
+    items.push({ key, name, category: cat, uom: uom || 'Pcs', rate: yq > 0 ? ya / yq : rate, yearlyQty: yq, yearlyAmt: ya, rows: 1 });
   }
-  if (!acc.size) throw new Error('No "General office stationery" or "Production stationery" rows were found in this file.');
-  const items: BudgetItem[] = [...acc.values()].map(({ _fy, ...b }) => { void _fy; return b; })
-    .sort((a, b) => (a.category === b.category ? a.name.localeCompare(b.name) : a.category === CATS[0] ? -1 : 1));
+  if (!items.length) throw new Error('No "General office stationery" or "Production stationery" rows were found in this file.');
+  items.sort((a, b) => (a.category === b.category ? a.name.localeCompare(b.name) : a.category === CATS[0] ? -1 : 1));
   let fy = [...fyVotes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
   if (!fy) fy = fyFromText(fileName) ?? currentFy();
   const totals: BudgetParse['totals'] = { 'General office stationery': { items: 0, amt: 0 }, 'Production stationery': { items: 0, amt: 0 } };
   for (const it of items) { totals[it.category].items++; totals[it.category].amt += it.yearlyAmt; }
-  return { items, fy, sheet: sheet.name, headerRow: hi + 1, scanned, matchedRows, combined, skippedNoName, totals };
+  return { items, fy, sheet: sheet.name, headerRow: hi + 1, scanned, matchedRows, skippedNoName, totals };
 }
 
 /* ============================================================================
@@ -550,6 +547,7 @@ const ISSUE_SPECS: Record<string, FieldSpec> = {
   desc: { exact: ['item description', 'description', 'specification', 'spec'] },
   color: { exact: ['color', 'colour'] },
   size: { exact: ['size'] },
+  voucher: { exact: ['voucher no', 'voucher number', 'voucher', 'issue voucher', 'reference no', 'reference number', 'ref no'] },
 };
 interface IssueTable { sheet: string; headerRow: number; rows: unknown[][]; cols: Record<string, number>; }
 function locateIssueTable(sheets: SheetData[]): IssueTable {
@@ -616,8 +614,10 @@ function analyzeIssues(t: IssueTable, fyOpt: string, matcher: Matcher, user: str
       rv.count++; rv.qty += qty; review.set(nk, rv);
     }
     const dept = cleanDept(get(row, c.dept));
-    const remarks = [str(get(row, c.desc)), str(get(row, c.color)), str(get(row, c.size))].filter(Boolean).join(' / ');
-    const base = `${date}|${dept}|${nk}|${qty}|${remarks}`;
+    const remarksBase = [str(get(row, c.desc)), str(get(row, c.color)), str(get(row, c.size))].filter(Boolean).join(' / ');
+    const voucher = str(get(row, c.voucher));
+    const remarks = [remarksBase, voucher ? `Voucher: ${voucher}` : ''].filter(Boolean).join(' / ');
+    const base = `${date}|${dept}|${nk}|${qty}|${remarksBase}`;
     const n = (nth.get(base) ?? 0) + 1; nth.set(base, n);
     entries.push({
       id: `x_${fnv(base)}_${n}`, date, month: mk, fy, week: weekOfIso(date), dept, itemKey: res.item.key, itemName: name, qty,
@@ -779,6 +779,28 @@ function buildCompare(budget: BudgetItem[], issues: IssueEntry[], f: Filters): C
     });
   }
   return rows;
+}
+const issueDedupKey = (e: IssueEntry): string =>
+  `${e.date}|${normStr(e.itemName)}|${normStr(e.dept)}|${e.qty}|${normStr(e.remarks)}`;
+function filterNewIssues(entries: IssueEntry[], existing: IssueEntry[]): { entries: IssueEntry[]; skipped: number } {
+  const remaining = new Map<string, number>();
+  const ids = new Set(existing.map(e => e.id));
+  for (const e of existing) remaining.set(issueDedupKey(e), (remaining.get(issueDedupKey(e)) ?? 0) + 1);
+  const fresh: IssueEntry[] = [];
+  let skipped = 0;
+  for (const e of entries) {
+    const key = issueDedupKey(e);
+    const count = remaining.get(key) ?? 0;
+    if (ids.has(e.id) || count > 0) {
+      skipped++;
+      if (count > 0) remaining.set(key, count - 1);
+    } else {
+      fresh.push(e);
+      ids.add(e.id);
+      remaining.set(key, count + 1);
+    }
+  }
+  return { entries: fresh, skipped };
 }
 function buildRegister(issues: IssueEntry[], itemMap: Map<string, BudgetItem>, f: Filters): RegisterRow[] {
   const out: RegisterRow[] = [];
@@ -989,8 +1011,11 @@ function Legend({ P, items, fmt }: { P: Palette; items: { label: string; value: 
   );
 }
 
-function BarCompare({ P, rows, metric, topN }: { P: Palette; rows: CompareRow[]; metric: 'amt' | 'qty'; topN: number }) {
-  const list = useMemo(() => [...rows].sort((a, b) => Math.max(b.periodAmt, b.usedAmt) - Math.max(a.periodAmt, a.usedAmt)).slice(0, topN), [rows, topN]);
+function BarCompare({ P, rows, metric, topN }: { P: Palette; rows: CompareRow[]; metric: 'amt' | 'qty'; topN: number | 'ALL' }) {
+  const list = useMemo(() => {
+    const sorted = [...rows].sort((a, b) => (metric === 'amt' ? b.usedAmt - a.usedAmt : b.issuedQty - a.issuedQty));
+    return topN === 'ALL' ? sorted : sorted.slice(0, topN);
+  }, [rows, metric, topN]);
   const gmax = useMemo(() => Math.max(1, ...list.map(r => Math.max(r.periodAmt, r.usedAmt))), [list]);
   if (!list.length) return <p className="py-8 text-center text-xs" style={{ color: P.muted }}>No budget items for the selected filters.</p>;
   return (
@@ -1067,7 +1092,7 @@ function BudgetImportModal({ P, parse, fileName, existingIssues, aliases, onAppl
         </div>
         <ul className="list-disc space-y-1 pl-5" style={{ color: P.muted }}>
           <li>{parse.scanned.toLocaleString()} budget rows scanned – only the {parse.matchedRows} “General office stationery / Production stationery” rows were kept; all other budget heads were ignored.</li>
-          <li>{parse.combined} duplicate row(s) were combined (quantities and amounts added, rate = weighted average).</li>
+          <li>{parse.matchedRows} matching budget row(s) are retained individually, including repeated item names.</li>
           <li>Total yearly stationery budget: <b style={{ color: P.text }}>BDT {fmtN(totalAmt, 2)}</b> · monthly ÷12 = BDT {fmtN(totalAmt / 12, 2)}.</li>
         </ul>
         {existingIssues.length > 0 && (
@@ -1081,8 +1106,8 @@ function BudgetImportModal({ P, parse, fileName, existingIssues, aliases, onAppl
   );
 }
 
-function IssueImportModal({ P, table, fileName, budget, aliases, defaultFy, user, existingIds, onApply, onClose }: {
-  P: Palette; table: IssueTable; fileName: string; budget: BudgetItem[]; aliases: Record<string, string>; defaultFy: string; user: string; existingIds: Set<string>;
+function IssueImportModal({ P, table, fileName, budget, aliases, defaultFy, user, existingIssues, onApply, onClose }: {
+  P: Palette; table: IssueTable; fileName: string; budget: BudgetItem[]; aliases: Record<string, string>; defaultFy: string; user: string; existingIssues: IssueEntry[];
   onApply: (r: { entries: IssueEntry[]; aliases: Record<string, string>; mode: 'merge' | 'replace' }) => void; onClose: () => void;
 }) {
   const [fyOpt, setFyOpt] = useState<string>(defaultFy);
@@ -1093,19 +1118,26 @@ function IssueImportModal({ P, table, fileName, budget, aliases, defaultFy, user
   const matcher = useMemo(() => buildMatcher(budget, local, fuzzyOn), [budget, local, fuzzyOn]);
   const analysis = useMemo(() => analyzeIssues(table, fyOpt, matcher, user), [table, fyOpt, matcher, user]);
   const names = useMemo(() => [...new Map(budget.map(b => [normStr(b.name), b.name])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [budget]);
-  const fresh = analysis.entries.filter(e => !existingIds.has(e.id)).length;
+  const { entries: freshEntries, skipped: skippedEntries } = useMemo(() => {
+    const fySet = new Set(analysis.entries.map(entry => entry.fy));
+    const base = mode === 'replace'
+      ? existingIssues.filter(entry => !(entry.source === 'Excel' && fySet.has(entry.fy)))
+      : existingIssues;
+    return filterNewIssues(analysis.entries, base);
+  }, [analysis.entries, existingIssues, mode]);
+  const fresh = freshEntries.length;
   const fyOptions = useMemo(() => ['ALL', ...new Set([defaultFy, ...analysis.fyList])], [analysis.fyList, defaultFy]);
   const setAlias = (norm: string, v: string): void => setLocal(prev => { const n = { ...prev }; if (v) n[norm] = v; else delete n[norm]; return n; });
   const rows = analysis.review.slice(0, 80);
   const lines = analysis.entries.length;
-  const amt = useMemo(() => { const m = new Map(budget.map(b => [b.key, b.rate])); return analysis.entries.reduce((s, e) => s + e.qty * (m.get(e.itemKey) ?? 0), 0); }, [analysis.entries, budget]);
+  const amt = useMemo(() => { const m = new Map(budget.map(b => [b.key, b.rate])); return freshEntries.reduce((s, e) => s + e.qty * (m.get(e.itemKey) ?? 0), 0); }, [freshEntries, budget]);
   return (
     <Modal P={P} wide title="Import Store Issue File – Budgeted Items Only" onClose={onClose}
       footer={<>
-        <span className="mr-auto text-[11px]" style={{ color: P.muted }}>{fresh.toLocaleString()} new line(s) · {(lines - fresh).toLocaleString()} already saved</span>
+        <span className="mr-auto text-[11px]" style={{ color: P.muted }}>{fresh.toLocaleString()} new issue entries · {skippedEntries.toLocaleString()} previously uploaded entries skipped</span>
         <button type="button" className={btnCls} style={ghostSty(P)} onClick={onClose}>Cancel</button>
         <button type="button" disabled={busy || !lines} className={btnCls} style={primarySty(P)}
-          onClick={() => { setBusy(true); onApply({ entries: analysis.entries, aliases: local, mode }); }}><Check size={14} />Import {lines.toLocaleString()} line(s)</button>
+          onClick={() => { setBusy(true); onApply({ entries: analysis.entries, aliases: local, mode }); }}><Check size={14} />Import {fresh.toLocaleString()} new entr{fresh === 1 ? 'y' : 'ies'}</button>
       </>}>
       <div className="space-y-3 text-xs">
         <p><b>{fileName}</b> · sheet “{table.sheet}” · header row {table.headerRow + 1} · detected columns: Item Name, Issued Qty, Date{table.cols.dept >= 0 ? ', User Department' : ''}{table.cols.type >= 0 ? ', Item Type' : ''}. No rate needed – every line is priced from the budget rate.</p>
@@ -1395,6 +1427,62 @@ interface Notice { kind: 'ok' | 'err' | 'info'; text: string; }
 interface FilterState { cat: 'ALL' | Cat; fy: string; month: string; week: 'ALL' | WeekNo; dept: string; search: string; }
 const FILTER_DEFAULT: FilterState = { cat: 'ALL', fy: '', month: 'ALL', week: 'ALL', dept: 'ALL', search: '' };
 
+function FullFyMatrix({ P, rows }: { P: Palette; rows: MatrixRow[] }) {
+  const monthTotals = FY_MONTH_NAMES.map((_, month) => sum(rows, row => row.monthQty[month] ?? 0));
+  const yearlyQty = sum(rows, row => row.item.yearlyQty);
+  const totalQty = sum(rows, row => row.totalQty);
+  const totalUsed = sum(rows, row => row.usedAmt);
+  const totalRemaining = sum(rows, row => row.remaining);
+  return (
+    <div className="overflow-auto rounded-xl border" style={{ borderColor: P.border }}>
+      <table className="min-w-max text-[11px]">
+        <thead style={{ background: P.thead, color: P.theadText }}>
+          <tr>
+            {['Item Name', 'Category', 'UOM', 'Rate (BDT)', 'Yearly Budget Qty', 'Monthly Budget (÷12)', ...FY_MONTH_NAMES, 'Total YTD Issued Qty', 'Total Used (BDT)', 'Remaining Balance (BDT)'].map((heading, index) => (
+              <th key={heading} className={`whitespace-nowrap px-2.5 py-2 font-extrabold ${index < 3 ? 'text-left' : 'text-right'}`}>{heading}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, rowIndex) => (
+            <tr key={row.item.key} style={{ background: rowIndex % 2 ? P.rowAlt : P.card }}>
+              <td className="px-2.5 py-1.5 font-bold">{row.item.name}</td>
+              <td className="px-2.5 py-1.5">{row.item.category}</td>
+              <td className="px-2.5 py-1.5">{row.item.uom}</td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">{fmtN(row.item.rate, 2)}</td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">{fmtQ(row.item.yearlyQty)}</td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">{fmtQ(row.item.yearlyQty / 12)}</td>
+              {FY_MONTH_NAMES.map((month, index) => {
+                const qty = row.monthQty[index] ?? 0;
+                const over = qty > row.item.yearlyQty / 12;
+                return <td key={month} className="px-2.5 py-1.5 text-right tabular-nums" style={over ? { background: P.overBg, color: P.over, fontWeight: 700 } : undefined}>{fmtQ(qty)}</td>;
+              })}
+              <td className="px-2.5 py-1.5 text-right font-bold tabular-nums">{fmtQ(row.totalQty)}</td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">{fmtN(row.usedAmt, 2)}</td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">{fmtN(row.remaining, 2)}</td>
+            </tr>
+          ))}
+          {!rows.length && <tr><td colSpan={21} className="px-3 py-8 text-center" style={{ color: P.muted }}>No budget items match the filters.</td></tr>}
+        </tbody>
+        {rows.length > 0 && (
+          <tfoot style={{ background: P.accentSoft, fontWeight: 800, borderTop: `2px solid ${P.accent}` }}>
+            <tr>
+              <td className="px-2.5 py-2">TOTAL</td><td /><td />
+              <td className="px-2.5 py-2 text-right">—</td>
+              <td className="px-2.5 py-2 text-right tabular-nums">{fmtQ(yearlyQty)}</td>
+              <td className="px-2.5 py-2 text-right tabular-nums">{fmtQ(yearlyQty / 12)}</td>
+              {monthTotals.map((qty, index) => <td key={FY_MONTH_NAMES[index]} className="px-2.5 py-2 text-right tabular-nums">{fmtQ(qty)}</td>)}
+              <td className="px-2.5 py-2 text-right tabular-nums">{fmtQ(totalQty)}</td>
+              <td className="px-2.5 py-2 text-right tabular-nums">{fmtN(totalUsed, 2)}</td>
+              <td className="px-2.5 py-2 text-right tabular-nums">{fmtN(totalRemaining, 2)}</td>
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
+  );
+}
+
 export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, epyllionLogoUrl, currentUser, isDark, canEdit }: GeneralStoreMonitoringProps) {
   const mode = useThemeMode(isDark);
   const P = PALETTES[mode];
@@ -1421,7 +1509,8 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
   const [tab, setTab] = useState<TabId>('compare');
   const [barMetric, setBarMetric] = useState<'amt' | 'qty'>('amt');
   const [deptMetric, setDeptMetric] = useState<'amt' | 'qty'>('amt');
-  const [topN, setTopN] = useState(10);
+  const [topN, setTopN] = useState<number | 'ALL'>(10);
+  const [viewMode, setViewMode] = useState<'standard' | 'matrix'>('standard');
   const [showWarn, setShowWarn] = useState(true);
   const [page, setPage] = useState(0);
   const [sorts, setSorts] = useState<Record<TabId, { key: string; dir: 'asc' | 'desc' }>>({ compare: { key: '', dir: 'asc' }, register: { key: '', dir: 'desc' } });
@@ -1524,6 +1613,10 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
   const search = f.search.trim().toLowerCase();
 
   const compareAll = useMemo(() => buildCompare(store.budget, store.issues, f), [store.budget, store.issues, f]);
+  const annualCompare = useMemo(
+    () => buildCompare(store.budget, store.issues, { ...f, month: 'ALL', week: 'ALL', dept: 'ALL' }),
+    [store.budget, store.issues, f],
+  );
   const registerAll = useMemo(() => buildRegister(store.issues, itemMap, f), [store.issues, itemMap, f]);
   const cCols = useMemo(() => compareCols(P), [P]);
   const rCols = useMemo(() => registerCols(), []);
@@ -1551,6 +1644,38 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
       budAmt, budQty, usedAmt, issQty, remAmt: budAmt - usedAmt, remQty: budQty - issQty, util: budAmt > 0 ? (usedAmt / budAmt) * 100 : 0,
     };
   }, [compareAll]);
+  const annualKpi = useMemo(() => {
+    const budAmt = sum(annualCompare, r => r.yearlyAmt); const budQty = sum(annualCompare, r => r.yearlyQty);
+    const usedAmt = sum(annualCompare, r => r.usedAmt); const issQty = sum(annualCompare, r => r.issuedQty);
+    return {
+      items: annualCompare.length,
+      gos: annualCompare.filter(r => r.item.category === CATS[0]).length,
+      ps: annualCompare.filter(r => r.item.category === CATS[1]).length,
+      budAmt, budQty, usedAmt, issQty, remAmt: budAmt - usedAmt, remQty: budQty - issQty,
+      util: budAmt > 0 ? (usedAmt / budAmt) * 100 : 0,
+    };
+  }, [annualCompare]);
+  const matrixRows = useMemo(() => {
+    const months = fyMonths(f.fy);
+    const issued = new Map<string, number[]>();
+    for (const entry of store.issues) {
+      if (entry.fy !== f.fy || (f.dept !== 'ALL' && entry.dept !== f.dept)) continue;
+      const monthIndex = months.indexOf(entry.month);
+      if (monthIndex < 0) continue;
+      const values = issued.get(entry.itemKey) ?? Array.from({ length: 12 }, () => 0);
+      values[monthIndex] += entry.qty;
+      issued.set(entry.itemKey, values);
+    }
+    return store.budget
+      .filter(item => f.cat === 'ALL' || item.category === f.cat)
+      .filter(item => !search || `${item.name} ${item.category} ${item.uom}`.toLowerCase().includes(search))
+      .map(item => {
+        const monthQty = issued.get(item.key) ?? Array.from({ length: 12 }, () => 0);
+        const totalQty = sum(monthQty, value => value);
+        const usedAmt = totalQty * item.rate;
+        return { item, monthQty, totalQty, usedAmt, remaining: item.yearlyAmt - usedAmt };
+      });
+  }, [store.budget, store.issues, f.fy, f.cat, f.dept, search]);
   const warnMonth = useMemo(() => warnMonthOf(f, store.issues), [f, store.issues]);
   const warnings = useMemo(() => buildWarnings(store.budget, store.issues, f, warnMonth), [store.budget, store.issues, f, warnMonth]);
   const deptRows = useMemo(() => buildDepts(registerAll, deptMetric), [registerAll, deptMetric]);
@@ -1568,7 +1693,6 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
   }), [registerAll, deptMetric]);
   const fmtMetric = (v: number): string => (deptMetric === 'amt' ? `BDT ${fmtN(v, 0)}` : fmtQ(v));
   const period = periodLabel(f);
-  const utilTone: 'safe' | 'warn' | 'over' = kpi.util >= 100 ? 'over' : kpi.util >= 75 ? 'warn' : 'safe';
   const filterText = `Category: ${f.cat === 'ALL' ? 'All' : f.cat} | FY ${f.fy} | ${f.month === 'ALL' ? 'All months' : monthLabel(f.month)} | ${f.week === 'ALL' ? 'All weeks' : `Week ${f.week}`} | Dept: ${f.dept === 'ALL' ? 'All' : f.dept}${search ? ` | Search: “${f.search.trim()}”` : ''}`;
 
   /* ---------------- file handlers ---------------- */
@@ -1600,15 +1724,14 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
     mutate(s => {
       const fys = new Set(r.entries.map(e => e.fy));
       const base = r.mode === 'replace' ? s.issues.filter(e => !(e.source === 'Excel' && fys.has(e.fy))) : s.issues;
-      const have = new Set(base.map(e => e.id));
-      const add: IssueEntry[] = [];
-      for (const e of r.entries) { if (have.has(e.id)) skipped++; else { add.push(e); have.add(e.id); } }
-      added = add.length;
-      return { ...s, issues: [...base, ...add], aliases: r.aliases };
+      const fresh = filterNewIssues(r.entries, base);
+      added = fresh.entries.length;
+      skipped = fresh.skipped;
+      return { ...s, issues: [...base, ...fresh.entries], aliases: r.aliases };
     });
     setIssueImport(null);
     setFilters(p => ({ ...p, fy: p.fy || store.meta?.fy || '' }));
-    setNotice({ kind: 'ok', text: `Imported ${added.toLocaleString()} issue line(s)${skipped ? ` · ${skipped.toLocaleString()} duplicate(s) skipped` : ''}. Non-budget items were ignored.` });
+    setNotice({ kind: 'ok', text: `Imported ${added.toLocaleString()} new issue entr${added === 1 ? 'y' : 'ies'}; skipped ${skipped.toLocaleString()} previously uploaded entr${skipped === 1 ? 'y' : 'ies'}. Non-budget items were ignored.` });
   };
   const saveManual = (e: IssueEntry): void => {
     mutate(s => ({ ...s, issues: s.issues.some(x => x.id === e.id) ? s.issues.map(x => (x.id === e.id ? e : x)) : [...s.issues, e] }));
@@ -1686,6 +1809,27 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
       <input ref={budgetFileRef} type="file" accept=".xlsx,.xls,.xlsb,.csv" className="hidden" onChange={e => { const fl = e.target.files?.[0]; e.target.value = ''; void pickFile(fl, 'budget'); }} />
       <input ref={issueFileRef} type="file" accept=".xlsx,.xls,.xlsb,.csv" className="hidden" onChange={e => { const fl = e.target.files?.[0]; e.target.value = ''; void pickFile(fl, 'issue'); }} />
 
+      <section className="rounded-2xl border p-3" style={card} aria-label="Stationery category">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-wide" style={{ color: P.muted }}>Dashboard Category</p>
+            <p className="text-xs font-semibold">Filter all dashboard figures and views</p>
+          </div>
+          <div className="inline-flex max-w-full flex-wrap overflow-hidden rounded-lg border" style={{ borderColor: P.border }} role="group" aria-label="Dashboard category">
+            {([
+              ['ALL', 'General & Production'],
+              [CATS[0], 'General Office Stationery'],
+              [CATS[1], 'Production Stationery'],
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={filters.cat === value}
+                className="px-3 py-2 text-xs font-extrabold transition-colors"
+                style={filters.cat === value ? { background: P.accent, color: '#fff' } : { background: P.card, color: P.text }}
+                onClick={() => setF({ cat: value })}>{label}</button>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* ============ HEADER / TOOLBAR ============ */}
       <section className="rounded-2xl border p-4" style={card}>
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1756,16 +1900,24 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
         </div>
       ) : (
         <>
-          {/* ============ KPI CARDS ============ */}
-          <section className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6" aria-label="Key figures">
-            <Kpi P={P} label="Total Budgeted Items" value={String(kpi.items)} sub={`Office ${kpi.gos} · Production ${kpi.ps}`} />
-            <Kpi P={P} label={`Budget · ${period}`} value={`BDT ${fmtN(kpi.budAmt, 0)}`} sub={`Qty ${fmtQ(kpi.budQty)}`} />
-            <Kpi P={P} label="Actual Issued" value={`BDT ${fmtN(kpi.usedAmt, 0)}`} sub={`Qty ${fmtQ(kpi.issQty)}`} tone={kpi.util >= 100 ? 'over' : undefined} />
-            <Kpi P={P} label="Remaining Balance" value={`BDT ${fmtN(kpi.remAmt, 0)}`} sub={`Qty ${fmtQ(kpi.remQty)}`} tone={kpi.remAmt < 0 ? 'over' : undefined} />
-            <Kpi P={P} label="Utilization" value={fmtPct(kpi.util)} sub={statusOf(kpi.util) === 'Safe' ? 'Safe (<75%)' : statusOf(kpi.util) === 'Warning' ? 'Warning (75–99%)' : 'Over budget (≥100%)'} tone={utilTone} progress={kpi.util} />
-            <button type="button" className="text-left" onClick={() => setShowWarn(s => !s)} aria-expanded={showWarn} aria-label="Toggle early over-consumption warning list">
-              <Kpi P={P} label="Early Over-Consumption" value={`${warnings.length} item${warnings.length === 1 ? '' : 's'}`} sub={`Wk 1+2 > 75% of monthly budget · ${monthLabel(warnMonth)}`} tone={warnings.length ? 'over' : 'safe'} />
-            </button>
+          {/* ============ FIXED ANNUAL AND SELECTED-PERIOD KPI ROWS ============ */}
+          <section className="space-y-2" aria-label="Annual and selected-period key figures">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider" style={{ color: P.muted }}>Annual FY Overview · FY {f.fy} · unaffected by month and week selection</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Kpi P={P} label="TOTAL BUDGETED ITEMS" value={String(annualKpi.items)} sub={`Office ${annualKpi.gos} · Production ${annualKpi.ps}`} />
+              <Kpi P={P} label="ANNUAL BUDGET (FY)" value={`BDT ${fmtN(annualKpi.budAmt, 0)}`} sub={`Qty ${fmtQ(annualKpi.budQty)}`} />
+              <Kpi P={P} label="ANNUAL ISSUED (YTD)" value={`BDT ${fmtN(annualKpi.usedAmt, 0)}`} sub={`Qty ${fmtQ(annualKpi.issQty)}`} tone={annualKpi.util >= 100 ? 'over' : undefined} />
+              <Kpi P={P} label="ANNUAL REMAINING BALANCE" value={`BDT ${fmtN(annualKpi.remAmt, 0)}`} sub={`Qty ${fmtQ(annualKpi.remQty)} · ${fmtPct(annualKpi.util)} utilized`} tone={annualKpi.remAmt < 0 ? 'over' : undefined} />
+            </div>
+            <p className="pt-1 text-[10px] font-extrabold uppercase tracking-wider" style={{ color: P.muted }}>Selected Month / Week · {period}</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Kpi P={P} label="MONTHLY / PERIOD BUDGET" value={`BDT ${fmtN(kpi.budAmt, 0)}`} sub={`Qty ${fmtQ(kpi.budQty)}`} />
+              <Kpi P={P} label="PERIOD ACTUAL ISSUED" value={`BDT ${fmtN(kpi.usedAmt, 0)}`} sub={`Qty ${fmtQ(kpi.issQty)}`} tone={kpi.util >= 100 ? 'over' : undefined} />
+              <Kpi P={P} label="PERIOD REMAINING & UTILIZATION %" value={`BDT ${fmtN(kpi.remAmt, 0)}`} sub={`Qty ${fmtQ(kpi.remQty)} · ${fmtPct(kpi.util)} utilized`} tone={kpi.remAmt < 0 ? 'over' : undefined} />
+              <button type="button" className="text-left" onClick={() => setShowWarn(s => !s)} aria-expanded={showWarn} aria-label="Toggle early over-consumption warning list">
+                <Kpi P={P} label="EARLY OVER-CONSUMPTION ALERT" value={`${warnings.length} item${warnings.length === 1 ? '' : 's'}`} sub={`Week 1 + 2 > 75% of monthly budget · ${monthLabel(warnMonth)}`} tone={warnings.length ? 'over' : 'safe'} />
+              </button>
+            </div>
           </section>
 
           {warnings.length > 0 && showWarn && (
@@ -1813,8 +1965,9 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
                       <button key={m} type="button" aria-pressed={barMetric === m} className="px-2.5 py-1 text-[11px] font-bold" style={barMetric === m ? { background: P.accent, color: '#fff' } : { background: P.card, color: P.text }} onClick={() => setBarMetric(m)}>{m === 'amt' ? 'BDT' : 'Qty'}</button>
                     ))}
                   </div>
-                  <select aria-label="Items shown" className={inputCls} style={inputSty(P)} value={topN} onChange={e => setTopN(Number(e.target.value))}>
+                  <select aria-label="Items shown" className={inputCls} style={inputSty(P)} value={topN} onChange={e => setTopN(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}>
                     {[8, 10, 15, 25, 40].map(n => <option key={n} value={n}>Top {n}</option>)}
+                    <option value="ALL">All Items</option>
                   </select>
                 </div>
               </div>
@@ -1857,11 +2010,6 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
           {/* ============ FILTERS ============ */}
           <section className="rounded-2xl border p-3" style={card}>
             <div className="flex flex-wrap items-end gap-3">
-              <label className={labelCls} style={{ color: P.muted }}>Category
-                <select className={sel} style={inputSty(P)} value={filters.cat} onChange={e => setF({ cat: e.target.value as FilterState['cat'] })}>
-                  <option value="ALL">All</option>{CATS.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </label>
               <label className={labelCls} style={{ color: P.muted }}>Financial Year
                 <select className={sel} style={inputSty(P)} value={f.fy} onChange={e => setF({ fy: e.target.value, month: 'ALL' })}>{fyOptions.map(y => <option key={y} value={y}>FY {y}</option>)}</select>
               </label>
@@ -1913,12 +2061,25 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
                     style={tab === id ? { background: P.accent, color: '#fff', boxShadow: `inset 0 -3px 0 ${P.accent2}` } : { color: P.text }}>{label}</button>
                 ))}
               </div>
+              {tab === 'compare' && (
+                <div className="inline-flex overflow-hidden rounded-lg border" style={{ borderColor: P.border }} role="group" aria-label="View mode">
+                  {([['standard', 'Standard Compare'], ['matrix', 'Full FY Matrix (July – June)']] as const).map(([value, label]) => (
+                    <button key={value} type="button" aria-pressed={viewMode === value} onClick={() => setViewMode(value)}
+                      className="px-3 py-1.5 text-[11px] font-extrabold"
+                      style={viewMode === value ? { background: P.accent, color: '#fff' } : { background: P.card, color: P.text }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <p className="text-[11px]" style={{ color: P.muted }}>
-                {tab === 'compare' ? `${compareRows.length} item(s) · remaining & consumption are against the active period (${period})` : `${registerRows.length.toLocaleString()} issue line(s) · priced at budget rate`}
+                {tab === 'compare' ? `${viewMode === 'matrix' ? matrixRows.length : compareRows.length} item(s) · ${viewMode === 'matrix' ? `full FY ${f.fy} issued quantities` : `remaining & consumption against ${period}`}` : `${registerRows.length.toLocaleString()} issue line(s) · priced at budget rate`}
               </p>
             </div>
             {tab === 'compare' ? (
-              <DataTable P={P} cols={visCompare} rows={compareRows} rowKey={r => r.item.key} sort={sorts.compare} onSort={onSort('compare')} empty="No budget items match the filters." />
+              viewMode === 'matrix'
+                ? <FullFyMatrix P={P} rows={matrixRows} />
+                : <DataTable P={P} cols={visCompare} rows={compareRows} rowKey={r => r.item.key} sort={sorts.compare} onSort={onSort('compare')} empty="No budget items match the filters." />
             ) : (
               <>
                 <DataTable P={P} cols={visRegister} rows={pagedRegister} rowKey={r => r.entry.id} sort={sorts.register} onSort={onSort('register')} empty="No issue lines for the selected filters."
@@ -1947,7 +2108,7 @@ export default function GeneralStoreMonitoring({ unitId, unitName, unitAddress, 
       {budgetImport && <BudgetImportModal P={P} parse={budgetImport.parse} fileName={budgetImport.fileName} existingIssues={store.issues} aliases={store.aliases} onApply={applyBudget} onClose={() => setBudgetImport(null)} />}
       {issueImport && (
         <IssueImportModal P={P} table={issueImport.table} fileName={issueImport.fileName} budget={store.budget} aliases={store.aliases} defaultFy={store.meta?.fy ?? currentFy()} user={user}
-          existingIds={new Set(store.issues.map(i => i.id))} onApply={applyIssues} onClose={() => setIssueImport(null)} />
+          existingIssues={store.issues} onApply={applyIssues} onClose={() => setIssueImport(null)} />
       )}
       {manual && <ManualEntryModal P={P} budget={store.budget} depts={deptSuggestions} entry={manual.entry} user={user} onSave={saveManual} onClose={() => setManual(null)} />}
       {tools && (
