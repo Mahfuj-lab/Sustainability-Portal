@@ -11,7 +11,6 @@ import {
   ClipboardList,
   ShieldCheck,
   DoorOpen,
-  Briefcase,
   TrendingUp,
   AlertCircle,
 } from 'lucide-react';
@@ -37,16 +36,6 @@ export interface HumanResourceProps {
   [key: string]: any;
 }
 
-const DEPARTMENTS: string[] = [
-  'Cutting',
-  'Sewing',
-  'Finishing',
-  'Quality Control',
-  'Store',
-  'Maintenance',
-  'Administration',
-];
-
 interface SubModuleMeta {
   id: string;
   label: string;
@@ -69,13 +58,6 @@ function getSubModuleMeta(id: string): SubModuleMeta {
         label: 'Total Manpower',
         description: 'Enterprise HRIS — unit employee master, workforce analytics, separations and maternity leave.',
         icon: <Users className="w-5 h-5" />,
-      };
-    case 'hr_work_station':
-      return {
-        id,
-        label: 'Work Station',
-        description: 'Department / line-wise workstation capacity and utilization.',
-        icon: <Briefcase className="w-5 h-5" />,
       };
     case 'hr_gate_pass':
       return {
@@ -100,51 +82,11 @@ function buildHeaderTitle(activeSubModule: string): string {
       return 'Summary — Human Resource';
     case 'hr_total_manpower':
       return 'Total Manpower — Human Resource';
-    case 'hr_work_station':
-      return 'Work Station — Human Resource';
     case 'hr_gate_pass':
       return 'Gate pass Report';
     default:
       return 'Human Resource';
   }
-}
-
-function WorkStationPlaceholder({ t }: { t: MpTheme }): React.ReactNode {
-  return (
-    <div className={`overflow-x-auto ${t.tableWrap}`}>
-      <table className="min-w-full text-sm">
-        <thead className={t.tableHead}>
-          <tr>
-            <th className="text-left px-4 py-3 font-semibold">Department / Line</th>
-            <th className="text-right px-4 py-3 font-semibold">Workstations</th>
-            <th className="text-right px-4 py-3 font-semibold">Occupied</th>
-            <th className="text-right px-4 py-3 font-semibold">Vacant</th>
-            <th className="text-right px-4 py-3 font-semibold">Utilization %</th>
-          </tr>
-        </thead>
-        <tbody className={t.tableDivide}>
-          {DEPARTMENTS.map((d) => (
-            <tr key={d} className={t.rowHover}>
-              <td className={`px-4 py-2 font-medium ${t.cellLabel}`}>{d}</td>
-              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
-              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
-              <td className={`px-4 py-2 text-right ${t.cellMuted}`}>0</td>
-              <td className={`px-4 py-2 text-right font-semibold ${t.cellStrong}`}>0%</td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot className={t.footRow}>
-          <tr>
-            <td className={`px-4 py-3 font-semibold ${t.cellLabel}`}>Total</td>
-            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
-            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
-            <td className={`px-4 py-3 text-right font-semibold ${t.cellStrong}`}>0</td>
-            <td className={`px-4 py-3 text-right font-semibold ${t.cellAccent}`}>0%</td>
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-  );
 }
 
 export default function HumanResource({
@@ -244,8 +186,6 @@ export default function HumanResource({
     );
   }
 
-  const isKnown = activeSubModule === 'hr_work_station';
-
   return (
     <div className={t.canvas}>
       <div className="mb-6">
@@ -290,18 +230,14 @@ export default function HumanResource({
         </div>
 
         <div className="p-4">
-          {activeSubModule === 'hr_work_station' && <WorkStationPlaceholder t={t} />}
-
-          {!isKnown && (
-            <div
-              className={`flex items-center gap-2 text-sm rounded-md border px-3 py-2 ${
-                isDark ? 'border-amber-400/40 bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}
-            >
-              <AlertCircle className="w-4 h-4" />
-              No sub-module selected. Choose a Human Resource sub-module from the sidebar.
-            </div>
-          )}
+          <div
+            className={`flex items-center gap-2 text-sm rounded-md border px-3 py-2 ${
+              isDark ? 'border-amber-400/40 bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-700'
+            }`}
+          >
+            <AlertCircle className="w-4 h-4" />
+            No sub-module selected. Choose a Human Resource sub-module from the sidebar.
+          </div>
         </div>
       </div>
     </div>

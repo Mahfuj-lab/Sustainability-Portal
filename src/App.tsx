@@ -30,6 +30,7 @@ import SustainabilitySummary from './modules/SustainabilitySummary';
 import McdDataManagement from './modules/McdDataManagement';
 import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
+import OverTimeMonitoring from './modules/OverTimeMonitoring';
 import WelfareCounselling from './modules/WelfareCounselling';
 import GeneralStoreMonitoring from './modules/GeneralStoreMonitoring';
 import { HR_KPI_OPTIONS, HR_RICH_KPI_IDS, useHrManpowerLive, type HrRichSnapshot } from './modules/TotalManpowerManager';
@@ -607,7 +608,7 @@ const MODULES = [
     subModules: [
       { id: 'hr_summary', label: 'Summary' },
       { id: 'hr_total_manpower', label: 'Total Manpower' },
-      { id: 'hr_work_station', label: 'Work Station' },
+      { id: 'hr_ot_monitoring', label: 'Over Time (OT) Monitoring' },
       { id: 'hr_gate_pass', label: 'Gate pass Report' },
     ],
   },
@@ -3850,6 +3851,9 @@ const App: React.FC = () => {
 
   // Home Dashboard is the landing page; accordions start collapsed
   const [activeModule, setActiveModule] = useState<string>('dashboard');
+  const [otEmailAction, setOtEmailAction] = useState<{ otReqId: string; otAction: 'yes' | 'no'; stage?: string } | null>(null);
+  const [otLinkError, setOtLinkError] = useState('');
+  const otLinkHandled = useRef(false);
   const [pageEditing, setPageEditing] = useState(false);
   const [pageContentVersion, setPageContentVersion] = useState(0);
   const [pageSaving, setPageSaving] = useState(false);
@@ -4052,6 +4056,7 @@ const App: React.FC = () => {
     const parent = MODULES.find(module => module.subModules.some(sub => sub.id === moduleId));
     const parentId = parent?.id || moduleId;
     const storedAccess = user.moduleAccess;
+    const legacyId = moduleId === 'hr_ot_monitoring' ? 'hr_work_station' : moduleId;
     if (moduleId === 'esg_mcd_data' && storedAccess && storedAccess[moduleId] === 'none') {
       const sectionAccess = [storedAccess.esg_mcd_accessories, storedAccess.esg_mcd_fabrics];
       if (sectionAccess.includes('edit_export')) return 'edit_export';
@@ -4061,16 +4066,20 @@ const App: React.FC = () => {
       const direct = storedAccess[moduleId];
       return direct === 'edit_export' || direct === 'view_export' ? direct : 'none';
     }
+    if (legacyId !== moduleId && storedAccess && Object.prototype.hasOwnProperty.call(storedAccess, legacyId)) {
+      const legacy = storedAccess[legacyId];
+      return legacy === 'edit_export' || legacy === 'view_export' ? legacy : 'none';
+    }
     if (storedAccess && Object.prototype.hasOwnProperty.call(storedAccess, parentId)) {
       const parentAccess = storedAccess[parentId];
       return parentAccess === 'edit_export' || parentAccess === 'view_export' ? parentAccess : 'none';
     }
-    const legacyPermission = user.modulePermissions?.[moduleId] ?? user.modulePermissions?.[parentId];
+    const legacyPermission = user.modulePermissions?.[moduleId] ?? user.modulePermissions?.[legacyId] ?? user.modulePermissions?.[parentId];
     if (legacyPermission === 'editor') return 'edit_export';
     if (legacyPermission === 'viewer' || user.role === 'viewer') {
-      return user.allowedModules.includes(moduleId) || user.allowedModules.includes(parentId) ? 'view_export' : 'none';
+      return user.allowedModules.includes(moduleId) || user.allowedModules.includes(legacyId) || user.allowedModules.includes(parentId) ? 'view_export' : 'none';
     }
-    if (user.allowedModules.includes(moduleId) || user.allowedModules.includes(parentId)) {
+    if (user.allowedModules.includes(moduleId) || user.allowedModules.includes(legacyId) || user.allowedModules.includes(parentId)) {
       return user.role === 'editor' ? 'edit_export' : 'view_export';
     }
     return user.moduleAccess?.[moduleId] ?? user.moduleAccess?.[parentId] ?? 'none';
@@ -4655,6 +4664,32 @@ const App: React.FC = () => {
     [getModuleAccess]);
 
   const hasUnitAccess = isGroup ? canViewGroup : (isSuper || isAdmin || userAllowedFactories.includes(factory));
+
+  useEffect(() => {
+    if (!user || user.status !== 'approved' || otLinkHandled.current) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('module') !== 'hr' || url.searchParams.get('sub') !== 'ot') return;
+    otLinkHandled.current = true;
+    const requestId = url.searchParams.get('otReqId');
+    const action = url.searchParams.get('otAction');
+    const unit = url.searchParams.get('unit');
+    const stage = url.searchParams.get('otStage') || undefined;
+    if (!canAccessModule('hr_ot_monitoring')) {
+      setOtLinkError('You do not have access to Over Time (OT) Monitoring.');
+    } else if (unit && (!FACTORIES.includes(unit) || !userAllowedFactories.includes(unit))) {
+      setOtLinkError('You do not have access to the unit in this OT email link.');
+    } else if ((requestId || action) && (!requestId || (action !== 'yes' && action !== 'no'))) {
+      setOtLinkError('The OT email action link is invalid.');
+    } else {
+      if (unit) setFactory(unit);
+      setActiveModule('hr_ot_monitoring');
+      if (requestId && (action === 'yes' || action === 'no')) {
+        setOtEmailAction({ otReqId: requestId, otAction: action, stage });
+      }
+    }
+    ['module', 'sub', 'otReqId', 'otAction', 'otStage', 'unit'].forEach(key => url.searchParams.delete(key));
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  }, [user, canAccessModule, userAllowedFactories]);
 
   const loadSearchRecords = useCallback(async (refresh = false) => {
     if (searchRecords && !refresh) return searchRecords;
@@ -5718,6 +5753,12 @@ const App: React.FC = () => {
                 aria-label="Verify and dismiss this data-quality alert">✓ Check</button>
             </div>
           )}
+          {otLinkError && (
+            <div role="alert" className="mb-4 flex items-center justify-between rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {otLinkError}
+              <button type="button" onClick={() => setOtLinkError('')} aria-label="Dismiss OT link error"><X size={16} /></button>
+            </div>
+          )}
           {!hasUnitAccess ? (
             <div className="max-w-xl mx-auto mt-12 rounded-xl border border-amber-200 bg-amber-50 p-6 text-center">
               <h2 className="text-lg font-bold text-amber-900">No Units Assigned</h2>
@@ -6089,14 +6130,36 @@ const App: React.FC = () => {
             />
           )}
 
-          {activeModule.startsWith('hr_') && (
+          {activeModule === 'hr_ot_monitoring' && (
+            canAccessModule('hr_ot_monitoring') ? (
+              <OverTimeMonitoring
+                unitId={factory}
+                unitName={UNIT_FULL_NAMES[factory] || factory}
+                theme={currentTheme === 'midnight' ? 'midnight_pro' : 'epyllion_minimal'}
+                currentUser={{
+                  name: user.full_name,
+                  email: user.email,
+                  role: effectiveModuleRole,
+                }}
+                canEdit={effectivePageEditing && hasUnitAccess}
+                emailAction={otEmailAction}
+                onEmailActionHandled={() => setOtEmailAction(null)}
+              />
+            ) : (
+              <div role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
+                You do not have access to this Human Resource sub-module.
+              </div>
+            )
+          )}
+
+          {activeModule.startsWith('hr_') && activeModule !== 'hr_ot_monitoring' && (
             <HumanResource
               activeSubModule={activeModule}
               unitAddress={FACTORY_DIRECTORY[factory]?.address || ''}
               epyllionLogoUrl="/epyllion-logo.png"
               userName={user.full_name}
               userEmail={user.email}
-              subModuleAccess={Object.fromEntries(['hr_summary', 'hr_total_manpower', 'hr_work_station', 'hr_gate_pass'].map(id => [id, canAccessModule(id)]))}
+              subModuleAccess={Object.fromEntries(['hr_summary', 'hr_total_manpower', 'hr_gate_pass'].map(id => [id, canAccessModule(id)]))}
               selectedUnit={factory}
               unitFullName={UNIT_FULL_NAMES[factory] || factory}
               selectedYear={year.toString()}

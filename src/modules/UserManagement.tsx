@@ -118,7 +118,7 @@ const MODULE_DEFS: { id: string; label: string; icon: any; parentId?: string }[]
   { id: 'human_resource', label: 'Human Resource', icon: Users },
   { id: 'hr_summary', label: '↳ HR — Summary', icon: Users, parentId: 'human_resource' },
   { id: 'hr_total_manpower', label: '↳ HR — Total Manpower', icon: Users, parentId: 'human_resource' },
-  { id: 'hr_work_station', label: '↳ HR — Work Station', icon: Users, parentId: 'human_resource' },
+  { id: 'hr_ot_monitoring', label: '↳ HR — Over Time (OT) Monitoring', icon: Clock, parentId: 'human_resource' },
   { id: 'hr_gate_pass', label: '↳ HR — Gate pass Report', icon: Users, parentId: 'human_resource' },
   { id: 'administration', label: 'Administration', icon: Building2 },
   { id: 'admin_general_store', label: '↳ Admin — General Store Monitoring', icon: Building2, parentId: 'administration' },
@@ -216,14 +216,16 @@ const normalizeUser = (raw: any): PortalUser => {
     moduleAccess = allModulesAccess('edit_export');
   } else if (raw?.moduleAccess && typeof raw.moduleAccess === 'object') {
     moduleAccess = Object.fromEntries(MODULE_DEFS.map(m => {
-      const v = raw.moduleAccess[m.id] ?? (m.parentId ? raw.moduleAccess[m.parentId] : undefined);
+      const v = raw.moduleAccess[m.id] ?? (m.id === 'hr_ot_monitoring' ? raw.moduleAccess.hr_work_station : undefined)
+        ?? (m.parentId ? raw.moduleAccess[m.parentId] : undefined);
       return [m.id, v === 'edit_export' || v === 'view_export' ? v : 'none'];
     })) as Record<string, Access>;
   } else {
     moduleAccess = Object.fromEntries(MODULE_DEFS.map(m => {
       const inherited = m.parentId && (storedModules.includes(m.parentId) || raw?.moduleAccess?.[m.parentId]);
-      if (!storedModules.includes(m.id) && !inherited) return [m.id, 'none'];
-      const p = perms[m.id] || (m.parentId ? perms[m.parentId] : undefined);
+      const legacyId = m.id === 'hr_ot_monitoring' ? 'hr_work_station' : m.id;
+      if (!storedModules.includes(m.id) && !storedModules.includes(legacyId) && !inherited) return [m.id, 'none'];
+      const p = perms[m.id] || perms[legacyId] || (m.parentId ? perms[m.parentId] : undefined);
       const level: Access = role === 'viewer' || p === 'viewer' ? 'view_export' : 'edit_export';
       return [m.id, level];
     })) as Record<string, Access>;
