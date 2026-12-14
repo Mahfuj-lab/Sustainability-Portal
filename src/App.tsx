@@ -6142,6 +6142,7 @@ const App: React.FC = () => {
                   role: effectiveModuleRole,
                 }}
                 canEdit={effectivePageEditing && hasUnitAccess}
+                isSuperAdmin={user?.role === 'super_admin'}
                 emailAction={otEmailAction}
                 onEmailActionHandled={() => setOtEmailAction(null)}
               />

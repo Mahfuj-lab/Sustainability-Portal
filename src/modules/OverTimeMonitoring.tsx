@@ -112,10 +112,11 @@ interface OTRequest {
 }
 
 interface OTEmailConfig {
-  gpEmails: string[];
-  unitHeadEmails: string[];
-  hrHeadEmails: string[];
-  cooEmails: string[];
+  ieTeam: string[];
+  gpTeam: string[];
+  unitOpHead: string[];
+  unitHrHead: string[];
+  coo: string[];
   complianceEmails: string[];
   adminEmails: string[];
   cpEmails: string[];
@@ -143,10 +144,28 @@ interface OverTimeMonitoringProps {
     role: string;
   };
   canEdit?: boolean;
+  isSuperAdmin?: boolean;
   emailAction?: { otReqId: string; otAction: 'yes' | 'no'; stage?: string } | null;
   onEmailActionHandled?: () => void;
   onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
+
+const normalizeEmail = (email?: string): string => (email || '').trim().toLowerCase();
+
+const normalizeEmailList = (emails: unknown): string[] =>
+  Array.isArray(emails) ? emails.filter((email): email is string => typeof email === 'string') : [];
+
+const STAGE_ROLE_LABELS: Record<number, string> = {
+  1: 'IE Team',
+  2: 'GP Team',
+  3: 'Unit Operation Head / Unit HR Head',
+  4: 'COO',
+};
+
+const getRequestActionStage = (status: OTStatus): number | null =>
+  status === 'Pending GP Verification' ? 2
+    : status === 'Pending Unit Head Acknowledgement' ? 3
+      : status === 'Pending COO Approval' ? 4 : null;
 
 // ============================================================
 // THEME STYLES
@@ -468,6 +487,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   theme = 'epyllion_minimal',
   currentUser = { name: 'Current User', email: 'user@epyllion.com', role: 'editor' },
   canEdit = false,
+  isSuperAdmin = false,
   emailAction,
   onEmailActionHandled,
   onNotify: onNotifyProp,
@@ -487,9 +507,10 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [emailConfig, setEmailConfig] = useState<OTEmailConfig>({
-    gpEmails: [], unitHeadEmails: [], hrHeadEmails: [], cooEmails: [],
+    ieTeam: [], gpTeam: [], unitOpHead: [], unitHrHead: [], coo: [],
     complianceEmails: [], adminEmails: [], cpEmails: [], othersEmails: [],
   });
+  const [emailConfigLoaded, setEmailConfigLoaded] = useState(false);
   const [showEmailConfig, setShowEmailConfig] = useState(false);
   const [showApprovalModal, setShowApprovalModal] = useState<{
     requestId: string;
@@ -516,6 +537,33 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   const [customDepartmentRowId, setCustomDepartmentRowId] = useState<string | null>(null);
   const [customDepartmentDraft, setCustomDepartmentDraft] = useState('');
   const [formRemarks, setFormRemarks] = useState('');
+  const canManageEmailConfig = canEdit || isSuperAdmin || normalizeEmail(currentUser.role) === 'super_admin';
+
+  const isStageEmailAuthorized = useCallback((stage: number): boolean => {
+    const userEmail = normalizeEmail(currentUser?.email);
+    const configuredEmails = stage === 1 ? emailConfig.ieTeam
+      : stage === 2 ? emailConfig.gpTeam
+        : stage === 3 ? [...emailConfig.unitOpHead, ...emailConfig.unitHrHead]
+          : stage === 4 ? emailConfig.coo : [];
+    if (stage === 1 && emailConfigLoaded && configuredEmails.length === 0) return !!userEmail;
+    return !!userEmail && configuredEmails.some(email => normalizeEmail(email) === userEmail);
+  }, [currentUser.email, emailConfig, emailConfigLoaded]);
+
+  const hasStageActionAccess = useCallback((stage: number): boolean =>
+    isStageEmailAuthorized(stage), [isStageEmailAuthorized]);
+
+  const stageLockMessage = useCallback((stage: number): string =>
+    `🔒 Authorized Only for ${STAGE_ROLE_LABELS[stage] || `Stage ${stage}`} Email`, []);
+
+  const renderStageLock = (stage: number) => (
+    <span role="status" style={{
+      display: 'inline-flex', alignItems: 'center', padding: '7px 10px',
+      borderRadius: '7px', background: S.warningBg, color: S.warningText,
+      fontSize: '11px', fontWeight: 600, whiteSpace: 'nowrap',
+    }}>
+      {stageLockMessage(stage)}
+    </span>
+  );
 
   useEffect(() => {
     try {
@@ -661,6 +709,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
+    setEmailConfigLoaded(false);
     try {
       // Load OT requests from Firestore
       const fsRequests = await fsList(`ot_requests_${safeUnitId}`);
@@ -731,17 +780,23 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       // Load email config
       const configDoc = await fsGet(`ot_email_config_${safeUnitId}/config`);
       if (configDoc) {
+        const gpTeam = normalizeEmailList(configDoc.gpTeam ?? configDoc.gpEmails);
+        const unitOpHead = normalizeEmailList(configDoc.unitOpHead ?? configDoc.unitHeadEmails);
+        const unitHrHead = normalizeEmailList(configDoc.unitHrHead ?? configDoc.hrHeadEmails);
+        const coo = normalizeEmailList(configDoc.coo ?? configDoc.cooEmails);
         setEmailConfig({
-          gpEmails: configDoc.gpEmails || [],
-          unitHeadEmails: configDoc.unitHeadEmails || [],
-          hrHeadEmails: configDoc.hrHeadEmails || [],
-          cooEmails: configDoc.cooEmails || [],
-          complianceEmails: configDoc.complianceEmails || [],
-          adminEmails: configDoc.adminEmails || [],
-          cpEmails: configDoc.cpEmails || [],
-          othersEmails: configDoc.othersEmails || [],
+          ieTeam: normalizeEmailList(configDoc.ieTeam),
+          gpTeam,
+          unitOpHead,
+          unitHrHead,
+          coo,
+          complianceEmails: normalizeEmailList(configDoc.complianceEmails),
+          adminEmails: normalizeEmailList(configDoc.adminEmails),
+          cpEmails: normalizeEmailList(configDoc.cpEmails),
+          othersEmails: normalizeEmailList(configDoc.othersEmails),
         });
       }
+      setEmailConfigLoaded(true);
 
       // Load manpower master
       await loadManpowerMaster();
@@ -781,7 +836,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   const handledEmailAction = useRef<typeof emailAction>(null);
   useEffect(() => {
-    if (!emailAction || loading || !canEdit || handledEmailAction.current === emailAction) return;
+    if (!emailAction || loading || handledEmailAction.current === emailAction) return;
     handledEmailAction.current = emailAction;
     const request = requests.find(r => r.id === emailAction.otReqId);
     const stage = request?.status === 'Pending GP Verification' ? 2
@@ -791,12 +846,14 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       setNotice({ message: 'The OT request was not found in this unit or could not be loaded.', type: 'error' });
     } else if (!stage || (emailAction.stage && emailAction.stage !== String(stage))) {
       setNotice({ message: 'This OT email action is no longer valid for the request’s current stage.', type: 'error' });
+    } else if (!hasStageActionAccess(stage)) {
+      setNotice({ message: stageLockMessage(stage), type: 'error' });
     } else {
       setApprovalComment('');
       setShowApprovalModal({ requestId: request.id, action: emailAction.otAction, stage });
     }
     onEmailActionHandled?.();
-  }, [emailAction, loading, canEdit, requests, onEmailActionHandled]);
+  }, [emailAction, loading, requests, onEmailActionHandled, hasStageActionAccess, stageLockMessage]);
 
   // ---- Lookup employee by Office ID ----
   const lookupEmployee = useCallback((officeId: string): ManpowerEmployee | null => {
@@ -1067,7 +1124,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   // ---- Create new request (Stage 1) ----
   const handleCreateRequest = async () => {
-    if (!canEdit) { onNotify('Unlock editing to create an OT request.', 'error'); return; }
+    if (!hasStageActionAccess(1)) { onNotify(stageLockMessage(1), 'error'); return; }
     if (!formDepartments.length || formDepartments.some(row => !row.department.trim())) {
       onNotify?.('Please select a department for every row.', 'error');
       return;
@@ -1132,11 +1189,11 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
     if (saved) {
       setRequests(prev => [request, ...prev]);
       // Send email to GP team
-      if (emailConfig.gpEmails.length > 0) {
+      if (emailConfig.gpTeam.length > 0) {
         await sendOTEmail({
           kind: 'approval_request',
           request,
-          recipients: emailConfig.gpEmails,
+          recipients: emailConfig.gpTeam,
         });
       }
       onNotify?.('Request created and pending GP Team verification.', 'success');
@@ -1154,18 +1211,27 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   // ---- Open approval modal ----
   const openApprovalModal = (requestId: string, action: 'yes' | 'no', stage: number) => {
-    if (!canEdit) { onNotify('Unlock editing to act on an OT request.', 'error'); return; }
+    if (!hasStageActionAccess(stage)) { onNotify(stageLockMessage(stage), 'error'); return; }
     setApprovalComment('');
     setShowApprovalModal({ requestId, action, stage });
   };
 
   // ---- Handle approval action ----
   const handleApprovalSubmit = async () => {
-    if (!canEdit) { onNotify('Unlock editing to act on an OT request.', 'error'); return; }
     if (!showApprovalModal) return;
     const { requestId, action, stage } = showApprovalModal;
+    if (!hasStageActionAccess(stage)) {
+      setShowApprovalModal(null);
+      onNotify(stageLockMessage(stage), 'error');
+      return;
+    }
     const request = requests.find(r => r.id === requestId);
     if (!request) return;
+    if (getRequestActionStage(request.status) !== stage) {
+      setShowApprovalModal(null);
+      onNotify('This OT request is no longer at the stage selected for this action.', 'error');
+      return;
+    }
 
     // Validation
     if (action === 'no' && !approvalComment.trim()) {
@@ -1203,7 +1269,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
         updated.currentStage = 3;
         updated.comments = [...request.comments, newComment];
         // Email Unit Head & HR Head
-        const recipients = [...emailConfig.unitHeadEmails, ...emailConfig.hrHeadEmails];
+        const recipients = [...emailConfig.unitOpHead, ...emailConfig.unitHrHead];
         if (recipients.length > 0) {
           emailToSend = { kind: 'unit_head_request', recipients };
         }
@@ -1226,8 +1292,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
         updated.currentStage = 4;
         updated.comments = [...request.comments, newComment];
         // Email COO
-        if (emailConfig.cooEmails.length > 0) {
-          emailToSend = { kind: 'coo_request', recipients: emailConfig.cooEmails };
+        if (emailConfig.coo.length > 0) {
+          emailToSend = { kind: 'coo_request', recipients: emailConfig.coo };
         }
       } else {
         updated.flow.unitHeadAcknowledged = true;
@@ -1240,8 +1306,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
         updated.sentBackReason = approvalComment.trim();
         updated.comments = [...request.comments, newComment];
         // Email GP Team
-        if (emailConfig.gpEmails.length > 0) {
-          emailToSend = { kind: 'sent_back', recipients: emailConfig.gpEmails };
+        if (emailConfig.gpTeam.length > 0) {
+          emailToSend = { kind: 'sent_back', recipients: emailConfig.gpTeam };
         }
       }
     } else if (stage === 4) {
@@ -1276,8 +1342,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
         updated.sentBackReason = approvalComment.trim();
         updated.comments = [...request.comments, newComment];
         // Email GP Team
-        if (emailConfig.gpEmails.length > 0) {
-          emailToSend = { kind: 'sent_back', recipients: emailConfig.gpEmails };
+        if (emailConfig.gpTeam.length > 0) {
+          emailToSend = { kind: 'sent_back', recipients: emailConfig.gpTeam };
         }
       }
     }
@@ -1302,12 +1368,17 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   // ---- Save email config ----
   const handleSaveEmailConfig = async () => {
-    if (!canEdit) { onNotify('Unlock editing to change email settings.', 'error'); return; }
+    if (!canManageEmailConfig) { onNotify('Only SUPER_ADMIN or users with module edit access can change email settings.', 'error'); return; }
     const saved = await fsSet(`ot_email_config_${safeUnitId}`, 'config', {
-      gpEmails: emailConfig.gpEmails,
-      unitHeadEmails: emailConfig.unitHeadEmails,
-      hrHeadEmails: emailConfig.hrHeadEmails,
-      cooEmails: emailConfig.cooEmails,
+      ieTeam: emailConfig.ieTeam,
+      gpTeam: emailConfig.gpTeam,
+      unitOpHead: emailConfig.unitOpHead,
+      unitHrHead: emailConfig.unitHrHead,
+      coo: emailConfig.coo,
+      gpEmails: emailConfig.gpTeam,
+      unitHeadEmails: emailConfig.unitOpHead,
+      hrHeadEmails: emailConfig.unitHrHead,
+      cooEmails: emailConfig.coo,
       complianceEmails: emailConfig.complianceEmails,
       adminEmails: emailConfig.adminEmails,
       cpEmails: emailConfig.cpEmails,
@@ -1647,6 +1718,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
               <tbody>
                 {filteredRequests.map(r => {
                   const badge = getStatusBadgeStyle(r.status);
+                  const actionStage = getRequestActionStage(r.status);
                   return (
                     <tr
                       key={r.id}
@@ -1679,7 +1751,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
                             title="View Details"
                             S={S}
                           />
-                          {canEdit && r.status === 'Pending GP Verification' && (
+                          {hasStageActionAccess(2) && r.status === 'Pending GP Verification' && (
                             <>
                               <ActionButton
                                 icon={<CheckCircle2 size={14} />}
@@ -1697,7 +1769,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
                               />
                             </>
                           )}
-                          {canEdit && r.status === 'Pending Unit Head Acknowledgement' && (
+                          {hasStageActionAccess(3) && r.status === 'Pending Unit Head Acknowledgement' && (
                             <>
                               <ActionButton
                                 icon={<CheckCircle2 size={14} />}
@@ -1715,7 +1787,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
                               />
                             </>
                           )}
-                          {canEdit && r.status === 'Pending COO Approval' && (
+                          {hasStageActionAccess(4) && r.status === 'Pending COO Approval' && (
                             <>
                               <ActionButton
                                 icon={<CheckCircle2 size={14} />}
@@ -1733,6 +1805,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
                               />
                             </>
                           )}
+                          {actionStage !== null && !hasStageActionAccess(actionStage) && renderStageLock(actionStage)}
                         </div>
                       </td>
                     </tr>
@@ -2232,6 +2305,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
     const r = selectedRequest;
     const badge = getStatusBadgeStyle(r.status);
     const currentStageIdx = getStageIndex(r.status);
+    const actionStage = getRequestActionStage(r.status);
 
     return (
       <ModalOverlay onClose={() => setShowRequestDetail(false)} S={S}>
@@ -2405,7 +2479,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
             </div>
 
             {/* Stage-specific Action Buttons */}
-            {canEdit && r.status === 'Pending GP Verification' && (
+            {hasStageActionAccess(2) && r.status === 'Pending GP Verification' && (
               <div style={{ display: 'flex', gap: '12px', marginTop: '24px', justifyContent: 'flex-end' }}>
                 <button
                   onClick={() => { setShowRequestDetail(false); openApprovalModal(r.id, 'no', 2); }}
@@ -2430,7 +2504,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
               </div>
             )}
 
-            {canEdit && r.status === 'Pending Unit Head Acknowledgement' && (
+            {hasStageActionAccess(3) && r.status === 'Pending Unit Head Acknowledgement' && (
               <div style={{ display: 'flex', gap: '12px', marginTop: '24px', justifyContent: 'flex-end' }}>
                 <button
                   onClick={() => { setShowRequestDetail(false); openApprovalModal(r.id, 'no', 3); }}
@@ -2455,7 +2529,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
               </div>
             )}
 
-            {canEdit && r.status === 'Pending COO Approval' && (
+            {hasStageActionAccess(4) && r.status === 'Pending COO Approval' && (
               <div style={{ display: 'flex', gap: '12px', marginTop: '24px', justifyContent: 'flex-end' }}>
                 <button
                   onClick={() => { setShowRequestDetail(false); openApprovalModal(r.id, 'no', 4); }}
@@ -2479,6 +2553,11 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
                 </button>
               </div>
             )}
+            {actionStage !== null && !hasStageActionAccess(actionStage) && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '24px' }}>
+                {renderStageLock(actionStage)}
+              </div>
+            )}
           </div>
         </div>
       </ModalOverlay>
@@ -2491,6 +2570,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   const renderApprovalModal = () => {
     if (!showApprovalModal) return null;
     const { action, stage } = showApprovalModal;
+    if (!hasStageActionAccess(stage)) return null;
     const isYes = action === 'yes';
 
     return (
@@ -2581,13 +2661,14 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   // RENDER: EMAIL CONFIG MODAL
   // ============================================================
   const renderEmailConfig = () => {
-    if (!showEmailConfig) return null;
+    if (!showEmailConfig || !canManageEmailConfig) return null;
 
     const emailFields: { key: keyof OTEmailConfig; label: string; description: string }[] = [
-      { key: 'gpEmails', label: 'GP (Garments Planning) Team', description: 'Receives Stage 1 approval requests and sent-back notifications' },
-      { key: 'unitHeadEmails', label: 'Unit Operation Head', description: 'Receives Stage 2 verification requests' },
-      { key: 'hrHeadEmails', label: 'Unit HR Head', description: 'Receives Stage 2 verification requests' },
-      { key: 'cooEmails', label: 'COO', description: 'Receives Stage 3 final approval requests' },
+      { key: 'ieTeam', label: 'IE Team', description: 'Authorized to create requests and submit roster details (Stage 1)' },
+      { key: 'gpTeam', label: 'GP Team', description: 'Authorized for verification, justification, and send-back (Stage 2)' },
+      { key: 'unitOpHead', label: 'Unit Operation Head', description: 'Authorized for request acknowledgement (Stage 3)' },
+      { key: 'unitHrHead', label: 'Unit HR Head', description: 'Authorized for request acknowledgement (Stage 3)' },
+      { key: 'coo', label: 'COO', description: 'Authorized for final approval or send-back (Stage 4)' },
       { key: 'complianceEmails', label: 'Corporate Compliance Team', description: 'Receives final approved summaries' },
       { key: 'adminEmails', label: 'Unit Admin Team', description: 'Receives final approved summaries' },
       { key: 'cpEmails', label: 'CP Team', description: 'Receives final approved summaries' },
@@ -2692,11 +2773,6 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
           {emailError} <button type="button" onClick={() => setEmailError('')} aria-label="Dismiss email error">×</button>
         </div>
       )}
-      {emailAction && !canEdit && (
-        <div role="status" style={{ marginBottom: 12, color: S.textPrimary }}>
-          Editing permission and an unlocked year and page are required to open the OT email action.
-        </div>
-      )}
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
@@ -2707,8 +2783,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
             {unitName} · 5-Stage Approval Workflow
           </div>
         </div>
-        {canEdit && <div style={{ display: 'flex', gap: '8px' }}>
-          <button
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {canManageEmailConfig && <button
             onClick={() => setShowEmailConfig(true)}
             style={{
               display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px',
@@ -2718,7 +2794,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
             }}
           >
             <Mail size={14} /> Email Setup
-          </button>
+          </button>}
+          {hasStageActionAccess(1) ? <>
           <button
             onClick={() => { setActiveTab('roster'); }}
             style={{
@@ -2740,7 +2817,8 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
           >
             <Plus size={14} /> New Request
           </button>
-        </div>}
+          </> : renderStageLock(1)}
+        </div>
       </div>
 
       {/* Tabs */}
@@ -2750,7 +2828,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
           { id: 'requests' as const, label: 'Requests', icon: <ClipboardList size={14} /> },
           { id: 'new-request' as const, label: 'New Request', icon: <Plus size={14} /> },
           { id: 'roster' as const, label: 'Roster Upload', icon: <Upload size={14} /> },
-        ].filter(tab => canEdit || (tab.id !== 'new-request' && tab.id !== 'roster')).map(tab => (
+        ].map(tab => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
@@ -2771,13 +2849,21 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       {/* Tab Content */}
       {activeTab === 'dashboard' && renderDashboard()}
       {activeTab === 'requests' && renderRequests()}
-      {canEdit && activeTab === 'new-request' && renderNewRequest()}
-      {canEdit && activeTab === 'roster' && renderRoster()}
+      {activeTab === 'new-request' && (hasStageActionAccess(1) ? renderNewRequest() : (
+        <div style={{ padding: '24px', textAlign: 'center', background: S.cardBg, border: `1px solid ${S.cardBorder}`, borderRadius: '12px' }}>
+          {renderStageLock(1)}
+        </div>
+      ))}
+      {activeTab === 'roster' && (hasStageActionAccess(1) ? renderRoster() : (
+        <div style={{ padding: '24px', textAlign: 'center', background: S.cardBg, border: `1px solid ${S.cardBorder}`, borderRadius: '12px' }}>
+          {renderStageLock(1)}
+        </div>
+      ))}
 
       {/* Modals */}
       {renderRequestDetail()}
-      {canEdit && renderApprovalModal()}
-      {canEdit && renderEmailConfig()}
+      {renderApprovalModal()}
+      {canManageEmailConfig && renderEmailConfig()}
 
       {/* Print styles */}
       <style>{`
