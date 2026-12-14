@@ -52,6 +52,16 @@ interface OtSummary {
   submittedBy?: string;
   status?: string;
   approvedAt?: string;
+  departments?: Array<{
+    department?: string;
+    window?: string;
+    hours?: number;
+    ms?: number;
+    nms?: number;
+    worker?: number;
+    totalManpower?: number;
+    manHours?: number;
+  }>;
 }
 
 interface Payload {
@@ -163,6 +173,27 @@ function buildHtml(p: Payload): string {
     )
     .join('');
 
+  const departmentRows = (r.departments || [])
+    .map(department =>
+      `<tr><td style="padding:7px 10px;border:1px solid #E2E8F0">${esc(department.department || '—')}</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0">${esc(department.window || '—')}</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">${esc(department.hours ?? 0)}</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">${esc(department.ms ?? 0)} / ${esc(department.nms ?? 0)} / ${esc(department.worker ?? 0)}</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">${esc(department.totalManpower ?? 0)}</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">${esc(department.manHours ?? 0)}</td></tr>`,
+    )
+    .join('');
+  const departmentBreakdown = departmentRows
+    ? `<h3 style="font-size:14px;margin:20px 0 8px;color:#0F172A">Department Breakdown</h3>` +
+      `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:12px">` +
+      `<thead><tr style="background:#F4F7F6;font-weight:600"><td style="padding:7px 10px;border:1px solid #E2E8F0">Department</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0">OT Window</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">OT Hours</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">MS / NMS / Worker</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">Manpower</td>` +
+      `<td style="padding:7px 10px;border:1px solid #E2E8F0;text-align:right">Man-Hours</td></tr></thead><tbody>${departmentRows}</tbody></table>`
+    : '';
+
   const yes = safeUrl(p.actions?.yesUrl);
   const no = safeUrl(p.actions?.noUrl);
   const buttons =
@@ -196,6 +227,7 @@ function buildHtml(p: Payload): string {
 <p style="margin:0 0 14px">${introOf(p)}</p>
 ${comment}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:8px">${table}</table>
+${departmentBreakdown}
 ${buttons}${portalLink}
 </td></tr>
 <tr><td style="padding:14px 24px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:11px;color:#64748B">This is an automated message from the Epyllion ESG &amp; Operations Portal. Please do not forward action links to other people.</td></tr>
@@ -210,6 +242,9 @@ function buildText(p: Payload): string {
     `Date: ${r.date || '-'} | ${r.department || '-'} ${r.line || ''}`,
     `Window: ${r.window || '-'} (${r.hours ?? '-'} hrs)`,
     `MS ${r.ms ?? 0} | NMS ${r.nms ?? 0} | Worker ${r.worker ?? 0} | Total ${r.totalManpower ?? 0} | Man-hours ${r.manHours ?? 0}`,
+    ...(r.departments || []).map(department =>
+      `  ${department.department || '-'}: ${department.window || '-'} (${department.hours ?? 0} hrs) | MS ${department.ms ?? 0}, NMS ${department.nms ?? 0}, Worker ${department.worker ?? 0}, Total ${department.totalManpower ?? 0} | Man-hours ${department.manHours ?? 0}`,
+    ),
     r.justificationType ? `Justification: ${r.justificationType} — ${r.justification || ''}` : '',
     p.comment?.text ? `Comment${p.comment.by ? ' (' + p.comment.by + ')' : ''}: ${p.comment.text}` : '',
   ];

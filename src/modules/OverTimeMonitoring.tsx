@@ -58,6 +58,20 @@ interface OTApprovalFlow {
   cooDecision: 'yes' | 'no' | '';
 }
 
+interface OTDepartmentRequest {
+  id: string;
+  department: string;
+  startTime: string;
+  endTime: string;
+  otTimeWindow: string;
+  otHours: number;
+  msHeadcount: number;
+  nmsHeadcount: number;
+  workerHeadcount: number;
+  totalManpower: number;
+  totalOTHours: number;
+}
+
 type OTStatus =
   | 'Pending GP Verification'
   | 'Pending Unit Head Acknowledgement'
@@ -72,6 +86,7 @@ interface OTRequest {
   unitName: string;
   date: string;
   department: string;
+  departments: OTDepartmentRequest[];
   otTimeWindow: string;
   otHours: number;
   msHeadcount: number;
@@ -231,6 +246,8 @@ const DEFAULT_TIFFIN_RATE = 50;
 const DEFAULT_TIFFIN_THRESHOLD = 2;
 const LABOUR_ACT_OT_DIVISOR = 208;
 const LABOUR_ACT_OT_MULTIPLIER = 2;
+const PRESET_DEPARTMENTS = ['MCD', 'Cutting', 'Sewing', 'Finishing', 'Packaging', 'IE', 'Quality', 'HR & Admin'];
+const QUICK_TIMES = ['17:00', '19:00', '20:00', '22:00'];
 
 // ============================================================
 // UTILITY FUNCTIONS
@@ -248,6 +265,44 @@ const fmtBDT = (v: number): string => `৳${fmt(v, 0)}`;
 
 const generateId = (): string =>
   `ot_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+const createDepartmentRow = (): OTDepartmentRequest => ({
+  id: generateId(),
+  department: '',
+  startTime: '20:00',
+  endTime: '22:00',
+  otTimeWindow: '8:00 PM – 10:00 PM',
+  otHours: 2,
+  msHeadcount: 0,
+  nmsHeadcount: 0,
+  workerHeadcount: 0,
+  totalManpower: 0,
+  totalOTHours: 0,
+});
+
+const formatTime = (time: string): string => {
+  if (!time) return '';
+  const [hours, minutes] = time.split(':').map(Number);
+  const period = hours >= 12 ? 'PM' : 'AM';
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${period}`;
+};
+
+const formatPresetTime = (time: string): string => {
+  const [hours, minutes] = time.split(':').map(Number);
+  return `${String(hours % 12 || 12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${hours >= 12 ? 'PM' : 'AM'}`;
+};
+
+const getOTDuration = (startTime: string, endTime: string): number => {
+  if (!startTime || !endTime) return 0;
+  const [startHour, startMinute] = startTime.split(':').map(Number);
+  const [endHour, endMinute] = endTime.split(':').map(Number);
+  let minutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
+  if (minutes < 0) minutes += 24 * 60;
+  return minutes / 60;
+};
+
+const formatOTWindow = (startTime: string, endTime: string): string =>
+  startTime && endTime ? `${formatTime(startTime)} – ${formatTime(endTime)}` : '';
 
 const formatDateTime = (iso: string): string => {
   if (!iso) return '—';
@@ -456,13 +511,70 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
 
   // New request form state
   const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
-  const [formDepartment, setFormDepartment] = useState('');
-  const [formOtWindow, setFormOtWindow] = useState('');
-  const [formOtHours, setFormOtHours] = useState(2);
-  const [formMsHeadcount, setFormMsHeadcount] = useState(0);
-  const [formNmsHeadcount, setFormNmsHeadcount] = useState(0);
-  const [formWorkerHeadcount, setFormWorkerHeadcount] = useState(0);
+  const [formDepartments, setFormDepartments] = useState<OTDepartmentRequest[]>([createDepartmentRow()]);
+  const [customDepartments, setCustomDepartments] = useState<string[]>([]);
+  const [customDepartmentRowId, setCustomDepartmentRowId] = useState<string | null>(null);
+  const [customDepartmentDraft, setCustomDepartmentDraft] = useState('');
   const [formRemarks, setFormRemarks] = useState('');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`ot_custom_departments_${safeUnitId}`);
+      const departments = saved ? JSON.parse(saved) : [];
+      setCustomDepartments(Array.isArray(departments)
+        ? departments.filter((department): department is string => typeof department === 'string')
+        : []);
+    } catch (error) {
+      console.error('Could not load custom OT departments:', error);
+      setCustomDepartments([]);
+      onNotify('Could not load saved custom departments.', 'error');
+    }
+  }, [safeUnitId]);
+
+  const updateDepartmentRow = (id: string, updates: Partial<OTDepartmentRequest>) => {
+    setFormDepartments(rows => rows.map(row => {
+      if (row.id !== id) return row;
+      const updated = { ...row, ...updates };
+      const otHours = getOTDuration(updated.startTime, updated.endTime);
+      const totalManpower = updated.msHeadcount + updated.nmsHeadcount + updated.workerHeadcount;
+      return {
+        ...updated,
+        otHours,
+        otTimeWindow: formatOTWindow(updated.startTime, updated.endTime),
+        totalManpower,
+        totalOTHours: otHours * totalManpower,
+      };
+    }));
+  };
+
+  const addCustomDepartment = (rowId: string) => {
+    const department = customDepartmentDraft.trim();
+    if (!department) {
+      onNotify('Enter a department or line name.', 'error');
+      return;
+    }
+    const updatedDepartments = Array.from(new Set([...customDepartments, department]))
+      .filter(savedDepartment => !PRESET_DEPARTMENTS.includes(savedDepartment));
+    try {
+      localStorage.setItem(`ot_custom_departments_${safeUnitId}`, JSON.stringify(updatedDepartments));
+    } catch (error) {
+      console.error('Could not save custom OT department:', error);
+      onNotify('Could not save the custom department. Please check browser storage settings.', 'error');
+      return;
+    }
+    setCustomDepartments(updatedDepartments);
+    updateDepartmentRow(rowId, { department });
+    setCustomDepartmentRowId(null);
+    setCustomDepartmentDraft('');
+  };
+
+  const formGrandTotals = formDepartments.reduce((totals, row) => ({
+    ms: totals.ms + row.msHeadcount,
+    nms: totals.nms + row.nmsHeadcount,
+    worker: totals.worker + row.workerHeadcount,
+    manpower: totals.manpower + row.totalManpower,
+    manHours: totals.manHours + row.totalOTHours,
+  }), { ms: 0, nms: 0, worker: 0, manpower: 0, manHours: 0 });
 
   // ---- Derived data ----
   const filteredRequests = useMemo(() => {
@@ -474,6 +586,7 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       const q = searchQuery.toLowerCase();
       list = list.filter(r =>
         r.department.toLowerCase().includes(q) ||
+        r.departments.some(department => department.department.toLowerCase().includes(q)) ||
         r.date.includes(q) ||
         r.status.toLowerCase().includes(q) ||
         r.unitName.toLowerCase().includes(q)
@@ -511,12 +624,21 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   const departmentChartData = useMemo(() => {
     const map = new Map<string, { hours: number; cost: number; count: number }>();
     requests.forEach(r => {
-      const dept = r.department || 'Unspecified';
-      const current = map.get(dept) || { hours: 0, cost: 0, count: 0 };
-      current.hours += r.totalOTHours;
-      current.cost += r.totalOTAmount;
-      current.count += 1;
-      map.set(dept, current);
+      const departments = r.departments.length ? r.departments : [{
+        department: r.department || 'Unspecified',
+        totalOTHours: r.totalOTHours,
+      }];
+      departments.forEach(department => {
+        const dept = department.department || 'Unspecified';
+        const current = map.get(dept) || { hours: 0, cost: 0, count: 0 };
+        const departmentHours = department.totalOTHours || 0;
+        current.hours += departmentHours;
+        current.cost += r.totalOTHours > 0
+          ? r.totalOTAmount * departmentHours / r.totalOTHours
+          : 0;
+        current.count += 1;
+        map.set(dept, current);
+      });
     });
     return Array.from(map.entries())
       .map(([dept, data]) => ({ dept, ...data }))
@@ -548,6 +670,33 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
         unitName: doc.unitName || unitName,
         date: doc.date || '',
         department: doc.department || '',
+        departments: Array.isArray(doc.departments) && doc.departments.length
+          ? doc.departments.map((department: any) => ({
+            id: String(department.id || generateId()),
+            department: String(department.department || ''),
+            startTime: String(department.startTime || ''),
+            endTime: String(department.endTime || ''),
+            otTimeWindow: String(department.otTimeWindow || ''),
+            otHours: n(department.otHours),
+            msHeadcount: n(department.msHeadcount),
+            nmsHeadcount: n(department.nmsHeadcount),
+            workerHeadcount: n(department.workerHeadcount),
+            totalManpower: n(department.totalManpower),
+            totalOTHours: n(department.totalOTHours),
+          }))
+          : doc.department ? [{
+            id: generateId(),
+            department: String(doc.department),
+            startTime: '',
+            endTime: '',
+            otTimeWindow: String(doc.otTimeWindow || ''),
+            otHours: n(doc.otHours),
+            msHeadcount: n(doc.msHeadcount),
+            nmsHeadcount: n(doc.nmsHeadcount),
+            workerHeadcount: n(doc.workerHeadcount),
+            totalManpower: n(doc.msHeadcount) + n(doc.nmsHeadcount) + n(doc.workerHeadcount),
+            totalOTHours: n(doc.totalOTHours),
+          }] : [],
         otTimeWindow: doc.otTimeWindow || '',
         otHours: n(doc.otHours),
         msHeadcount: n(doc.msHeadcount),
@@ -815,9 +964,10 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
     const nmsCount = uploadedEmployees.filter(e => e.staffCategory === 'NMS').length;
     const workerCount = uploadedEmployees.filter(e => e.staffCategory === 'Worker').length;
 
-    setFormMsHeadcount(msCount);
-    setFormNmsHeadcount(nmsCount);
-    setFormWorkerHeadcount(workerCount);
+    setFormDepartments(rows => rows.map((row, index) => index === 0
+      ? { ...row, msHeadcount: msCount, nmsHeadcount: nmsCount, workerHeadcount: workerCount,
+        totalManpower: msCount + nmsCount + workerCount, totalOTHours: row.otHours * (msCount + nmsCount + workerCount) }
+      : row));
     setActiveTab('new-request');
     onNotify?.('Populated headcounts from roster.', 'success');
   };
@@ -865,6 +1015,16 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
             reqNo: payload.request.id,
             date: payload.request.date,
             department: payload.request.department,
+            departments: payload.request.departments.map(department => ({
+              department: department.department,
+              window: department.otTimeWindow,
+              hours: department.otHours,
+              ms: department.msHeadcount,
+              nms: department.nmsHeadcount,
+              worker: department.workerHeadcount,
+              totalManpower: department.totalManpower,
+              manHours: department.totalOTHours,
+            })),
             window: payload.request.otTimeWindow,
             hours: payload.request.otHours,
             ms: payload.request.msHeadcount,
@@ -908,20 +1068,25 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
   // ---- Create new request (Stage 1) ----
   const handleCreateRequest = async () => {
     if (!canEdit) { onNotify('Unlock editing to create an OT request.', 'error'); return; }
-    if (!formDepartment.trim()) {
-      onNotify?.('Please enter a Department / Line.', 'error');
+    if (!formDepartments.length || formDepartments.some(row => !row.department.trim())) {
+      onNotify?.('Please select a department for every row.', 'error');
       return;
     }
-    if (!formOtWindow.trim()) {
-      onNotify?.('Please enter an OT Time Window.', 'error');
+    if (formDepartments.some(row => !row.startTime || !row.endTime || row.otHours <= 0)) {
+      onNotify?.('Please choose a valid start and end time for every department.', 'error');
       return;
     }
-    if (formMsHeadcount + formNmsHeadcount + formWorkerHeadcount === 0) {
+    if (formGrandTotals.manpower === 0) {
       onNotify?.('Please enter at least one headcount.', 'error');
       return;
     }
 
-    const totalOTHours = formOtHours * (formMsHeadcount + formNmsHeadcount + formWorkerHeadcount);
+    const totalOTHours = formGrandTotals.manHours;
+    const requestDepartments = formDepartments.map(row => ({
+      ...row,
+      department: row.department.trim(),
+      otTimeWindow: formatOTWindow(row.startTime, row.endTime),
+    }));
     const employeesTotalOT = uploadedEmployees.reduce((sum, e) => sum + e.otHours, 0);
     const employeesTotalAmount = uploadedEmployees.reduce((sum, e) => sum + e.otAmount, 0);
     const employeesTiffinCount = uploadedEmployees.reduce((sum, e) => sum + e.tiffinCount, 0);
@@ -932,12 +1097,13 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       unitId,
       unitName,
       date: formDate,
-      department: formDepartment.trim(),
-      otTimeWindow: formOtWindow.trim(),
-      otHours: formOtHours,
-      msHeadcount: formMsHeadcount,
-      nmsHeadcount: formNmsHeadcount,
-      workerHeadcount: formWorkerHeadcount,
+      department: requestDepartments.map(row => row.department).join(', '),
+      departments: requestDepartments,
+      otTimeWindow: requestDepartments.map(row => `${row.department}: ${row.otTimeWindow}`).join('; '),
+      otHours: requestDepartments.reduce((sum, row) => sum + row.otHours, 0),
+      msHeadcount: formGrandTotals.ms,
+      nmsHeadcount: formGrandTotals.nms,
+      workerHeadcount: formGrandTotals.worker,
       remarks: formRemarks.trim(),
       status: 'Pending GP Verification',
       currentStage: 1,
@@ -976,12 +1142,10 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
       onNotify?.('Request created and pending GP Team verification.', 'success');
       // Reset form
       setUploadedEmployees([]);
-      setFormDepartment('');
-      setFormOtWindow('');
+      setFormDepartments([createDepartmentRow()]);
+      setCustomDepartmentRowId(null);
+      setCustomDepartmentDraft('');
       setFormRemarks('');
-      setFormMsHeadcount(0);
-      setFormNmsHeadcount(0);
-      setFormWorkerHeadcount(0);
       setActiveTab('requests');
     } else {
       onNotify?.('Failed to save request.', 'error');
@@ -1602,67 +1766,170 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
               style={inputStyle(S)}
             />
           </FormField>
-          <FormField label="Department / Line" S={S}>
-            <input
-              type="text"
-              value={formDepartment}
-              onChange={e => setFormDepartment(e.target.value)}
-              placeholder="e.g., Sewing Line 3"
-              style={inputStyle(S)}
-            />
-          </FormField>
-          <FormField label="OT Time Window" S={S}>
-            <input
-              type="text"
-              value={formOtWindow}
-              onChange={e => setFormOtWindow(e.target.value)}
-              placeholder="e.g., 8:00 PM – 10:00 PM"
-              style={inputStyle(S)}
-            />
-          </FormField>
-          <FormField label="OT Hours per Employee" S={S}>
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              value={formOtHours}
-              onChange={e => setFormOtHours(n(e.target.value))}
-              style={inputStyle(S)}
-            />
-          </FormField>
         </div>
 
         <div style={{ height: '16px' }} />
 
-        {/* Headcounts */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px' }}>
-          <FormField label="1. Management Staff (MS) Headcount" S={S}>
-            <input
-              type="number"
-              min="0"
-              value={formMsHeadcount}
-              onChange={e => setFormMsHeadcount(n(e.target.value))}
-              style={inputStyle(S)}
-            />
-          </FormField>
-          <FormField label="2. Non-Management Staff (NMS) Headcount" S={S}>
-            <input
-              type="number"
-              min="0"
-              value={formNmsHeadcount}
-              onChange={e => setFormNmsHeadcount(n(e.target.value))}
-              style={inputStyle(S)}
-            />
-          </FormField>
-          <FormField label="3. Worker Headcount" S={S}>
-            <input
-              type="number"
-              min="0"
-              value={formWorkerHeadcount}
-              onChange={e => setFormWorkerHeadcount(n(e.target.value))}
-              style={inputStyle(S)}
-            />
-          </FormField>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {formDepartments.map((row, index) => (
+            <section key={row.id} style={{
+              padding: '16px', border: `1px solid ${S.cardBorder}`, borderRadius: '10px',
+              background: S.tableRowHover,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '14px' }}>
+                <strong style={{ color: S.textPrimary, fontSize: '13px' }}>Department {index + 1}</strong>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormDepartments(rows => rows.filter(item => item.id !== row.id));
+                    if (customDepartmentRowId === row.id) {
+                      setCustomDepartmentRowId(null);
+                      setCustomDepartmentDraft('');
+                    }
+                  }}
+                  aria-label={`Remove department ${index + 1}`}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '5px', padding: '6px 9px',
+                    color: '#DC2626', background: 'transparent', border: `1px solid ${S.cardBorder}`,
+                    borderRadius: '6px', cursor: 'pointer', fontSize: '12px',
+                  }}
+                >
+                  <Trash2 size={13} /> Remove
+                </button>
+              </div>
+
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ display: 'block', marginBottom: '6px', color: S.textSecondary, fontSize: '12px', fontWeight: 600 }}>
+                  Department
+                </label>
+                <select
+                  value={row.department || (customDepartmentRowId === row.id ? '__add_custom__' : '')}
+                  onChange={e => {
+                    if (e.target.value === '__add_custom__') {
+                      setCustomDepartmentRowId(row.id);
+                      setCustomDepartmentDraft('');
+                    } else {
+                      setCustomDepartmentRowId(current => current === row.id ? null : current);
+                      updateDepartmentRow(row.id, { department: e.target.value });
+                    }
+                  }}
+                  style={{ ...inputStyle(S), cursor: 'pointer' }}
+                >
+                  <option value="">Select a department...</option>
+                  {PRESET_DEPARTMENTS.map(department => <option key={department} value={department}>{department}</option>)}
+                  {customDepartments.map(department => <option key={department} value={department}>{department}</option>)}
+                  <option value="__add_custom__">+ Add Custom Department...</option>
+                </select>
+                {customDepartmentRowId === row.id && (
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                    <input
+                      type="text"
+                      value={customDepartmentDraft}
+                      onChange={e => setCustomDepartmentDraft(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') addCustomDepartment(row.id); }}
+                      placeholder="Type a department or line name"
+                      style={inputStyle(S)}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => addCustomDepartment(row.id)}
+                      style={{
+                        padding: '8px 14px', color: '#FFFFFF', background: S.accent, border: 'none',
+                        borderRadius: '7px', cursor: 'pointer', fontWeight: 600,
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '12px' }}>
+                <FormField label="Start Time" S={S}>
+                  <input
+                    type="time"
+                    value={row.startTime}
+                    onChange={e => updateDepartmentRow(row.id, { startTime: e.target.value })}
+                    style={inputStyle(S)}
+                  />
+                  <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {QUICK_TIMES.map(time => (
+                      <button key={time} type="button" onClick={() => updateDepartmentRow(row.id, { startTime: time })} style={{
+                        padding: '3px 6px', fontSize: '10px', color: S.textSecondary, background: S.cardBg,
+                        border: `1px solid ${S.cardBorder}`, borderRadius: '12px', cursor: 'pointer',
+                      }}>{formatPresetTime(time)}</button>
+                    ))}
+                  </div>
+                </FormField>
+                <FormField label="End Time" S={S}>
+                  <input
+                    type="time"
+                    value={row.endTime}
+                    onChange={e => updateDepartmentRow(row.id, { endTime: e.target.value })}
+                    style={inputStyle(S)}
+                  />
+                  <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {QUICK_TIMES.map(time => (
+                      <button key={time} type="button" onClick={() => updateDepartmentRow(row.id, { endTime: time })} style={{
+                        padding: '3px 6px', fontSize: '10px', color: S.textSecondary, background: S.cardBg,
+                        border: `1px solid ${S.cardBorder}`, borderRadius: '12px', cursor: 'pointer',
+                      }}>{formatPresetTime(time)}</button>
+                    ))}
+                  </div>
+                </FormField>
+                <FormField label="Auto OT Hours" S={S}>
+                  <div style={{
+                    ...inputStyle(S), boxSizing: 'border-box', minHeight: '36px',
+                    display: 'flex', alignItems: 'center', fontWeight: 600,
+                  }}>
+                    {fmt(row.otHours, 2)} hrs
+                  </div>
+                  <div style={{ marginTop: '6px', color: S.textSecondary, fontSize: '11px' }}>{row.otTimeWindow || 'Choose both times'}</div>
+                </FormField>
+                <FormField label="Management Staff (MS)" S={S}>
+                  <input type="number" min="0" step="1" value={row.msHeadcount} onChange={e => updateDepartmentRow(row.id, { msHeadcount: Math.max(0, Math.floor(n(e.target.value))) })} style={inputStyle(S)} />
+                </FormField>
+                <FormField label="Non-Management Staff (NMS)" S={S}>
+                  <input type="number" min="0" step="1" value={row.nmsHeadcount} onChange={e => updateDepartmentRow(row.id, { nmsHeadcount: Math.max(0, Math.floor(n(e.target.value))) })} style={inputStyle(S)} />
+                </FormField>
+                <FormField label="Worker" S={S}>
+                  <input type="number" min="0" step="1" value={row.workerHeadcount} onChange={e => updateDepartmentRow(row.id, { workerHeadcount: Math.max(0, Math.floor(n(e.target.value))) })} style={inputStyle(S)} />
+                </FormField>
+              </div>
+            </section>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setFormDepartments(rows => [...rows, createDepartmentRow()])}
+          style={{
+            display: 'flex', alignItems: 'center', gap: '6px', marginTop: '14px', padding: '9px 14px',
+            color: S.accent, background: S.accentLight, border: `1px solid ${S.accent}`,
+            borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600,
+          }}
+        >
+          <Plus size={15} /> Add Another Department
+        </button>
+
+        <div style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px',
+          marginTop: '16px', padding: '16px', background: S.accentLight, border: `1px solid ${S.accent}`,
+          borderRadius: '9px',
+        }}>
+          {[
+            ['Total MS', formGrandTotals.ms],
+            ['Total NMS', formGrandTotals.nms],
+            ['Total Worker', formGrandTotals.worker],
+            ['Total Manpower', formGrandTotals.manpower],
+            ['Total OT Man-Hours', fmt(formGrandTotals.manHours, 2)],
+          ].map(([label, value]) => (
+            <div key={String(label)}>
+              <div style={{ color: S.textSecondary, fontSize: '11px' }}>{label}</div>
+              <div style={{ color: S.textPrimary, fontSize: '15px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+            </div>
+          ))}
         </div>
 
         <div style={{ height: '16px' }} />
@@ -2054,6 +2321,35 @@ const OverTimeMonitoring: React.FC<OverTimeMonitoringProps> = ({
               <SummaryCard label="Tiffin Cost" value={fmtBDT(r.totalTiffinCost)} S={S} />
               <SummaryCard label="OT Window" value={r.otTimeWindow} S={S} />
             </div>
+
+            {r.departments.length > 0 && (
+              <div style={{ marginBottom: '20px', overflowX: 'auto' }}>
+                <h4 style={{ margin: '0 0 10px', fontSize: '13px', fontWeight: 600, color: S.textPrimary }}>Department Breakdown</h4>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                  <thead>
+                    <tr style={{ background: S.tableHeader }}>
+                      {['Department', 'OT Window', 'OT Hours', 'MS / NMS / Worker', 'Manpower', 'Man-Hours'].map(label => (
+                        <th key={label} style={{ padding: '8px', textAlign: 'left', color: S.textSecondary, fontWeight: 600 }}>{label}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.departments.map(department => (
+                      <tr key={department.id} style={{ borderTop: `1px solid ${S.cardBorder}` }}>
+                        <td style={{ padding: '8px', color: S.textPrimary }}>{department.department}</td>
+                        <td style={{ padding: '8px', color: S.textSecondary }}>{department.otTimeWindow}</td>
+                        <td style={{ padding: '8px', color: S.textPrimary }}>{fmt(department.otHours, 2)}</td>
+                        <td style={{ padding: '8px', color: S.textPrimary }}>
+                          {department.msHeadcount} / {department.nmsHeadcount} / {department.workerHeadcount}
+                        </td>
+                        <td style={{ padding: '8px', color: S.textPrimary }}>{department.totalManpower}</td>
+                        <td style={{ padding: '8px', color: S.textPrimary }}>{fmt(department.totalOTHours, 2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             {/* Remarks */}
             {r.remarks && (
