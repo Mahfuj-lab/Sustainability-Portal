@@ -1,3 +1,5 @@
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+
 /**
  * Vercel Serverless Function — POST /api/send-ot-email
  *
@@ -15,6 +17,7 @@
  *   OT_ALLOWED_DOMAINS   comma list, e.g. "epyllion.com,epyllion-group.com" -> recipients limited to these domains
  *   PORTAL_BASE_URL      e.g. "https://portal.yourdomain.com" -> action-button links must start with it
  *   FIREBASE_API_KEY     your Firebase web API key -> caller must send a valid Firebase ID token (Authorization: Bearer ...)
+ *   AUTH_OTP_SECRET      optional private secret for auth OTP challenges (falls back to a configured mail-provider secret)
  *
  * When no provider is configured the endpoint answers 200 { sent:false, mode:"portal-only" } so the
  * portal keeps working and logs the step as "Portal-Only Mode".
@@ -33,6 +36,23 @@ type Res = {
 };
 
 type EmailKind = 'approval_request' | 'sent_back' | 'returned_ie' | 'final_approved';
+type AuthOtpPurpose = 'password_reset' | 'inactivity';
+
+interface AuthOtpRequest {
+  kind: 'auth_otp_send' | 'auth_otp_verify';
+  purpose: AuthOtpPurpose;
+  email: string;
+  code?: string;
+  challenge?: string;
+}
+
+interface AuthOtpChallenge {
+  email: string;
+  purpose: AuthOtpPurpose;
+  expiresAt: number;
+  nonce: string;
+  signature: string;
+}
 
 interface OtSummary {
   reqNo?: string;
@@ -79,6 +99,9 @@ interface Payload {
 
 const KINDS: EmailKind[] = ['approval_request', 'sent_back', 'returned_ie', 'final_approved'];
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]+$/;
+const AUTH_OTP_TTL_MS = 10 * 60 * 1000;
+const authOtpSendHistory = new Map<string, number[]>();
+const authOtpVerifyHistory = new Map<string, number[]>();
 
 const env = (k: string): string => (process.env[k] || '').trim();
 
@@ -91,6 +114,80 @@ const esc = (v: unknown): string =>
     .replace(/'/g, '&#39;');
 
 const clip = (v: unknown, max: number): string => String(v ?? '').slice(0, max);
+
+const authOtpSecret = (): string =>
+  env('AUTH_OTP_SECRET') || env('RESEND_API_KEY') || env('SMTP_PASS');
+
+const getBearerToken = (req: Req): string => {
+  const header = req.headers.authorization;
+  const bearer = (Array.isArray(header) ? header[0] : header) || '';
+  return bearer.replace(/^Bearer\s+/i, '');
+};
+
+function isAuthOtpPurpose(value: unknown): value is AuthOtpPurpose {
+  return value === 'password_reset' || value === 'inactivity';
+}
+
+function isWithinRateLimit(history: Map<string, number[]>, key: string, limit: number, windowMs: number): boolean {
+  const now = Date.now();
+  const recent = (history.get(key) || []).filter(timestamp => now - timestamp < windowMs);
+  if (recent.length >= limit) {
+    history.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  history.set(key, recent);
+  if (history.size > 5000) {
+    for (const [entryKey, timestamps] of history) {
+      if (!timestamps.some(timestamp => now - timestamp < windowMs)) history.delete(entryKey);
+    }
+  }
+  return true;
+}
+
+function buildOtpSignature(secret: string, email: string, purpose: AuthOtpPurpose, expiresAt: number, nonce: string, code: string): string {
+  return createHmac('sha256', secret)
+    .update(`${email}\n${purpose}\n${expiresAt}\n${nonce}\n${code}`)
+    .digest('hex');
+}
+
+async function sendAuthOtpEmail(email: string, code: string, purpose: AuthOtpPurpose): Promise<void> {
+  const subject = purpose === 'password_reset'
+    ? 'Your Sustainability Portal password verification code'
+    : 'Your Sustainability Portal security verification code';
+  const purposeText = purpose === 'password_reset' ? 'password reset' : '15-day security verification';
+  const text = `Your ${purposeText} code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`;
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:auto;padding:24px;color:#0F172A"><h2 style="color:#008542">${esc(subject)}</h2><p>Use this code to continue with ${esc(purposeText)}:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;padding:12px 0">${esc(code)}</p><p style="color:#64748B">This code expires in 10 minutes. If you did not request it, ignore this email.</p><p style="font-size:11px;color:#64748B">Epyllion ESG &amp; Operations Portal</p></div>`;
+  const hasResend = !!env('RESEND_API_KEY');
+  const hasSmtp = !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
+  if (!hasResend && !hasSmtp) throw new Error('Email provider is not configured.');
+
+  const from = env('OT_MAIL_FROM')
+    || (hasResend ? 'Epyllion Portal <onboarding@resend.dev>' : `Epyllion Portal <${env('SMTP_USER')}>`);
+  if (hasResend) {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to: [email], subject, html, text }),
+    });
+    const result = await response.json().catch(() => ({})) as { message?: string };
+    if (!response.ok) throw new Error(result.message || `Email provider responded with HTTP ${response.status}.`);
+    return;
+  }
+
+  const moduleName = 'nodemailer';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const imported: any = await import(moduleName);
+  const mailer = imported.default || imported;
+  const port = Number(env('SMTP_PORT') || 587);
+  const transport = mailer.createTransport({
+    host: env('SMTP_HOST'),
+    port,
+    secure: env('SMTP_SECURE') ? env('SMTP_SECURE') === 'true' : port === 465,
+    auth: { user: env('SMTP_USER'), pass: env('SMTP_PASS') },
+  });
+  await transport.sendMail({ from, to: email, subject, html, text });
+}
 
 function cleanEmails(list: unknown): string[] {
   if (!Array.isArray(list)) return [];
@@ -255,7 +352,7 @@ function buildText(p: Payload): string {
   return lines.filter(Boolean).join('\n');
 }
 
-async function verifyFirebaseToken(idToken: string): Promise<boolean> {
+async function firebaseTokenEmail(idToken: string): Promise<string | null> {
   const key = env('FIREBASE_API_KEY');
   try {
     const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(key)}`, {
@@ -263,11 +360,99 @@ async function verifyFirebaseToken(idToken: string): Promise<boolean> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken }),
     });
-    if (!r.ok) return false;
-    const j = (await r.json()) as { users?: unknown[] };
-    return Array.isArray(j.users) && j.users.length > 0;
+    if (!r.ok) return null;
+    const j = await r.json() as { users?: Array<{ email?: string }> };
+    return j.users?.[0]?.email || null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+async function verifyFirebaseToken(idToken: string): Promise<boolean> {
+  return !!(await firebaseTokenEmail(idToken));
+}
+
+async function handleAuthOtpRequest(req: Req, res: Res, body: AuthOtpRequest): Promise<void> {
+  const email = String(body.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email.length > 254 || !isAuthOtpPurpose(body.purpose)) {
+    res.status(400).json({ sent: false, verified: false, error: 'Invalid authentication OTP request.' });
+    return;
+  }
+
+  if (body.purpose === 'inactivity') {
+    const token = getBearerToken(req);
+    if (!env('FIREBASE_API_KEY') || !token) {
+      res.status(401).json({ sent: false, verified: false, error: 'A signed-in Firebase account is required.' });
+      return;
+    }
+    const tokenEmail = await firebaseTokenEmail(token);
+    if (!tokenEmail || tokenEmail.trim().toLowerCase() !== email) {
+      res.status(401).json({ sent: false, verified: false, error: 'The signed-in account does not match this email.' });
+      return;
+    }
+  }
+
+  const secret = authOtpSecret();
+  if (!secret) {
+    res.status(503).json({ sent: false, verified: false, error: 'Email OTP security is not configured.' });
+    return;
+  }
+  const forwardedFor = req.headers['x-forwarded-for'];
+  const ip = (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor || 'unknown').split(',')[0].trim();
+  const rateKey = `${body.purpose}:${email}:${ip}`;
+
+  if (body.kind === 'auth_otp_send') {
+    if (!isWithinRateLimit(authOtpSendHistory, rateKey, 5, 60 * 60 * 1000)) {
+      res.status(429).json({ sent: false, error: 'Too many codes requested. Try again later.' });
+      return;
+    }
+    const code = String(randomInt(0, 1000000)).padStart(6, '0');
+    const expiresAt = Date.now() + AUTH_OTP_TTL_MS;
+    const nonce = randomBytes(16).toString('hex');
+    const signature = buildOtpSignature(secret, email, body.purpose, expiresAt, nonce, code);
+    const challenge = Buffer.from(JSON.stringify({ email, purpose: body.purpose, expiresAt, nonce, signature }))
+      .toString('base64url');
+    try {
+      await sendAuthOtpEmail(email, code, body.purpose);
+      res.status(200).json({ sent: true, challenge, expiresInSeconds: AUTH_OTP_TTL_MS / 1000 });
+    } catch (error) {
+      console.error('Could not send authentication OTP email.', error);
+      res.status(503).json({ sent: false, error: 'Could not send the verification email. Try again later.' });
+    }
+    return;
+  }
+
+  if (!isWithinRateLimit(authOtpVerifyHistory, rateKey, 10, 15 * 60 * 1000)) {
+    res.status(429).json({ verified: false, error: 'Too many verification attempts. Request a new code later.' });
+    return;
+  }
+  const code = String(body.code || '').trim();
+  if (!/^\d{6}$/.test(code) || !body.challenge || body.challenge.length > 2000) {
+    res.status(400).json({ verified: false, error: 'Enter the six-digit verification code.' });
+    return;
+  }
+  try {
+    const challenge = JSON.parse(Buffer.from(body.challenge, 'base64url').toString('utf8')) as AuthOtpChallenge;
+    if (
+      challenge.email !== email
+      || challenge.purpose !== body.purpose
+      || !Number.isFinite(challenge.expiresAt)
+      || challenge.expiresAt <= Date.now()
+      || typeof challenge.nonce !== 'string'
+      || typeof challenge.signature !== 'string'
+    ) {
+      res.status(400).json({ verified: false, error: 'The verification code expired or is invalid. Request a new code.' });
+      return;
+    }
+    const expected = Buffer.from(buildOtpSignature(secret, email, body.purpose, challenge.expiresAt, challenge.nonce, code), 'hex');
+    const actual = Buffer.from(challenge.signature, 'hex');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      res.status(400).json({ verified: false, error: 'The verification code is incorrect.' });
+      return;
+    }
+    res.status(200).json({ verified: true, email, purpose: body.purpose });
+  } catch {
+    res.status(400).json({ verified: false, error: 'The verification code is invalid. Request a new code.' });
   }
 }
 
@@ -325,24 +510,34 @@ export default async function handler(req: Req, res: Res) {
     return;
   }
 
+  let parsedBody: unknown;
+  try {
+    parsedBody = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+  } catch {
+    res.status(400).json({ sent: false, error: 'Invalid JSON body' });
+    return;
+  }
+  if (!parsedBody || typeof parsedBody !== 'object') {
+    res.status(400).json({ sent: false, error: 'Invalid request body' });
+    return;
+  }
+
+  const parsedKind = (parsedBody as { kind?: unknown }).kind;
+  if (parsedKind === 'auth_otp_send' || parsedKind === 'auth_otp_verify') {
+    await handleAuthOtpRequest(req, res, parsedBody as AuthOtpRequest);
+    return;
+  }
+
   // Optional caller authentication (Firebase ID token).
   if (env('FIREBASE_API_KEY')) {
-    const h = req.headers.authorization;
-    const bearer = (Array.isArray(h) ? h[0] : h) || '';
-    const idToken = bearer.replace(/^Bearer\s+/i, '');
+    const idToken = getBearerToken(req);
     if (!idToken || !(await verifyFirebaseToken(idToken))) {
       res.status(401).json({ sent: false, error: 'Unauthorized' });
       return;
     }
   }
 
-  let body: Payload;
-  try {
-    body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as Payload;
-  } catch {
-    res.status(400).json({ sent: false, error: 'Invalid JSON body' });
-    return;
-  }
+  const body = parsedBody as Payload;
   if (!body || !KINDS.includes(body.kind)) {
     res.status(400).json({ sent: false, error: 'Invalid or missing "kind"' });
     return;

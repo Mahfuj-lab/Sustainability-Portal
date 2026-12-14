@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
@@ -334,6 +336,8 @@ type UserStatus = 'pending' | 'approved' | 'rejected';
 interface UserRecord {
   id?: string;
   email: string;
+  phone?: string;
+  lastLoginAt?: string | number;
   password?: string;
   full_name: string;
   role: Role;
@@ -372,6 +376,22 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
   hr_total_manpower: ['esg_human_resource', 'hr_summary'],
   kpi_normalized: ['kpi_environmental'],
   kpi_absolute: ['kpi_environmental'],
+};
+
+const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+
+const requiresInactivityVerification = (user: UserRecord, now = Date.now()): boolean => {
+  if (String(user.role).trim().toLowerCase() === 'super_admin') return false;
+  const lastLogin = typeof user.lastLoginAt === 'number'
+    ? user.lastLoginAt
+    : Date.parse(String(user.lastLoginAt || ''));
+  return Number.isFinite(lastLogin) && now - lastLogin >= FIFTEEN_DAYS_MS;
+};
+
+const updateLastLogin = async (user: UserRecord, uid: string): Promise<UserRecord> => {
+  const lastLoginAt = new Date().toISOString();
+  await restPatch('users', uid, { lastLoginAt });
+  return { ...user, id: uid, lastLoginAt };
 };
 
 const normalizeUser = (raw: any): UserRecord => {
@@ -3814,6 +3834,22 @@ const App: React.FC = () => {
   const [user, setUser] = useState<UserRecord | null>(null);
   const [bootLoading, setBootLoading] = useState(true);
   const [bootError, setBootError] = useState('');
+  const [securityVerificationUser, setSecurityVerificationUser] = useState<UserRecord | null>(null);
+  const authAttemptInProgress = useRef(false);
+  const handleLogin = useCallback((profile: UserRecord) => {
+    authAttemptInProgress.current = false;
+    setSecurityVerificationUser(null);
+    setUser(profile);
+    setBootError('');
+    try { localStorage.setItem('sp_session', JSON.stringify(profile)); }
+    catch (error) { console.error('Could not cache the activity profile.', error); }
+  }, []);
+  const beginAuthAttempt = useCallback(() => {
+    authAttemptInProgress.current = true;
+  }, []);
+  const endAuthAttempt = useCallback(() => {
+    authAttemptInProgress.current = false;
+  }, []);
   const [logoUrl, setLogoUrl] = useState('');
   const [factors, setFactors] = useState<EmissionFactors>(DEFAULT_FACTORS);
 
@@ -3941,55 +3977,87 @@ const App: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser: any) => {
-      if (!active) return;
-      if (!firebaseUser) {
-        localStorage.removeItem('sp_session');
-        setUser(null);
-        setBootLoading(false);
-        return;
-      }
-
-      setBootLoading(true);
+    let unsubscribe: (() => void) | null = null;
+    const initializeAuth = async () => {
       try {
-        let latestUser: any = null;
-        for (let attempt = 0; attempt < 5 && !latestUser; attempt++) {
-          latestUser = await restGet(`users/${firebaseUser.uid}`);
-          if (!latestUser && firebaseUser.email) {
-            const matches = await restQuery('users', [
-              { field: 'email', value: firebaseUser.email.trim().toLowerCase() },
-            ]);
-            latestUser = matches.find((match: any) => match.id === firebaseUser.uid) || matches[0] || null;
+        await setPersistence(auth, browserSessionPersistence);
+        if (!active) return;
+        try { localStorage.removeItem('sp_session'); }
+        catch (error) { console.error('Could not clear the cached activity profile.', error); }
+        unsubscribe = onAuthStateChanged(auth, async (firebaseUser: any) => {
+          if (!active || authAttemptInProgress.current) return;
+          if (!firebaseUser) {
+            localStorage.removeItem('sp_session');
+            setUser(null);
+            setSecurityVerificationUser(null);
+            setBootLoading(false);
+            return;
           }
-          if (!latestUser && attempt < 4) {
-            await new Promise<void>(resolve => window.setTimeout(resolve, 400));
-          }
-        }
-        if (!latestUser) throw new Error('Account profile no longer exists.');
 
-        const currentUser = normalizeUser(latestUser);
-        currentUser.id = latestUser.id || firebaseUser.uid;
-        if (currentUser.status === 'rejected') {
-          localStorage.removeItem('sp_session');
-          setUser(null);
-          setBootError('Your account has been rejected. Please contact an administrator.');
-          await signOut(auth);
-          return;
-        }
-        setUser(currentUser);
-        setBootError('');
-        localStorage.setItem('sp_session', JSON.stringify(currentUser));
+          setBootLoading(true);
+          try {
+            let latestUser: any = null;
+            for (let attempt = 0; attempt < 5 && !latestUser; attempt++) {
+              latestUser = await restGetFresh(`users/${firebaseUser.uid}`);
+              if (!latestUser && firebaseUser.email) {
+                const matches = await restQuery('users', [
+                  { field: 'email', value: firebaseUser.email.trim().toLowerCase() },
+                ]);
+                latestUser = matches.find((match: any) => match.id === firebaseUser.uid) || null;
+              }
+              if (!latestUser && attempt < 4) {
+                await new Promise<void>(resolve => window.setTimeout(resolve, 400));
+              }
+            }
+            if (!latestUser) throw new Error('Account profile could not be verified.');
+
+            const profile = normalizeUser(latestUser);
+            profile.id = latestUser.id || firebaseUser.uid;
+            if (profile.status === 'rejected') {
+              localStorage.removeItem('sp_session');
+              setUser(null);
+              setSecurityVerificationUser(null);
+              setBootError('Your account has been rejected. Please contact an administrator.');
+              await signOut(auth);
+              return;
+            }
+            if (requiresInactivityVerification(profile)) {
+              setUser(null);
+              setSecurityVerificationUser(profile);
+              setBootError('');
+              return;
+            }
+            handleLogin(await updateLastLogin(profile, firebaseUser.uid));
+          } catch (error) {
+            console.error('Could not verify the signed-in user profile.', error);
+            localStorage.removeItem('sp_session');
+            setUser(null);
+            setSecurityVerificationUser(null);
+            setBootError('Unable to verify your account profile. Please sign in again.');
+            await signOut(auth).catch(signOutError => {
+              console.error('Could not clear the unverified Firebase session.', signOutError);
+            });
+          } finally {
+            if (active) setBootLoading(false);
+          }
+        });
       } catch (error) {
-        console.warn('Firestore quota/offline fallback active:', error); const cached = JSON.parse(localStorage.getItem('sp_session') || 'null'); const fallbackUser = cached || normalizeUser({ uid: firebaseUser.uid, id: firebaseUser.uid, email: firebaseUser.email || '', name: firebaseUser.displayName || (firebaseUser.email || '').split('@')[0], role: 'super_admin', status: 'approved', assignedUnits: ['EKWL', 'DKWL', 'DDL', 'EFL', 'EPML', 'EKL', 'TKL', 'ESWL', 'ERWL', 'EKCL'] }); setUser(fallbackUser); setBootError(''); localStorage.setItem('sp_session', JSON.stringify(fallbackUser));
-      } finally {
-        if (active) setBootLoading(false);
+        console.error('Could not establish browser-session Firebase persistence.', error);
+        await signOut(auth).catch(signOutError => {
+          console.error('Could not clear Firebase auth after persistence setup failed.', signOutError);
+        });
+        if (active) {
+          setBootError('Secure browser-session sign-in could not be initialized. Reload and try again.');
+          setBootLoading(false);
+        }
       }
-    });
+    };
+    void initializeAuth();
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, []);
+  }, [handleLogin]);
 
   useEffect(() => {
     if (!user) return;
@@ -5023,6 +5091,8 @@ const App: React.FC = () => {
     }
     localStorage.removeItem('sp_session');
     setUser(null);
+    setSecurityVerificationUser(null);
+    authAttemptInProgress.current = false;
     setBootError('');
     setActiveModule('dashboard');
     setExpandedModules([]);
@@ -5525,7 +5595,14 @@ const App: React.FC = () => {
   const activeRoute = findActiveModuleAndSub();
 
   if (bootLoading) return <div className="min-h-screen flex items-center justify-center bg-white"><div className="animate-pulse text-emerald-600 text-sm">Loading...</div></div>;
-  if (!user) return <LoginScreen onLogin={setUser} initialError={bootError} />;
+  if (!user) return <LoginScreen
+    onLogin={handleLogin}
+    initialError={bootError}
+    securityVerificationUser={securityVerificationUser}
+    onSecurityVerificationRequired={profile => setSecurityVerificationUser(profile)}
+    onAuthAttemptStart={beginAuthAttempt}
+    onAuthAttemptEnd={endAuthAttempt}
+  />;
   if (user.status !== 'approved') return <ApprovalStatusScreen status={user.status} onLogout={logout} />;
 
   const isDark = /-(800|900|950)\b|black|\[#[01]/i.test(`${themeConfig.pageBg || ''} ${themeConfig.sidebarBg || ''}`);
@@ -6613,28 +6690,121 @@ const ApprovalStatusScreen: React.FC<{ status: UserStatus; onLogout: () => void 
   </div>
 );
 
-const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: string }> = ({ onLogin, initialError }) => {
+const LoginScreen: React.FC<{
+  onLogin: (u: UserRecord) => void;
+  initialError?: string;
+  securityVerificationUser?: UserRecord | null;
+  onSecurityVerificationRequired: (u: UserRecord) => void;
+  onAuthAttemptStart: () => void;
+  onAuthAttemptEnd: () => void;
+}> = ({ onLogin, initialError, securityVerificationUser, onSecurityVerificationRequired, onAuthAttemptStart, onAuthAttemptEnd }) => {
   const [mode, setMode] = useState<'signin'|'signup'|'reset'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('+880 ');
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError || '');
   const [notice, setNotice] = useState('');
+  const [securityCode, setSecurityCode] = useState('');
+  const [securityChallenge, setSecurityChallenge] = useState('');
+  const [securityOtpSent, setSecurityOtpSent] = useState(false);
+  const securityRequestUserId = useRef<string | null>(null);
+  const [resetCode, setResetCode] = useState('');
+  const [resetChallenge, setResetChallenge] = useState('');
+  const [resetOtpSent, setResetOtpSent] = useState(false);
+
+  useEffect(() => { setError(initialError || ''); }, [initialError]);
+  useEffect(() => {
+    if (!securityVerificationUser) {
+      securityRequestUserId.current = null;
+      setSecurityChallenge('');
+      setSecurityOtpSent(false);
+      setSecurityCode('');
+      return;
+    }
+    if (securityRequestUserId.current === securityVerificationUser.id) return;
+    securityRequestUserId.current = securityVerificationUser.id || null;
+    setEmail(securityVerificationUser.email);
+    setSecurityCode('');
+    void sendSecurityCode();
+  // The challenge should be sent once when a new signed-in profile requires it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [securityVerificationUser?.id]);
+
+  const sendOtp = async (purpose: 'password_reset' | 'inactivity', targetEmail: string): Promise<string> => {
+    const token = purpose === 'inactivity' ? await auth.currentUser?.getIdToken() : undefined;
+    if (purpose === 'inactivity' && !token) throw new Error('Your sign-in expired. Please sign in again.');
+    const response = await fetch('/api/send-ot-email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ kind: 'auth_otp_send', purpose, email: targetEmail }),
+    });
+    const result = await response.json().catch(() => ({})) as { sent?: boolean; challenge?: string; error?: string };
+    if (!response.ok || !result.sent || !result.challenge) {
+      throw new Error(result.error || 'Could not send the verification code. Try again later.');
+    }
+    return result.challenge;
+  };
+
+  const verifyOtp = async (
+    purpose: 'password_reset' | 'inactivity',
+    targetEmail: string,
+    challenge: string,
+    code: string,
+  ): Promise<void> => {
+    const token = purpose === 'inactivity' ? await auth.currentUser?.getIdToken() : undefined;
+    if (purpose === 'inactivity' && !token) throw new Error('Your sign-in expired. Please sign in again.');
+    const response = await fetch('/api/send-ot-email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ kind: 'auth_otp_verify', purpose, email: targetEmail, challenge, code }),
+    });
+    const result = await response.json().catch(() => ({})) as { verified?: boolean; error?: string };
+    if (!response.ok || !result.verified) throw new Error(result.error || 'The verification code could not be verified.');
+  };
+
+  const sendSecurityCode = async () => {
+    if (!securityVerificationUser) return;
+    setLoading(true);
+    setError('');
+    try {
+      const challenge = await sendOtp('inactivity', securityVerificationUser.email);
+      setSecurityChallenge(challenge);
+      setSecurityOtpSent(true);
+      setNotice(`A six-digit security code was sent to ${securityVerificationUser.email}.`);
+    } catch (otpError) {
+      setError(otpError instanceof Error ? otpError.message : 'Could not send the security code.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSignin = async () => {
     setError('');
     setNotice('');
     if (!email.trim() || !password) { setError('Email and password are required.'); return; }
     setLoading(true);
+    onAuthAttemptStart();
     try {
+      await setPersistence(auth, browserSessionPersistence);
       const normalizedEmail = email.trim().toLowerCase();
       const credential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
-      const matches = await restQuery('users', [{ field: 'email', value: normalizedEmail }]);
-      const profile = matches.find((match: any) => match.id === credential.user.uid) || matches[0];
+      let profile = await restGetFresh(`users/${credential.user.uid}`);
+      if (!profile) {
+        const matches = await restQuery('users', [{ field: 'email', value: normalizedEmail }]);
+        profile = matches.find((match: any) => match.id === credential.user.uid) || null;
+      }
       if (!profile) {
         await signOut(auth);
+        onAuthAttemptEnd();
         setError('Your account profile could not be found. Please contact an administrator.');
         return;
       }
@@ -6642,31 +6812,70 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
       u.id = profile.id || credential.user.uid;
       if (u.status === 'rejected') {
         await signOut(auth);
+        onAuthAttemptEnd();
         setError('Your account has been rejected. Please contact an administrator.');
         return;
       }
-      onLogin(u);
+      if (requiresInactivityVerification(u)) {
+        setSecurityCode('');
+        setSecurityChallenge('');
+        setSecurityOtpSent(false);
+        onSecurityVerificationRequired(u);
+        return;
+      }
+      onLogin(await updateLastLogin(u, credential.user.uid));
     } catch (e: any) {
+      onAuthAttemptEnd();
+      if (auth.currentUser) await signOut(auth).catch(signOutError => console.error('Could not clear the failed sign-in.', signOutError));
       const message = e?.code === 'auth/invalid-credential' || e?.code === 'auth/user-not-found' || e?.code === 'auth/wrong-password'
         ? 'Invalid email or password.'
         : e?.code === 'auth/network-request-failed'
           ? 'Network offline. Check your connection and try again.'
           : e?.message || 'Sign in failed.';
       setError(message);
+    } finally {
+      setLoading(false);
     }
-    finally { setLoading(false); }
+  };
+
+  const handleSecurityVerify = async () => {
+    if (!securityVerificationUser || !securityChallenge || !/^\d{6}$/.test(securityCode.trim())) {
+      setError('Enter the six-digit verification code sent to your email.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      await verifyOtp('inactivity', securityVerificationUser.email, securityChallenge, securityCode.trim());
+      const uid = securityVerificationUser.id;
+      if (!uid) throw new Error('The account profile could not be identified. Please sign in again.');
+      onLogin(await updateLastLogin(securityVerificationUser, uid));
+    } catch (verifyError) {
+      setError(verifyError instanceof Error ? verifyError.message : 'Security verification failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleSignup = async () => {
     setError('');
     setNotice('');
-    if (!email.trim() || !password || !fullName.trim()) { setError('All fields are required.'); return; }
+    const normalizedPhone = phone.replace(/[\s()-]/g, '');
+    if (!email.trim() || !password || !fullName.trim() || !normalizedPhone) { setError('All fields are required.'); return; }
+    if (!/^\+8801[3-9]\d{8}$/.test(normalizedPhone)) {
+      setError('Enter a valid Bangladesh mobile number, for example +880 1712345678.');
+      return;
+    }
     setLoading(true);
+    onAuthAttemptStart();
     try {
+      await setPersistence(auth, browserSessionPersistence);
       const normalizedEmail = email.trim().toLowerCase();
       const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
       const newUser: Omit<UserRecord,'id'> = {
         email: normalizedEmail,
+        phone: normalizedPhone,
+        lastLoginAt: new Date().toISOString(),
         full_name: fullName.trim(),
         role: 'viewer',
         status: 'pending',
@@ -6686,20 +6895,44 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
         }
         throw saveError;
       }
-      const u: UserRecord = { id: credential.user.uid, ...newUser };
-      onLogin(u);
-    } catch (e: any) { setError(e.message || 'Sign up failed.'); }
-    finally { setLoading(false); }
+      onLogin({ id: credential.user.uid, ...newUser });
+    } catch (e: any) {
+      onAuthAttemptEnd();
+      if (auth.currentUser) await signOut(auth).catch(signOutError => console.error('Could not clear the failed signup session.', signOutError));
+      setError(e.message || 'Sign up failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handlePasswordReset = async () => {
     setError('');
     setNotice('');
-    if (!email.trim()) { setError('Enter your account email first.'); return; }
+    setResetChallenge('');
+    setResetOtpSent(false);
+    setResetCode('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) { setError('Enter your account email first.'); return; }
     setLoading(true);
     try {
-      await sendPasswordResetEmail(auth, email.trim().toLowerCase());
-      setNotice('If an account exists for this email, a password reset link has been sent.');
+      const matches = await restQuery('users', [{ field: 'email', value: normalizedEmail }]);
+      if (!matches.length) {
+        try { await sendPasswordResetEmail(auth, normalizedEmail); } catch (resetError: any) {
+          if (resetError?.code !== 'auth/user-not-found') throw resetError;
+        }
+        setNotice('If an account exists for this email, a password reset link has been sent.');
+        return;
+      }
+      try {
+        const challenge = await sendOtp('password_reset', normalizedEmail);
+        setResetChallenge(challenge);
+        setResetOtpSent(true);
+        setNotice(`A six-digit verification code was sent to ${normalizedEmail}.`);
+      } catch (otpError) {
+        await sendPasswordResetEmail(auth, normalizedEmail);
+        setNotice('Email verification is temporarily unavailable. A secure Firebase password reset link has been sent instead.');
+        console.error('Email OTP delivery failed; Firebase reset email fallback was used.', otpError);
+      }
     } catch (e: any) {
       if (e?.code === 'auth/user-not-found') {
         setNotice('If an account exists for this email, a password reset link has been sent.');
@@ -6711,80 +6944,111 @@ const LoginScreen: React.FC<{ onLogin: (u: UserRecord) => void; initialError?: s
     }
   };
 
+  const handleResetVerify = async () => {
+    setError('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!resetChallenge || !/^\d{6}$/.test(resetCode.trim())) {
+      setError('Enter the six-digit verification code sent to your email.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await verifyOtp('password_reset', normalizedEmail, resetChallenge, resetCode.trim());
+      await sendPasswordResetEmail(auth, normalizedEmail);
+      setNotice('Email verified. A secure password reset link has been sent to your inbox.');
+      setResetChallenge('');
+      setResetOtpSent(false);
+      setResetCode('');
+    } catch (e: any) {
+      if (e?.code === 'auth/user-not-found') {
+        setNotice('If an account exists for this email, a password reset link has been sent.');
+      } else {
+        setError(e.message || 'Could not complete password recovery.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const lockedForSecurity = Boolean(securityVerificationUser);
+  const formMode = lockedForSecurity ? 'security' : mode;
+  const action = formMode === 'security' ? handleSecurityVerify
+    : formMode === 'signin' ? handleSignin
+      : formMode === 'signup' ? handleSignup
+        : resetOtpSent ? handleResetVerify : handlePasswordReset;
+
   return (
     <div className="min-h-screen bg-white flex flex-col relative">
-      <img 
-        src="https://i.ibb.co/8nj060LX/epyllion.png" 
-        alt="Epyllion Group" 
-        className="fixed top-5 left-6"
-        style={{ height: '72px', width: 'auto', objectFit: 'contain' }}
-      />
+      <img src="https://i.ibb.co/8nj060LX/epyllion.png" alt="Epyllion Group" className="fixed top-5 left-6" style={{ height: '72px', width: 'auto', objectFit: 'contain' }} />
       <div className="flex-1 flex items-center justify-center px-4 py-10 mt-10">
         <div className="w-full max-w-md">
           <div className="bg-white rounded-2xl shadow-xl shadow-emerald-100/60 border border-emerald-100 p-8">
             <div className="flex flex-col items-center mb-6">
               <h1 className="text-2xl font-bold text-gray-800">Sustainability Portal</h1>
               <p className="text-sm text-emerald-600 mt-1">
-                {mode === 'signin' ? 'Sign in to your account' : mode === 'signup' ? 'Create a new account' : 'Reset your password'}
+                {formMode === 'signin' ? 'Sign in to your account'
+                  : formMode === 'signup' ? 'Create a new account'
+                    : formMode === 'security' ? '15-Day Security Verification' : 'Reset your password'}
               </p>
             </div>
-            {error && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2">
-                <AlertCircle size={16} className="mt-0.5 shrink-0" /> <span>{error}</span>
-              </div>
-            )}
+            {error && <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2"><AlertCircle size={16} className="mt-0.5 shrink-0" /><span>{error}</span></div>}
             {notice && <div className="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">{notice}</div>}
             <div className="space-y-4">
-              {mode === 'signup' && (
+              {formMode === 'signup' && <>
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Full Name</label>
-                  <input value={fullName} onChange={e => setFullName(e.target.value)} placeholder="John Doe"
-                    className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+                  <input value={fullName} onChange={e => setFullName(e.target.value)} placeholder="John Doe" autoComplete="name" className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Mobile Number</label>
+                  <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="+880 1712345678" autoComplete="tel" required className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+                  <p className="mt-1 text-[11px] text-gray-500">Bangladesh format: +880 1XXXXXXXXX</p>
+                </div>
+              </>}
+              {formMode !== 'security' && <>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Email</label>
+                  <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com" autoComplete="email" disabled={formMode === 'reset' && resetOtpSent} className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:bg-gray-50" />
+                </div>
+                {(formMode === 'signin' || formMode === 'signup') && <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Password</label>
+                  <div className="relative">
+                    <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" autoComplete={formMode === 'signin' ? 'current-password' : 'new-password'} className="w-full px-3 py-2.5 pr-10 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+                    <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-emerald-600">{showPw ? <EyeOff size={16} /> : <Eye size={16} />}</button>
+                  </div>
+                </div>}
+              </>}
+              {formMode === 'security' && <p className="text-sm text-gray-600">Confirm your identity with the six-digit code sent to <strong>{securityVerificationUser?.email}</strong>.</p>}
+              {formMode === 'security' && securityOtpSent && (
+                <button type="button" onClick={sendSecurityCode} disabled={loading} className="text-xs font-semibold text-emerald-700 hover:underline disabled:opacity-50">Resend security code</button>
               )}
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Email</label>
-                <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com"
-                  className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
-              </div>
-              {mode !== 'reset' && <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Password</label>
-                <div className="relative">
-                  <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••"
-                    className="w-full px-3 py-2.5 pr-10 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
-                  <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-emerald-600">
-                    {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>}
-              <button onClick={mode === 'signin' ? handleSignin : mode === 'signup' ? handleSignup : handlePasswordReset} disabled={loading}
-                className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm shadow-md shadow-emerald-200">
-                {loading ? 'Please wait...' : mode === 'signin' ? 'Sign In' : mode === 'signup' ? 'Create Account' : 'Send Reset Link'}
+              {formMode === 'security' && <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={securityCode} onChange={e => setSecurityCode(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit email code" className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-emerald-400" />}
+              {formMode === 'reset' && resetOtpSent && <>
+                <p className="text-sm text-gray-600">Enter the six-digit code sent to your registered email. After verification, Firebase will email a secure password-reset link.</p>
+                <button type="button" onClick={handlePasswordReset} disabled={loading} className="text-xs font-semibold text-emerald-700 hover:underline disabled:opacity-50">Resend verification code</button>
+                <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={resetCode} onChange={e => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit email code" className="w-full px-3 py-2.5 border border-gray-200 rounded-lg text-sm tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+              </>}
+              <button onClick={action} disabled={loading || formMode === 'security' && !securityOtpSent} className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm shadow-md shadow-emerald-200">
+                {loading ? 'Please wait...' : formMode === 'signin' ? 'Sign In'
+                  : formMode === 'signup' ? 'Create Account'
+                    : formMode === 'security' ? 'Verify & Continue'
+                      : resetOtpSent ? 'Verify Code & Send Reset Link' : 'Send Email Verification Code'}
               </button>
+              {formMode === 'security' && !securityOtpSent && <button type="button" onClick={sendSecurityCode} disabled={loading} className="w-full rounded-lg border border-emerald-200 py-2 text-sm font-semibold text-emerald-700 disabled:opacity-50">Send Security Code</button>}
             </div>
-            <div className="mt-5 text-center text-sm text-gray-500">
-              {mode === 'signin' && (
-                <div className="space-y-2">
-                  <div>Don't have an account? <button onClick={() => { setMode('signup'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Sign Up</button></div>
-                  <button onClick={() => { setMode('reset'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Forgot Password?</button>
-                </div>
-              )}
-              {mode === 'signup' && (
-                <>Already have an account? <button onClick={() => { setMode('signin'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Sign In</button></>
-              )}
-              {mode === 'reset' && (
-                <button onClick={() => { setMode('signin'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Back to Sign In</button>
-              )}
-            </div>
-            {mode === 'signup' && <div className="mt-4 p-3 rounded-lg bg-emerald-50/60 border border-emerald-100 text-[11px] text-emerald-700">
-              <Shield size={12} className="inline mr-1" />New accounts require administrator approval before access.
+            {!lockedForSecurity && <div className="mt-5 text-center text-sm text-gray-500">
+              {mode === 'signin' && <div className="space-y-2">
+                <div>Don't have an account? <button onClick={() => { setMode('signup'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Sign Up</button></div>
+                <button onClick={() => { setMode('reset'); setResetOtpSent(false); setResetChallenge(''); setResetCode(''); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Forgot Password?</button>
+              </div>}
+              {mode === 'signup' && <>Already have an account? <button onClick={() => { setMode('signin'); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Sign In</button></>}
+              {mode === 'reset' && <button onClick={() => { setMode('signin'); setResetOtpSent(false); setResetChallenge(''); setResetCode(''); setError(''); setNotice(''); }} className="text-emerald-600 font-semibold hover:underline">Back to Sign In</button>}
             </div>}
+            {formMode === 'signup' && <div className="mt-4 p-3 rounded-lg bg-emerald-50/60 border border-emerald-100 text-[11px] text-emerald-700"><Shield size={12} className="inline mr-1" />New accounts require administrator approval before access.</div>}
           </div>
         </div>
       </div>
-      <footer className="text-center text-[11px] text-gray-400 py-5 border-t border-gray-100">
-        © 2026 Sustainability Portal • Designed &amp; Developed by Md. Mahfuj Rahman Rasel | Support: +880 1705-472581
-      </footer>
+      <footer className="text-center text-[11px] text-gray-400 py-5 border-t border-gray-100">© 2026 Sustainability Portal • Designed &amp; Developed by Md. Mahfuj Rahman Rasel | Support: +880 1705-472581</footer>
     </div>
   );
 };
