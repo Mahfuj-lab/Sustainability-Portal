@@ -31,6 +31,7 @@ import McdDataManagement from './modules/McdDataManagement';
 import ProcessWiseElectricityBreakdown from './modules/ProcessWiseElectricityBreakdown';
 import HumanResource from './modules/HumanResource';
 import WelfareCounselling from './modules/WelfareCounselling';
+import GeneralStoreMonitoring from './modules/GeneralStoreMonitoring';
 import { HR_KPI_OPTIONS, HR_RICH_KPI_IDS, useHrManpowerLive, type HrRichSnapshot } from './modules/TotalManpowerManager';
 import DocumentsModule from './modules/DocumentsModule';
 import CorporateCalendar from './modules/CorporateCalendar';
@@ -611,6 +612,15 @@ const MODULES = [
     ],
   },
   {
+    id: 'administration',
+    label: 'Administration',
+    icon: Building2,
+    subModules: [
+      { id: 'admin_general_store', label: 'General Store Monitoring' },
+      // future Administration sub-modules: add them here, e.g. { id: 'admin_xxx', label: 'Xxx' }
+    ],
+  },
+  {
     id: 'welfare_counselling',
     label: 'Welfare & Counselling',
     icon: HeartHandshake,
@@ -642,7 +652,10 @@ const MODULES = [
 const MODULE_PERMISSION_OPTIONS = [
   ...MODULES.flatMap(module => [
     { id: module.id, label: module.label },
-    ...module.subModules.map(subModule => ({ id: subModule.id, label: `${module.label} / ${subModule.label}` })),
+    ...module.subModules.map(subModule => ({
+      id: subModule.id,
+      label: subModule.id === 'admin_general_store' ? '↳ Admin — General Store Monitoring' : `${module.label} / ${subModule.label}`,
+    })),
   ]),
   { id: 'excel_export', label: 'Custom Excel Export' },
   { id: 'settings', label: 'Settings' },
@@ -5504,6 +5517,7 @@ const App: React.FC = () => {
     sustainability_summary: 'from-lime-400 to-green-600 shadow-lime-500/50',
     esg_data_management: 'from-teal-400 to-emerald-700 shadow-teal-500/50',
     human_resource: 'from-pink-400 to-red-500 shadow-pink-500/50',
+    administration: 'from-orange-400 to-amber-600 shadow-orange-500/50',
     welfare_counselling: 'from-emerald-400 to-teal-600 shadow-emerald-500/50',
     documents: 'from-yellow-400 to-amber-600 shadow-yellow-500/50',
     excel_export: 'from-green-400 to-green-700 shadow-green-500/50',
@@ -6093,6 +6107,19 @@ const App: React.FC = () => {
               restGet={restGet}
               restGetFresh={restGetFresh}
               restSet={restSet}
+            />
+          )}
+
+          {activeModule === 'admin_general_store' && (
+            <GeneralStoreMonitoring
+              key={factory}
+              unitId={factory}
+              unitName={UNIT_FULL_NAMES[factory] || factory}
+              unitAddress={FACTORY_DIRECTORY[factory]?.address || ''}
+              epyllionLogoUrl="/epyllion-logo.png"
+              currentUser={user}
+              isDark={currentTheme === 'midnight'}
+              canEdit={canEdit && hasUnitAccess && !yearLocked}
             />
           )}
 

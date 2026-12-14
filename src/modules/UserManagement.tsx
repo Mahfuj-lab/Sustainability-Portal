@@ -120,6 +120,8 @@ const MODULE_DEFS: { id: string; label: string; icon: any; parentId?: string }[]
   { id: 'hr_total_manpower', label: '↳ HR — Total Manpower', icon: Users, parentId: 'human_resource' },
   { id: 'hr_work_station', label: '↳ HR — Work Station', icon: Users, parentId: 'human_resource' },
   { id: 'hr_gate_pass', label: '↳ HR — Gate pass Report', icon: Users, parentId: 'human_resource' },
+  { id: 'administration', label: 'Administration', icon: Building2 },
+  { id: 'admin_general_store', label: '↳ Admin — General Store Monitoring', icon: Building2, parentId: 'administration' },
   { id: 'welfare_counselling', label: 'Welfare & Counselling', icon: HeartHandshake },
   { id: 'wc_counselling', label: '↳ Welfare — Counselling', icon: HeartHandshake, parentId: 'welfare_counselling' },
   { id: 'wc_maternity', label: '↳ Welfare — Maternity', icon: HeartHandshake, parentId: 'welfare_counselling' },
